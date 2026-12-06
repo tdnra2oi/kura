@@ -6,7 +6,7 @@ Designed to avoid scattered Explorer windows and keep important folders always a
 
 ## Features
 
-- Left vertical sidebar separated into `PINNED`, `TABS`, and `DRIVES`
+- Left vertical sidebar separated into `Pinned`, `Tabs`, and `Drives`
 - Pinned tabs with close protection and `Home` / `Return Home`
 - Regular tabs with `Pin`, close (`×`), and explicit `+ Tab`
 - Duplicate tab prevention (focuses an already-open folder instead of spawning another tab)

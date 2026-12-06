@@ -1,0 +1,74 @@
+# Kura 内部設計ドキュメント
+
+## 1. ソフトウェア構成
+
+Kura は **UI 層（GPUI 依存）** と **ロジック・データ層（GPUI 非依存）** に責務を分離している。
+タブの開閉ルール・重複防止・履歴操作を GPUI から切り離すことで、ウィンドウを起動せずに単体テストで検証できる構造にしている。
+
+```mermaid
+flowchart LR
+    subgraph UI["UI 層 (GPUI 依存)"]
+        Main["main.rs (起動・ウィンドウ生成)"]
+        App["app.rs (KuraApp: 画面描画・入力処理)"]
+        Main --> App
+    end
+
+    subgraph Core["ロジック・データ層 (GPUI 非依存)"]
+        WS["workspace.rs (Workspace: タブ管理・履歴)"]
+        Session["session.rs (JSON 保存・復元)"]
+        Model["model.rs (Tab / FileEntry / フォルダ読込)"]
+        WS --> Session
+        WS --> Model
+        Session --> Model
+    end
+
+    subgraph External["外部リソース"]
+        JSON["session.json (%APPDATA%/kura)"]
+        FS["ローカルファイルシステム / OS 既定アプリ"]
+    end
+
+    App --> WS
+    App --> Session
+    App --> Model
+    Session --> JSON
+    Model --> FS
+    App --> FS
+```
+
+### モジュール責務
+
+| ファイル | 役割 |
+| :--- | :--- |
+| `src/main.rs` | GPUI `Application` の初期化とメインウィンドウの生成 |
+| `src/app.rs` | 左サイドバー（`Pinned` / `Tabs` / `Drives`）・ツールバー・`uniform_list` 仮想スクロール一覧・ステータスバーの描画および入力イベント処理 |
+| `src/workspace.rs` | タブ管理のドメインロジック（重複タブ防止・ピン留め保護・ホーム復帰・履歴操作）と単体テスト |
+| `src/session.rs` | セッションの JSON シリアライズ／デシリアライズ、初回起動時・破損時のフォールバック生成 |
+| `src/model.rs` | ドメイン型（`TabId`, `Tab`, `FileEntry`）、Windows ドライブ検出、ディレクトリ読込・ソート、パンくず生成、パス比較 |
+
+---
+
+## 2. 設計上の境界と前提
+
+* **依存方向の制限**: `workspace.rs` / `session.rs` / `model.rs` は `gpui` に依存しない（GUI なしでテスト可能にするため）。
+* **コア不変条件**:
+  * 同一パスは既存タブへフォーカス移動し、明示的な `+ Tab` 操作以外で重複タブを作らない。
+  * ピン留めタブ（`pinned == true`）および最後の 1 タブは閉じられない。
+  * ピン留め時は現在パスを `home_path` として記憶し、別フォルダへ移動後もホームへ戻せる。
+* **永続化境界**:
+  * タブ構成（`tabs`, `active_index`）は `%APPDATA%\kura\session.json` へ保存し、履歴スタック（`back_stack`, `forward_stack`）は揮発データとして保存しない。
+  * セッションファイル欠損・JSON 破損時は存在する標準フォルダを初期ピン留めタブとして安全に起動する。
+* **描画パフォーマンス**: ファイル一覧は行高 `30px` 固定の `uniform_list` を用い、可視範囲のみを描画する。
+
+---
+
+## 3. 主要な依存クレートと採用理由 (Dependencies)
+
+※ 正確なバージョン番号は `Cargo.toml` / `Cargo.lock` で管理し、ここでは設計上の役割と採用理由のみを記載する。
+
+| クレート | 役割 | 採用理由 |
+| :--- | :--- | :--- |
+| `gpui` | ウィンドウ管理・GPU 描画・イベント処理・`uniform_list` | WebView を使わず Rust ネイティブで軽量・高フレームレートな UI と IME 入力を実現するため |
+| `serde` / `serde_json` | セッションデータの JSON 変換 | `session.json` の読み書きを型安全かつ簡潔に実装するため |
+| `dirs` | OS 標準フォルダ・設定保存先の取得 | Windows の `%APPDATA%` や標準ユーザーフォルダを安全に取得するため |
+| `open` | ファイルの既定アプリ起動 | 選択したファイルを OS の関連付けアプリでそのまま開くため |
+| `chrono` | ファイル更新日時の整形 | `SystemTime` をローカルタイムゾーンの日時表記に変換するため |
