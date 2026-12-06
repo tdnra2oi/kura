@@ -769,13 +769,7 @@ impl KuraApp {
             .justify_between()
             .text_xs()
             .text_color(rgb(TEXT_MUTED))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .child(active_path),
-            )
+            .child(div().flex_1().min_w_0().truncate().child(active_path))
             .child(div().child(format!("{} items", self.entries.len())))
     }
 }

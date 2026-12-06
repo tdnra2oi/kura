@@ -116,7 +116,11 @@ impl Workspace {
 
     /// Focuses an existing tab whose current path matches `path`, or opens a new regular tab.
     pub fn open_or_focus_path(&mut self, path: PathBuf) -> TabId {
-        if let Some(existing) = self.tabs.iter().find(|t| paths_equal(&t.current_path, &path)) {
+        if let Some(existing) = self
+            .tabs
+            .iter()
+            .find(|t| paths_equal(&t.current_path, &path))
+        {
             let id = existing.id;
             self.active_tab_id = id;
             return id;

@@ -29,16 +29,17 @@ pub fn session_file_path() -> PathBuf {
 /// Builds a useful default session on first launch by pinning existing user folders.
 pub fn default_session() -> SessionData {
     let mut candidate_paths: Vec<PathBuf> = Vec::new();
-    for maybe_dir in [
+    for dir in [
         dirs::home_dir(),
         dirs::desktop_dir(),
         dirs::download_dir(),
         dirs::document_dir(),
-    ] {
-        if let Some(dir) = maybe_dir {
-            if dir.exists() && !candidate_paths.iter().any(|p| paths_equal(p, &dir)) {
-                candidate_paths.push(dir);
-            }
+    ]
+    .into_iter()
+    .flatten()
+    {
+        if dir.exists() && !candidate_paths.iter().any(|p| paths_equal(p, &dir)) {
+            candidate_paths.push(dir);
         }
     }
 

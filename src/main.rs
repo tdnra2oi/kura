@@ -23,7 +23,7 @@ fn main() {
             ..Default::default()
         };
 
-        cx.open_window(options, |_window, cx| cx.new(|cx| KuraApp::new(cx)))
+        cx.open_window(options, |_window, cx| cx.new(KuraApp::new))
             .expect("failed to open Kura main window");
     });
 }
