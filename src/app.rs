@@ -199,7 +199,7 @@ impl KuraApp {
                             .text_xs()
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(rgb(TEXT_DIM))
-                            .child("PINNED"),
+                            .child("Pinned"),
                     )
                     .child(
                         div()
@@ -225,7 +225,7 @@ impl KuraApp {
                             .text_xs()
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(rgb(TEXT_DIM))
-                            .child("TABS"),
+                            .child("Tabs"),
                     )
                     .child(
                         div()
@@ -263,7 +263,7 @@ impl KuraApp {
                             .text_xs()
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(rgb(TEXT_DIM))
-                            .child("DRIVES"),
+                            .child("Drives"),
                     )
                     .child(div().flex().flex_wrap().gap_1().children(drive_chips)),
             )
