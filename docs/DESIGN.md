@@ -1,65 +1,74 @@
 # Kura 内部設計ドキュメント
 
-## 1. アーキテクチャ方針
+## 1. ソフトウェア構成
 
-* **純粋な状態管理と UI の分離**
-  * タブ操作・ナビゲーション履歴・ピン留め・重複防止などの業務ロジックを GPUI 非依存の `Workspace`（`src/workspace.rs`）に集約し、GPUI なしで単体テストできるようにする。
-  * UI 層（`KuraApp` / `src/app.rs`）はユーザー入力を受けて `Workspace` を更新し、セッション保存とディレクトリ再読込を行って再描画（`cx.notify()`）する単方向フローをとる。
-* **UI フレームワークと描画パフォーマンス**
-  * 高速なネイティブ UI を構築するため GPUI (`gpui = "0.2.2"`) を採用。
-  * ファイル一覧は `uniform_list` による仮想スクロールを用い、表示領域の行のみを描画する。
+Kura は **UI 層（GPUI 依存）** と **ロジック・データ層（GPUI 非依存）** に責務を分離している。
+タブの開閉ルール・重複防止・履歴操作を GPUI から切り離すことで、ウィンドウを起動せずに単体テストで検証できる構造にしている。
 
----
+```mermaid
+flowchart LR
+    subgraph UI["UI 層 (GPUI 依存)"]
+        Main["main.rs (起動・ウィンドウ生成)"]
+        App["app.rs (KuraApp: 画面描画・入力処理)"]
+        Main --> App
+    end
 
-## 2. モジュール責務
+    subgraph Core["ロジック・データ層 (GPUI 非依存)"]
+        WS["workspace.rs (Workspace: タブ管理・履歴)"]
+        Session["session.rs (JSON 保存・復元)"]
+        Model["model.rs (Tab / FileEntry / フォルダ読込)"]
+        WS --> Session
+        WS --> Model
+        Session --> Model
+    end
 
-| ファイル | 責務 |
+    subgraph External["外部リソース"]
+        JSON["session.json (%APPDATA%/kura)"]
+        FS["ローカルファイルシステム / OS 既定アプリ"]
+    end
+
+    App --> WS
+    App --> Session
+    App --> Model
+    Session --> JSON
+    Model --> FS
+    App --> FS
+```
+
+### モジュール責務
+
+| ファイル | 役割 |
 | :--- | :--- |
-| `src/main.rs` | GPUI `Application` の初期化、メインウィンドウ（1200×760）の生成 |
-| `src/model.rs` | `TabId` / `Tab` / `FileEntry` 定義、Windows ドライブ検出、ディレクトリ読込・ソート（フォルダ優先・名前順）、パンくず生成、パス比較 |
-| `src/session.rs` | セッションの JSON シリアライズ／デシリアライズ、初回起動・破損時のフォールバック生成 |
-| `src/workspace.rs` | タブ管理のドメインロジックおよびユニットテスト |
-| `src/app.rs` | 左サイドバー縦タブ・ツールバー・パンくず・仮想スクロール一覧・ステータスバーの描画およびイベント処理 |
+| `src/main.rs` | GPUI `Application` の初期化とメインウィンドウの生成 |
+| `src/app.rs` | 左サイドバー（`Pinned` / `Tabs` / `Drives`）・ツールバー・`uniform_list` 仮想スクロール一覧・ステータスバーの描画および入力イベント処理 |
+| `src/workspace.rs` | タブ管理のドメインロジック（重複タブ防止・ピン留め保護・ホーム復帰・履歴操作）と単体テスト |
+| `src/session.rs` | セッションの JSON シリアライズ／デシリアライズ、初回起動時・破損時のフォールバック生成 |
+| `src/model.rs` | ドメイン型（`TabId`, `Tab`, `FileEntry`）、Windows ドライブ検出、ディレクトリ読込・ソート、パンくず生成、パス比較 |
 
 ---
 
-## 3. タブ管理のドメインルール（不変条件）
+## 2. 設計上の境界と前提
 
-1. **重複タブ防止 (`open_or_focus_path`)**
-   * `paths_equal`（Windows では大文字・小文字および末尾区切り文字を無視）で比較し、すでに開いているフォルダの場合は新規タブを作らず既存タブへフォーカスを移動する。
-   * ユーザーが意図的に同じフォルダをもう 1 枚開きたい場合のみ `open_new_tab`（`+ Tab` ボタン）を使う。
-2. **閉じる保護 (`close_tab`)**
-   * `pinned == true` のタブは閉じられない（`Unpin` 後にのみ閉じられる）。
-   * アプリケーション内の最後の 1 タブは、ピン留めの有無にかかわらず閉じられない。
-   * アクティブタブを閉じた場合は、隣接する有効なタブへ自動的にフォーカスを移す。
-3. **ピン留めとホームパス (`toggle_pin` / `return_tab_home`)**
-   * ピン留め時にその時点の `current_path` を `home_path` として記憶し、ピン留め解除時に `None` へ戻す。
-   * ピン留めタブ内でサブフォルダへ移動した場合でも、`home_path` と現在パスが異なる間は `is_away_from_home() == true` となり、`return_tab_home` でホームへ復帰できる。
-4. **ナビゲーション履歴 (`navigate_active` / `go_back` / `go_forward`)**
-   * 新しいフォルダへ移動すると現在パスを `back_stack` に積み、`forward_stack` をクリアする。
+* **依存方向の制限**: `workspace.rs` / `session.rs` / `model.rs` は `gpui` に依存しない（GUI なしでテスト可能にするため）。
+* **コア不変条件**:
+  * 同一パスは既存タブへフォーカス移動し、明示的な `+ Tab` 操作以外で重複タブを作らない。
+  * ピン留めタブ（`pinned == true`）および最後の 1 タブは閉じられない。
+  * ピン留め時は現在パスを `home_path` として記憶し、別フォルダへ移動後もホームへ戻せる。
+* **永続化境界**:
+  * タブ構成（`tabs`, `active_index`）は `%APPDATA%\kura\session.json` へ保存し、履歴スタック（`back_stack`, `forward_stack`）は揮発データとして保存しない。
+  * セッションファイル欠損・JSON 破損時は存在する標準フォルダを初期ピン留めタブとして安全に起動する。
+* **描画パフォーマンス**: ファイル一覧は行高 `30px` 固定の `uniform_list` を用い、可視範囲のみを描画する。
 
 ---
 
-## 4. セッション永続化仕様
+## 3. 主要な依存クレートと採用理由 (Dependencies)
 
-* **保存先**: `%APPDATA%\kura\session.json`（`dirs::config_dir()` 配下）
-* **保存データ (`SessionData`)**:
-  * `tabs`: 各タブの `title`, `current_path`, `home_path`, `pinned`
-  * `active_index`: アクティブタブのインデックス（起動時のインデックス境界外は `0` に補正）
-  * ※ `back_stack` / `forward_stack` は揮発状態として保存しない
-* **フォールバック仕様 (`default_session`)**:
-  * セッションファイルが存在しない、JSON パースに失敗、またはタブ配列が空の場合は、存在するユーザー標準フォルダ（ホーム／デスクトップ／ダウンロード／ドキュメント、いずれもなければ `C:\`）を初期ピン留めタブとして起動する。
+※ 正確なバージョン番号は `Cargo.toml` / `Cargo.lock` で管理し、ここでは設計上の役割と採用理由のみを記載する。
 
----
-
-## 5. UI レイアウト構造
-
-* **左サイドバー（固定幅 `255px`）**
-  * ヘッダ: アプリタイトル + `+ Tab` ボタン
-  * `Pinned`: ピン留めタブ一覧（アクティブ時に `Home` 復帰ボタン・`Unpin` ボタンを表示、閉じるボタンなし）
-  * `Tabs`: 通常タブ一覧（`Pin` ボタン・`×` ボタンを表示）
-  * `Drives`: 検出したドライブの一覧チップ（クリックで `open_or_focus_path` を実行）
-* **メイン領域（`flex_1`）**
-  * ツールバー: `←` / `→` / `↑`、条件付き `Return Home`、クリック可能なパンくずパスバー、`Pin Tab` / `Pinned`、`↻`
-  * ファイル一覧: ヘッダ行 + `uniform_list`（固定行高 `30px`、ダブルクリックでフォルダ移動または OS 既定アプリ起動、ディレクトリ行に `+Tab` ボタン）
-  * ステータスバー: フルパス表示 + アイテム数
+| クレート | 役割 | 採用理由 |
+| :--- | :--- | :--- |
+| `gpui` | ウィンドウ管理・GPU 描画・イベント処理・`uniform_list` | WebView を使わず Rust ネイティブで軽量・高フレームレートな UI と IME 入力を実現するため |
+| `serde` / `serde_json` | セッションデータの JSON 変換 | `session.json` の読み書きを型安全かつ簡潔に実装するため |
+| `dirs` | OS 標準フォルダ・設定保存先の取得 | Windows の `%APPDATA%` や標準ユーザーフォルダを安全に取得するため |
+| `open` | ファイルの既定アプリ起動 | 選択したファイルを OS の関連付けアプリでそのまま開くため |
+| `chrono` | ファイル更新日時の整形 | `SystemTime` をローカルタイムゾーンの日時表記に変換するため |
