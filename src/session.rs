@@ -1,0 +1,98 @@
+use crate::model::{display_name_for_path, paths_equal};
+use serde::{Deserialize, Serialize};
+use std::fs;
+use std::path::PathBuf;
+
+/// Serializable snapshot of an individual tab.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct PersistedTab {
+    pub title: String,
+    pub current_path: PathBuf,
+    pub home_path: Option<PathBuf>,
+    pub pinned: bool,
+}
+
+/// Serializable snapshot of the entire workspace session.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SessionData {
+    pub tabs: Vec<PersistedTab>,
+    pub active_index: usize,
+}
+
+/// Returns the path where Kura persists tab sessions (`%APPDATA%\kura\session.json` on Windows).
+pub fn session_file_path() -> PathBuf {
+    dirs::config_dir()
+        .map(|dir| dir.join("kura").join("session.json"))
+        .unwrap_or_else(|| PathBuf::from(".kura_session.json"))
+}
+
+/// Builds a useful default session on first launch by pinning existing user folders.
+pub fn default_session() -> SessionData {
+    let mut candidate_paths: Vec<PathBuf> = Vec::new();
+    for maybe_dir in [
+        dirs::home_dir(),
+        dirs::desktop_dir(),
+        dirs::download_dir(),
+        dirs::document_dir(),
+    ] {
+        if let Some(dir) = maybe_dir {
+            if dir.exists() && !candidate_paths.iter().any(|p| paths_equal(p, &dir)) {
+                candidate_paths.push(dir);
+            }
+        }
+    }
+
+    if candidate_paths.is_empty() {
+        #[cfg(windows)]
+        let fallback = PathBuf::from("C:\\");
+        #[cfg(not(windows))]
+        let fallback = PathBuf::from("/");
+        candidate_paths.push(fallback);
+    }
+
+    let tabs = candidate_paths
+        .into_iter()
+        .map(|path| PersistedTab {
+            title: display_name_for_path(&path),
+            current_path: path.clone(),
+            home_path: Some(path),
+            pinned: true,
+        })
+        .collect();
+
+    SessionData {
+        tabs,
+        active_index: 0,
+    }
+}
+
+/// Loads the persisted session from disk, falling back cleanly to `default_session()`.
+pub fn load_session() -> SessionData {
+    let path = session_file_path();
+    let Ok(contents) = fs::read_to_string(&path) else {
+        return default_session();
+    };
+
+    match serde_json::from_str::<SessionData>(&contents) {
+        Ok(mut data) if !data.tabs.is_empty() => {
+            if data.active_index >= data.tabs.len() {
+                data.active_index = 0;
+            }
+            data
+        }
+        _ => default_session(),
+    }
+}
+
+/// Persists the workspace session to disk as formatted JSON.
+pub fn save_session(session: &SessionData) -> Result<(), String> {
+    let path = session_file_path();
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|err| format!("Failed to create session dir: {}", err))?;
+    }
+
+    let json = serde_json::to_string_pretty(session)
+        .map_err(|err| format!("Failed to serialize session: {}", err))?;
+    fs::write(&path, json).map_err(|err| format!("Failed to write session: {}", err))
+}
