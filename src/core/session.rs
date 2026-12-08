@@ -21,16 +21,6 @@ pub struct SessionData {
 
 const SESSION_PATH_ENV: &str = "KURA_SESSION_PATH";
 
-fn resolve_session_file_path(override_path: Option<&str>, config_dir: Option<PathBuf>) -> PathBuf {
-    if let Some(custom) = override_path.map(str::trim).filter(|s| !s.is_empty()) {
-        return PathBuf::from(custom);
-    }
-
-    config_dir
-        .map(|dir| dir.join("kura").join("session.json"))
-        .unwrap_or_else(|| PathBuf::from(".kura_session.json"))
-}
-
 /// Returns the path where Kura persists tab sessions.
 ///
 /// Uses the `KURA_SESSION_PATH` environment variable when set and non-empty;
@@ -110,6 +100,16 @@ pub fn save_session(session: &SessionData) -> Result<(), String> {
     let json = serde_json::to_string_pretty(session)
         .map_err(|err| format!("Failed to serialize session: {}", err))?;
     fs::write(&path, json).map_err(|err| format!("Failed to write session: {}", err))
+}
+
+fn resolve_session_file_path(override_path: Option<&str>, config_dir: Option<PathBuf>) -> PathBuf {
+    if let Some(custom) = override_path.map(str::trim).filter(|s| !s.is_empty()) {
+        return PathBuf::from(custom);
+    }
+
+    config_dir
+        .map(|dir| dir.join("kura").join("session.json"))
+        .unwrap_or_else(|| PathBuf::from(".kura_session.json"))
 }
 
 #[cfg(test)]
