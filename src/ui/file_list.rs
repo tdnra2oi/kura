@@ -7,6 +7,10 @@ use crate::core::model::{format_modified, format_size};
 use gpui::prelude::*;
 use gpui::*;
 
+const COL_TYPE_WIDTH: f32 = 46.0;
+const COL_MODIFIED_WIDTH: f32 = 135.0;
+const COL_SIZE_WIDTH: f32 = 85.0;
+
 impl KuraApp {
     pub(super) fn render_file_area(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let item_count = self.entries.len();
@@ -57,8 +61,10 @@ impl KuraApp {
 
                             let mut row = div()
                                 .id(("file-row", ix))
+                                .w_full()
                                 .h(px(30.0))
                                 .px_3()
+                                .overflow_hidden()
                                 .flex()
                                 .items_center()
                                 .gap_2()
@@ -81,7 +87,8 @@ impl KuraApp {
                                 }))
                                 .child(
                                     div()
-                                        .w(px(46.0))
+                                        .w(px(COL_TYPE_WIDTH))
+                                        .flex_shrink_0()
                                         .text_xs()
                                         .text_color(rgb(if is_dir {
                                             TEXT_ACCENT
@@ -94,7 +101,11 @@ impl KuraApp {
                                     div()
                                         .flex_1()
                                         .min_w_0()
-                                        .truncate()
+                                        // Use line_clamp(1) + text_ellipsis() instead of truncate():
+                                        // in GPUI 0.2.2, whitespace_nowrap() bypasses text layout
+                                        // re-shaping on definite width, clipping text without "...".
+                                        .line_clamp(1)
+                                        .text_ellipsis()
                                         .text_sm()
                                         .text_color(rgb(TEXT_PRIMARY))
                                         .child(name),
@@ -103,6 +114,7 @@ impl KuraApp {
                             if is_dir {
                                 row = row.child(
                                     pill_action_button(("row-open-tab", ix), TEXT_MUTED)
+                                        .flex_shrink_0()
                                         .on_click(cx.listener(move |this, _ev, _win, cx| {
                                             cx.stop_propagation();
                                             this.workspace
@@ -115,14 +127,16 @@ impl KuraApp {
 
                             row.child(
                                 div()
-                                    .w(px(135.0))
+                                    .w(px(COL_MODIFIED_WIDTH))
+                                    .flex_shrink_0()
                                     .text_xs()
                                     .text_color(rgb(TEXT_MUTED))
                                     .child(modified),
                             )
                             .child(
                                 div()
-                                    .w(px(85.0))
+                                    .w(px(COL_SIZE_WIDTH))
+                                    .flex_shrink_0()
                                     .text_xs()
                                     .text_color(rgb(TEXT_MUTED))
                                     .child(size_label),
@@ -144,8 +158,10 @@ impl KuraApp {
             // Column header
             .child(
                 div()
+                    .w_full()
                     .px_3()
                     .py_1p5()
+                    .overflow_hidden()
                     .border_b_1()
                     .border_color(rgb(BORDER_SUBTLE))
                     .flex()
@@ -154,10 +170,15 @@ impl KuraApp {
                     .text_xs()
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(rgb(TEXT_DIM))
-                    .child(div().w(px(46.0)).child("Type"))
-                    .child(div().flex_1().child("Name"))
-                    .child(div().w(px(135.0)).child("Modified"))
-                    .child(div().w(px(85.0)).child("Size")),
+                    .child(div().w(px(COL_TYPE_WIDTH)).flex_shrink_0().child("Type"))
+                    .child(div().flex_1().min_w_0().truncate().child("Name"))
+                    .child(
+                        div()
+                            .w(px(COL_MODIFIED_WIDTH))
+                            .flex_shrink_0()
+                            .child("Modified"),
+                    )
+                    .child(div().w(px(COL_SIZE_WIDTH)).flex_shrink_0().child("Size")),
             )
             .child(div().flex_1().min_h_0().overflow_hidden().child(body))
     }
