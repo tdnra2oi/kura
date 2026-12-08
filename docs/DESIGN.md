@@ -40,9 +40,9 @@ flowchart LR
 | ファイル | 役割 |
 | :--- | :--- |
 | `src/main.rs` | GPUI `Application` の初期化とメインウィンドウの生成 |
-| `src/ui/mod.rs` | `crate::ui` モジュール定義 |
+| `src/ui.rs` | `crate::ui` モジュール定義 |
 | `src/ui/app.rs` | 左サイドバー（`Pinned` / `Tabs` / `Drives`）・ツールバー・`uniform_list` 仮想スクロール一覧・ステータスバーの描画および入力イベント処理 |
-| `src/core/mod.rs` | `crate::core` モジュール定義 |
+| `src/core.rs` | `crate::core` モジュール定義 |
 | `src/core/workspace.rs` | タブ管理のドメインロジック（重複タブ防止・ピン留め保護・ホーム復帰・履歴操作）と単体テスト |
 | `src/core/session.rs` | セッションの JSON シリアライズ／デシリアライズ、初回起動時・破損時のフォールバック生成 |
 | `src/core/model.rs` | ドメイン型（`TabId`, `Tab`, `FileEntry`）、Windows ドライブ検出、ディレクトリ読込・ソート、パンくず生成、パス比較 |
