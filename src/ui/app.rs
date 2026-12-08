@@ -1,9 +1,9 @@
-use crate::model::{
+use crate::core::model::{
     available_drives, display_name_for_path, format_modified, format_size, path_breadcrumbs,
     read_directory, FileEntry, Tab,
 };
-use crate::session::{load_session, save_session};
-use crate::workspace::Workspace;
+use crate::core::session::{load_session, save_session};
+use crate::core::workspace::Workspace;
 use gpui::prelude::*;
 use gpui::*;
 use std::path::PathBuf;
