@@ -242,4 +242,43 @@ mod tests {
         assert!(!loaded.tabs.is_empty());
         assert!(loaded.active_index < loaded.tabs.len());
     }
+
+    #[test]
+    fn load_session_from_falls_back_when_file_is_missing() {
+        let temp = TempTestDir::new("missing_file");
+        let missing_path = temp.path().join("does_not_exist.json");
+
+        let loaded = load_session_from(&missing_path);
+        assert!(!loaded.tabs.is_empty());
+        assert!(loaded.active_index < loaded.tabs.len());
+    }
+
+    #[test]
+    fn load_session_from_falls_back_when_tabs_are_empty() {
+        let temp = TempTestDir::new("empty_tabs");
+        let session_path = temp.path().join("session.json");
+        fs::write(&session_path, r#"{"tabs":[],"active_index":0}"#)
+            .expect("failed to write empty tabs json");
+
+        let loaded = load_session_from(&session_path);
+        assert!(!loaded.tabs.is_empty());
+        assert!(loaded.active_index < loaded.tabs.len());
+    }
+
+    #[test]
+    fn save_session_to_returns_err_when_target_is_a_directory() {
+        let temp = TempTestDir::new("target_is_dir");
+        let session = SessionData {
+            tabs: vec![PersistedTab {
+                title: "docs".to_string(),
+                current_path: PathBuf::from("workspace/docs"),
+                home_path: Some(PathBuf::from("workspace/docs")),
+                pinned: true,
+            }],
+            active_index: 0,
+        };
+
+        let result = save_session_to(temp.path(), &session);
+        assert!(result.is_err());
+    }
 }
