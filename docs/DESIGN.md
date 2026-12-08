@@ -7,13 +7,13 @@ Kura は **UI 層（GPUI 依存）** と **ロジック・データ層（GPUI �
 
 ```mermaid
 flowchart LR
-    subgraph UI["UI 層 (GPUI 依存)"]
-        Main["main.rs (起動・ウィンドウ生成)"]
+    Main["main.rs (エントリーポイント)"]
+
+    subgraph UI["UI 層 (src/ui/ · GPUI 依存)"]
         App["ui/app.rs (KuraApp: 画面描画・入力処理)"]
-        Main --> App
     end
 
-    subgraph Core["ロジック・データ層 (GPUI 非依存)"]
+    subgraph Core["ロジック・データ層 (src/core/ · GPUI 非依存)"]
         WS["core/workspace.rs (Workspace: タブ管理・履歴)"]
         Session["core/session.rs (JSON 保存・復元)"]
         Model["core/model.rs (Tab / FileEntry / フォルダ読込)"]
@@ -27,6 +27,7 @@ flowchart LR
         FS["ローカルファイルシステム / OS 既定アプリ"]
     end
 
+    Main --> App
     App --> WS
     App --> Session
     App --> Model
