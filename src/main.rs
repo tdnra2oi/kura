@@ -1,12 +1,10 @@
 // Uncomment the line below when distributing release builds without a console window:
 // #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-mod app;
-mod model;
-mod session;
-mod workspace;
+mod core;
+mod ui;
 
-use app::KuraApp;
+use crate::ui::app::KuraApp;
 use gpui::{
     px, size, App, AppContext, Application, Bounds, TitlebarOptions, WindowBounds, WindowOptions,
 };

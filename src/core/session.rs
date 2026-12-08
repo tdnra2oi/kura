@@ -1,4 +1,4 @@
-use crate::model::{display_name_for_path, paths_equal};
+use crate::core::model::{display_name_for_path, paths_equal};
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::PathBuf;

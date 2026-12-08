@@ -9,14 +9,14 @@ Kura は **UI 層（GPUI 依存）** と **ロジック・データ層（GPUI �
 flowchart LR
     subgraph UI["UI 層 (GPUI 依存)"]
         Main["main.rs (起動・ウィンドウ生成)"]
-        App["app.rs (KuraApp: 画面描画・入力処理)"]
+        App["ui/app.rs (KuraApp: 画面描画・入力処理)"]
         Main --> App
     end
 
     subgraph Core["ロジック・データ層 (GPUI 非依存)"]
-        WS["workspace.rs (Workspace: タブ管理・履歴)"]
-        Session["session.rs (JSON 保存・復元)"]
-        Model["model.rs (Tab / FileEntry / フォルダ読込)"]
+        WS["core/workspace.rs (Workspace: タブ管理・履歴)"]
+        Session["core/session.rs (JSON 保存・復元)"]
+        Model["core/model.rs (Tab / FileEntry / フォルダ読込)"]
         WS --> Session
         WS --> Model
         Session --> Model
@@ -40,16 +40,18 @@ flowchart LR
 | ファイル | 役割 |
 | :--- | :--- |
 | `src/main.rs` | GPUI `Application` の初期化とメインウィンドウの生成 |
-| `src/app.rs` | 左サイドバー（`Pinned` / `Tabs` / `Drives`）・ツールバー・`uniform_list` 仮想スクロール一覧・ステータスバーの描画および入力イベント処理 |
-| `src/workspace.rs` | タブ管理のドメインロジック（重複タブ防止・ピン留め保護・ホーム復帰・履歴操作）と単体テスト |
-| `src/session.rs` | セッションの JSON シリアライズ／デシリアライズ、初回起動時・破損時のフォールバック生成 |
-| `src/model.rs` | ドメイン型（`TabId`, `Tab`, `FileEntry`）、Windows ドライブ検出、ディレクトリ読込・ソート、パンくず生成、パス比較 |
+| `src/ui/mod.rs` | `crate::ui` モジュール定義 |
+| `src/ui/app.rs` | 左サイドバー（`Pinned` / `Tabs` / `Drives`）・ツールバー・`uniform_list` 仮想スクロール一覧・ステータスバーの描画および入力イベント処理 |
+| `src/core/mod.rs` | `crate::core` モジュール定義 |
+| `src/core/workspace.rs` | タブ管理のドメインロジック（重複タブ防止・ピン留め保護・ホーム復帰・履歴操作）と単体テスト |
+| `src/core/session.rs` | セッションの JSON シリアライズ／デシリアライズ、初回起動時・破損時のフォールバック生成 |
+| `src/core/model.rs` | ドメイン型（`TabId`, `Tab`, `FileEntry`）、Windows ドライブ検出、ディレクトリ読込・ソート、パンくず生成、パス比較 |
 
 ---
 
 ## 2. 設計上の境界と前提
 
-* **依存方向の制限**: `workspace.rs` / `session.rs` / `model.rs` は `gpui` に依存しない（GUI なしでテスト可能にするため）。
+* **依存方向の制限**: `src/core/` 配下（`workspace.rs` / `session.rs` / `model.rs`）は `gpui` に依存しない（GUI なしでテスト可能にするため）。
 * **コア不変条件**:
   * 同一パスは既存タブへフォーカス移動し、明示的な `+ Tab` 操作以外で重複タブを作らない。
   * ピン留めタブ（`pinned == true`）および最後の 1 タブは閉じられない。
