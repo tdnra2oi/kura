@@ -10,7 +10,18 @@ flowchart LR
     Main["main.rs (エントリーポイント)"]
 
     subgraph UI["UI 層 (src/ui/ · GPUI 依存)"]
-        App["ui/app.rs (KuraApp: 画面描画・入力処理)"]
+        App["ui/app.rs (KuraApp: 状態・ルート描画・ステータスバー)"]
+        Sidebar["ui/sidebar.rs (サイドバー・タブ行・ドライブ)"]
+        Toolbar["ui/toolbar.rs (ナビゲーション・パンくず・操作)"]
+        FileList["ui/file_list.rs (ファイル一覧・uniform_list)"]
+        Theme["ui/theme.rs (テーマ色定数・共通ボタン)"]
+        App --> Sidebar
+        App --> Toolbar
+        App --> FileList
+        App --> Theme
+        Sidebar --> Theme
+        Toolbar --> Theme
+        FileList --> Theme
     end
 
     subgraph Core["ロジック・データ層 (src/core/ · GPUI 非依存)"]
@@ -33,7 +44,7 @@ flowchart LR
     App --> Model
     Session --> JSON
     Model --> FS
-    App --> FS
+    FileList --> FS
 ```
 
 ### モジュール責務
@@ -42,7 +53,11 @@ flowchart LR
 | :--- | :--- |
 | `src/main.rs` | GPUI `Application` の初期化とメインウィンドウの生成 |
 | `src/ui.rs` | `crate::ui` モジュール定義 |
-| `src/ui/app.rs` | 左サイドバー（`Pinned` / `Tabs` / `Drives`）・ツールバー・`uniform_list` 仮想スクロール一覧・ステータスバーの描画および入力イベント処理 |
+| `src/ui/app.rs` | `KuraApp` の状態管理・セッション永続化連携・ステータスバー描画・ルート `Render` 実装 |
+| `src/ui/sidebar.rs` | 左サイドバー（`Pinned` / `Tabs` / `Drives`）とタブ行の描画・入力処理 |
+| `src/ui/toolbar.rs` | 履歴ナビゲーション・`Return Home`・パンくず・ピン留め・更新ボタンの描画・入力処理 |
+| `src/ui/file_list.rs` | カラムヘッダー・空／エラー表示・`uniform_list` 仮想スクロール一覧の描画およびファイル起動処理 |
+| `src/ui/theme.rs` | ダークテーマの色定数および共通ボタンスタイル用ヘルパー関数 |
 | `src/core.rs` | `crate::core` モジュール定義 |
 | `src/core/workspace.rs` | タブ管理のドメインロジック（重複タブ防止・ピン留め保護・ホーム復帰・履歴操作）と単体テスト |
 | `src/core/session.rs` | セッションの JSON シリアライズ／デシリアライズ、初回起動時・破損時のフォールバック生成 |
