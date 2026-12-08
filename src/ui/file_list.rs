@@ -1,0 +1,164 @@
+use super::app::KuraApp;
+use super::theme::{
+    pill_action_button, BG_ERROR, BG_MAIN, BG_ROW_ACTIVE, BG_ROW_HOVER, BORDER_SUBTLE, TEXT_ACCENT,
+    TEXT_DIM, TEXT_ERROR, TEXT_MUTED, TEXT_PRIMARY,
+};
+use crate::core::model::{format_modified, format_size};
+use gpui::prelude::*;
+use gpui::*;
+
+impl KuraApp {
+    pub(super) fn render_file_area(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let item_count = self.entries.len();
+
+        let body: AnyElement = if let Some(err) = &self.error_message {
+            div()
+                .m_4()
+                .p_3()
+                .rounded_md()
+                .bg(rgb(BG_ERROR))
+                .text_sm()
+                .text_color(rgb(TEXT_ERROR))
+                .child(err.clone())
+                .into_any_element()
+        } else if item_count == 0 {
+            div()
+                .p_6()
+                .text_sm()
+                .text_color(rgb(TEXT_DIM))
+                .child("This folder is empty.")
+                .into_any_element()
+        } else {
+            uniform_list(
+                "kura-file-list",
+                item_count,
+                cx.processor(|this, range: std::ops::Range<usize>, _win, cx| {
+                    range
+                        .map(|ix| {
+                            let entry = &this.entries[ix];
+                            let is_selected = this.selected_index == Some(ix);
+                            let entry_path = entry.path.clone();
+                            let entry_path_for_tab = entry.path.clone();
+                            let is_dir = entry.is_dir;
+                            let name = entry.name.clone();
+                            let modified = format_modified(entry.modified);
+                            let size_label = if is_dir {
+                                "Folder".to_string()
+                            } else {
+                                format_size(entry.size)
+                            };
+                            let icon = if is_dir { "[DIR]" } else { "     " };
+
+                            let bg = if is_selected {
+                                rgb(BG_ROW_ACTIVE)
+                            } else {
+                                rgb(BG_MAIN)
+                            };
+
+                            let mut row = div()
+                                .id(("file-row", ix))
+                                .h(px(30.0))
+                                .px_3()
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .bg(bg)
+                                .hover(|s| s.bg(rgb(BG_ROW_HOVER)))
+                                .cursor_pointer()
+                                .on_click(cx.listener(move |this, ev: &ClickEvent, _win, cx| {
+                                    this.selected_index = Some(ix);
+                                    if ev.click_count() >= 2 {
+                                        if is_dir {
+                                            if this.workspace.navigate_active(entry_path.clone()) {
+                                                this.persist_and_refresh(true, cx);
+                                                return;
+                                            }
+                                        } else {
+                                            let _ = open::that(&entry_path);
+                                        }
+                                    }
+                                    cx.notify();
+                                }))
+                                .child(
+                                    div()
+                                        .w(px(46.0))
+                                        .text_xs()
+                                        .text_color(rgb(if is_dir {
+                                            TEXT_ACCENT
+                                        } else {
+                                            TEXT_DIM
+                                        }))
+                                        .child(icon),
+                                )
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .truncate()
+                                        .text_sm()
+                                        .text_color(rgb(TEXT_PRIMARY))
+                                        .child(name),
+                                );
+
+                            if is_dir {
+                                row = row.child(
+                                    pill_action_button(("row-open-tab", ix), TEXT_MUTED)
+                                        .on_click(cx.listener(move |this, _ev, _win, cx| {
+                                            cx.stop_propagation();
+                                            this.workspace
+                                                .open_or_focus_path(entry_path_for_tab.clone());
+                                            this.persist_and_refresh(true, cx);
+                                        }))
+                                        .child("+Tab"),
+                                );
+                            }
+
+                            row.child(
+                                div()
+                                    .w(px(135.0))
+                                    .text_xs()
+                                    .text_color(rgb(TEXT_MUTED))
+                                    .child(modified),
+                            )
+                            .child(
+                                div()
+                                    .w(px(85.0))
+                                    .text_xs()
+                                    .text_color(rgb(TEXT_MUTED))
+                                    .child(size_label),
+                            )
+                        })
+                        .collect()
+                }),
+            )
+            .track_scroll(self.scroll_handle.clone())
+            .size_full()
+            .into_any_element()
+        };
+
+        div()
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            // Column header
+            .child(
+                div()
+                    .px_3()
+                    .py_1p5()
+                    .border_b_1()
+                    .border_color(rgb(BORDER_SUBTLE))
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .text_xs()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(rgb(TEXT_DIM))
+                    .child(div().w(px(46.0)).child("Type"))
+                    .child(div().flex_1().child("Name"))
+                    .child(div().w(px(135.0)).child("Modified"))
+                    .child(div().w(px(85.0)).child("Size")),
+            )
+            .child(div().flex_1().min_h_0().overflow_hidden().child(body))
+    }
+}
