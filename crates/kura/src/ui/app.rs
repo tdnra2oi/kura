@@ -1,7 +1,7 @@
 use super::theme::{BG_MAIN, BG_TOOLBAR, BORDER_SUBTLE, TEXT_MUTED, TEXT_PRIMARY};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
-use kura_core::model::{available_drives, read_directory, FileEntry};
+use kura_core::model::{FileEntry, available_drives, read_directory};
 use kura_core::session::{load_session, save_session};
 use kura_core::workspace::Workspace;
 use std::path::PathBuf;
@@ -63,7 +63,7 @@ impl KuraApp {
         cx.notify();
     }
 
-    fn render_status_bar(&self) -> impl IntoElement {
+    fn render_status_bar(&self) -> impl IntoElement + use<> {
         let active_path = self
             .workspace
             .active_tab()

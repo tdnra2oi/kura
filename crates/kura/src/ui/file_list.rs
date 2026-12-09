@@ -1,7 +1,7 @@
 use super::app::KuraApp;
 use super::theme::{
-    pill_action_button, BG_ERROR, BG_MAIN, BG_ROW_ACTIVE, BG_ROW_HOVER, BORDER_SUBTLE, TEXT_ACCENT,
-    TEXT_DIM, TEXT_ERROR, TEXT_MUTED, TEXT_PRIMARY,
+    BG_ERROR, BG_MAIN, BG_ROW_ACTIVE, BG_ROW_HOVER, BORDER_SUBTLE, TEXT_ACCENT, TEXT_DIM,
+    TEXT_ERROR, TEXT_MUTED, TEXT_PRIMARY, pill_action_button,
 };
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -12,7 +12,7 @@ const COL_MODIFIED_WIDTH: f32 = 135.0;
 const COL_SIZE_WIDTH: f32 = 85.0;
 
 impl KuraApp {
-    pub(super) fn render_file_area(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(super) fn render_file_area(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let item_count = self.entries.len();
 
         let body: AnyElement = if let Some(err) = &self.error_message {

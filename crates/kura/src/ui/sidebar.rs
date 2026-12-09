@@ -1,15 +1,15 @@
 use super::app::KuraApp;
 use super::theme::{
-    chip_button, ghost_action_button, pill_action_button, BG_ROW_ACTIVE, BG_ROW_HOVER, BG_SIDEBAR,
-    BORDER_SUBTLE, TEXT_ACCENT, TEXT_DIM, TEXT_MUTED, TEXT_PRIMARY,
+    BG_ROW_ACTIVE, BG_ROW_HOVER, BG_SIDEBAR, BORDER_SUBTLE, TEXT_ACCENT, TEXT_DIM, TEXT_MUTED,
+    TEXT_PRIMARY, chip_button, ghost_action_button, pill_action_button,
 };
 use gpui_kit::prelude::*;
 use gpui_kit::*;
-use kura_core::model::{display_name_for_path, Tab};
+use kura_core::model::{Tab, display_name_for_path};
 use std::path::PathBuf;
 
 impl KuraApp {
-    pub(super) fn render_sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(super) fn render_sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let active_id = self.workspace.active_tab_id();
         let current_path = self
             .workspace
@@ -117,13 +117,15 @@ impl KuraApp {
                             .flex_col()
                             .gap_1()
                             .children(if pinned_items.is_empty() {
-                                vec![div()
-                                    .px_2()
-                                    .py_1()
-                                    .text_xs()
-                                    .text_color(rgb(TEXT_DIM))
-                                    .child("Pin a folder to keep it fixed")
-                                    .into_any_element()]
+                                vec![
+                                    div()
+                                        .px_2()
+                                        .py_1()
+                                        .text_xs()
+                                        .text_color(rgb(TEXT_DIM))
+                                        .child("Pin a folder to keep it fixed")
+                                        .into_any_element(),
+                                ]
                             } else {
                                 pinned_items
                             }),
@@ -146,13 +148,15 @@ impl KuraApp {
                             .flex_col()
                             .gap_1()
                             .children(if regular_items.is_empty() {
-                                vec![div()
-                                    .px_2()
-                                    .py_1()
-                                    .text_xs()
-                                    .text_color(rgb(TEXT_DIM))
-                                    .child("No temporary tabs open")
-                                    .into_any_element()]
+                                vec![
+                                    div()
+                                        .px_2()
+                                        .py_1()
+                                        .text_xs()
+                                        .text_color(rgb(TEXT_DIM))
+                                        .child("No temporary tabs open")
+                                        .into_any_element(),
+                                ]
                             } else {
                                 regular_items
                             }),

@@ -46,10 +46,10 @@ pub struct FileEntry {
 
 /// Returns a concise display name for a path, handling drive roots such as `C:\`.
 pub fn display_name_for_path(path: &Path) -> String {
-    if let Some(name) = path.file_name().and_then(|s| s.to_str()) {
-        if !name.is_empty() {
-            return name.to_string();
-        }
+    if let Some(name) = path.file_name().and_then(|s| s.to_str())
+        && !name.is_empty()
+    {
+        return name.to_string();
     }
 
     let raw = path.to_string_lossy();
