@@ -1,9 +1,9 @@
 use super::theme::{BG_MAIN, BG_TOOLBAR, BORDER_SUBTLE, TEXT_MUTED, TEXT_PRIMARY};
-use crate::core::model::{available_drives, read_directory, FileEntry};
-use crate::core::session::{load_session, save_session};
-use crate::core::workspace::Workspace;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
+use kura_core::model::{available_drives, read_directory, FileEntry};
+use kura_core::session::{load_session, save_session};
+use kura_core::workspace::Workspace;
 use std::path::PathBuf;
 
 /// Root GPUI view for Kura's single-window tabbed file explorer.

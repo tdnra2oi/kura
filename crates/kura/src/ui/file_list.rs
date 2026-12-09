@@ -3,9 +3,9 @@ use super::theme::{
     pill_action_button, BG_ERROR, BG_MAIN, BG_ROW_ACTIVE, BG_ROW_HOVER, BORDER_SUBTLE, TEXT_ACCENT,
     TEXT_DIM, TEXT_ERROR, TEXT_MUTED, TEXT_PRIMARY,
 };
-use crate::core::model::{format_modified, format_size};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
+use kura_core::model::{format_modified, format_size};
 
 const COL_TYPE_WIDTH: f32 = 46.0;
 const COL_MODIFIED_WIDTH: f32 = 135.0;

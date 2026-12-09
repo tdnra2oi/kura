@@ -1,0 +1,11 @@
+[package]
+name = "kura-core"
+version.workspace = true
+edition.workspace = true
+description = "GPUI-independent domain logic and session persistence for Kura"
+
+[dependencies]
+chrono.workspace = true
+dirs.workspace = true
+serde.workspace = true
+serde_json.workspace = true

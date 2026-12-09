@@ -3842,10 +3842,17 @@ dependencies = [
 name = "kura"
 version = "0.1.0"
 dependencies = [
+ "gpui-kit",
+ "kura-core",
+ "open",
+]
+
+[[package]]
+name = "kura-core"
+version = "0.1.0"
+dependencies = [
  "chrono",
  "dirs 6.0.0",
- "gpui-kit",
- "open",
  "serde",
  "serde_json",
 ]

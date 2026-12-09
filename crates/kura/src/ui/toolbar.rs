@@ -3,9 +3,9 @@ use super::theme::{
     accent_button, chip_button, icon_button, BG_MAIN, BG_ROW_ACTIVE, BG_ROW_HOVER, BG_TOOLBAR,
     BORDER_SUBTLE, TEXT_ACCENT, TEXT_DIM, TEXT_PRIMARY,
 };
-use crate::core::model::path_breadcrumbs;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
+use kura_core::model::path_breadcrumbs;
 
 impl KuraApp {
     pub(super) fn render_toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {

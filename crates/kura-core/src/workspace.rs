@@ -1,5 +1,5 @@
-use crate::core::model::{display_name_for_path, paths_equal, Tab, TabId};
-use crate::core::session::{default_session, PersistedTab, SessionData};
+use crate::model::{display_name_for_path, paths_equal, Tab, TabId};
+use crate::session::{default_session, PersistedTab, SessionData};
 use std::path::PathBuf;
 
 /// Manages all open tabs (pinned & regular) inside Kura's single window.
