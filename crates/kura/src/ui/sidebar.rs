@@ -3,9 +3,9 @@ use super::theme::{
     chip_button, ghost_action_button, pill_action_button, BG_ROW_ACTIVE, BG_ROW_HOVER, BG_SIDEBAR,
     BORDER_SUBTLE, TEXT_ACCENT, TEXT_DIM, TEXT_MUTED, TEXT_PRIMARY,
 };
-use crate::core::model::{display_name_for_path, Tab};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
+use kura_core::model::{display_name_for_path, Tab};
 use std::path::PathBuf;
 
 impl KuraApp {

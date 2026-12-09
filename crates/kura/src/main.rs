@@ -1,7 +1,6 @@
 // Uncomment the line below when distributing release builds without a console window:
 // #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-mod core;
 mod ui;
 
 use crate::ui::app::KuraApp;

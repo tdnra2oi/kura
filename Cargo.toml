@@ -1,10 +1,13 @@
-[package]
-name = "kura"
+[workspace]
+resolver = "2"
+members = ["crates/kura-core", "crates/kura"]
+
+[workspace.package]
 version = "0.1.0"
 edition = "2021"
-description = "Single-window tabbed file explorer with a left vertical sidebar for Windows built with GPUI"
 
-[dependencies]
+[workspace.dependencies]
+kura-core = { path = "crates/kura-core" }
 gpui-kit = "0.13.0"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
