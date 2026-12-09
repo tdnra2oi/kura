@@ -5,7 +5,7 @@ mod ui;
 
 use crate::ui::app::KuraApp;
 use gpui_kit::{
-    px, size, App, AppContext, Bounds, TaskExt, TitlebarOptions, WindowBounds, WindowOptions,
+    App, AppContext, Bounds, TaskExt, TitlebarOptions, WindowBounds, WindowOptions, px, size,
 };
 
 fn main() {
