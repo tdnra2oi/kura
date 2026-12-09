@@ -51,7 +51,7 @@ flowchart LR
 
 | ファイル | 役割 |
 | :--- | :--- |
-| `src/main.rs` | GPUI `Application` の初期化とメインウィンドウの生成 |
+| `src/main.rs` | `gpui-kit` の初期化（アセット登録・`gpui_kit::init`）と `Root` ラッパー付きメインウィンドウの生成 |
 | `src/ui.rs` | `crate::ui` モジュール定義 |
 | `src/ui/app.rs` | `KuraApp` の状態管理・セッション永続化連携・ステータスバー描画・ルート `Render` 実装 |
 | `src/ui/sidebar.rs` | 左サイドバー（`Pinned` / `Tabs` / `Drives`）とタブ行の描画・入力処理 |
@@ -85,7 +85,7 @@ flowchart LR
 
 | クレート | 役割 | 採用理由 |
 | :--- | :--- | :--- |
-| `gpui` | ウィンドウ管理・GPU 描画・イベント処理・`uniform_list` | WebView を使わず Rust ネイティブで軽量・高フレームレートな UI と IME 入力を実現するため |
+| `gpui-kit` | GPUI 基盤（ウィンドウ管理・GPU 描画・イベント処理・`uniform_list`）および `gpui-component` UI コンポーネント群 | WebView を使わず Rust ネイティブで軽量・高フレームレートな UI と Windows 日本語 IME 入力・共通コンポーネント基盤を実現するため |
 | `serde` / `serde_json` | セッションデータの JSON 変換 | `session.json` の読み書きを型安全かつ簡潔に実装するため |
 | `dirs` | OS 標準フォルダ・設定保存先の取得 | Windows の `%APPDATA%` や標準ユーザーフォルダを安全に取得するため |
 | `open` | ファイルの既定アプリ起動 | 選択したファイルを OS の関連付けアプリでそのまま開くため |

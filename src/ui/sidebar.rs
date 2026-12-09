@@ -4,8 +4,8 @@ use super::theme::{
     BORDER_SUBTLE, TEXT_ACCENT, TEXT_DIM, TEXT_MUTED, TEXT_PRIMARY,
 };
 use crate::core::model::{display_name_for_path, Tab};
-use gpui::prelude::*;
-use gpui::*;
+use gpui_kit::prelude::*;
+use gpui_kit::*;
 use std::path::PathBuf;
 
 impl KuraApp {

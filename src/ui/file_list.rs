@@ -4,8 +4,8 @@ use super::theme::{
     TEXT_DIM, TEXT_ERROR, TEXT_MUTED, TEXT_PRIMARY,
 };
 use crate::core::model::{format_modified, format_size};
-use gpui::prelude::*;
-use gpui::*;
+use gpui_kit::prelude::*;
+use gpui_kit::*;
 
 const COL_TYPE_WIDTH: f32 = 46.0;
 const COL_MODIFIED_WIDTH: f32 = 135.0;
@@ -145,7 +145,7 @@ impl KuraApp {
                         .collect()
                 }),
             )
-            .track_scroll(self.scroll_handle.clone())
+            .track_scroll(&self.scroll_handle)
             .size_full()
             .into_any_element()
         };

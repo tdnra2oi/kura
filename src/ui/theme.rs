@@ -1,5 +1,5 @@
-use gpui::prelude::*;
-use gpui::*;
+use gpui_kit::prelude::*;
+use gpui_kit::*;
 
 // Dark theme palette
 pub(super) const BG_SIDEBAR: u32 = 0x181a20;
