@@ -4,8 +4,8 @@ use super::theme::{
     BORDER_SUBTLE, TEXT_ACCENT, TEXT_DIM, TEXT_PRIMARY,
 };
 use crate::core::model::path_breadcrumbs;
-use gpui::prelude::*;
-use gpui::*;
+use gpui_kit::prelude::*;
+use gpui_kit::*;
 
 impl KuraApp {
     pub(super) fn render_toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
