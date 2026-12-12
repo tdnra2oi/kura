@@ -1,6 +1,5 @@
 use chrono::{DateTime, Local};
 use serde::{Deserialize, Serialize};
-use std::cmp::Ordering;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 use std::time::SystemTime;
@@ -143,11 +142,7 @@ pub fn read_directory(path: &Path) -> Result<Vec<FileEntry>, String> {
         });
     }
 
-    entries.sort_by(|a, b| match (a.is_dir, b.is_dir) {
-        (true, false) => Ordering::Less,
-        (false, true) => Ordering::Greater,
-        _ => a.name.to_lowercase().cmp(&b.name.to_lowercase()),
-    });
+    entries.sort_by_cached_key(|entry| (!entry.is_dir, entry.name.to_lowercase()));
 
     Ok(entries)
 }
@@ -227,4 +222,261 @@ pub fn path_breadcrumbs(path: &Path) -> Vec<(String, PathBuf)> {
     }
 
     segments
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    static TEST_DIR_COUNTER: AtomicUsize = AtomicUsize::new(0);
+
+    struct TempTestDir(PathBuf);
+
+    impl TempTestDir {
+        fn new(name: &str) -> Self {
+            let id = TEST_DIR_COUNTER.fetch_add(1, Ordering::Relaxed);
+            let path = std::env::temp_dir().join(format!(
+                "kura_model_test_{}_{}_{}",
+                std::process::id(),
+                id,
+                name
+            ));
+            let _ = fs::remove_dir_all(&path);
+            fs::create_dir_all(&path).expect("failed to create temp test dir");
+            Self(path)
+        }
+
+        fn path(&self) -> &Path {
+            &self.0
+        }
+    }
+
+    impl Drop for TempTestDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn make_tab(current_path: &str, home_path: Option<&str>, pinned: bool) -> Tab {
+        Tab {
+            id: TabId(1),
+            title: "tab".to_string(),
+            current_path: PathBuf::from(current_path),
+            home_path: home_path.map(PathBuf::from),
+            pinned,
+            back_stack: Vec::new(),
+            forward_stack: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn read_directory_sorts_dirs_first_then_case_insensitive_name() {
+        let temp = TempTestDir::new("sort_order");
+        for dir in ["z_dir", "B_dir", "a_dir"] {
+            fs::create_dir(temp.path().join(dir)).expect("failed to create test dir");
+        }
+        fs::write(temp.path().join("Z_file.txt"), b"hello").expect("failed to write Z_file.txt");
+        fs::write(temp.path().join("b_file.txt"), b"hi").expect("failed to write b_file.txt");
+        fs::write(temp.path().join("A_file.txt"), b"").expect("failed to write A_file.txt");
+        fs::write(temp.path().join("m_file.txt"), b"hello world")
+            .expect("failed to write m_file.txt");
+
+        let entries = read_directory(temp.path()).expect("read_directory should succeed");
+        let names: Vec<&str> = entries.iter().map(|e| e.name.as_str()).collect();
+        let is_dirs: Vec<bool> = entries.iter().map(|e| e.is_dir).collect();
+        let sizes: Vec<u64> = entries.iter().map(|e| e.size).collect();
+
+        assert_eq!(
+            names,
+            vec![
+                "a_dir",
+                "B_dir",
+                "z_dir",
+                "A_file.txt",
+                "b_file.txt",
+                "m_file.txt",
+                "Z_file.txt",
+            ]
+        );
+        assert_eq!(is_dirs, vec![true, true, true, false, false, false, false]);
+        assert_eq!(sizes, vec![0, 0, 0, 0, 2, 11, 5]);
+    }
+
+    #[test]
+    fn read_directory_sorts_unicode_mixed_case_consistently() {
+        let temp = TempTestDir::new("unicode_sort");
+        for dir in ["Ä_dir", "b_dir"] {
+            fs::create_dir(temp.path().join(dir)).expect("failed to create unicode test dir");
+        }
+        fs::write(temp.path().join("ä_file.txt"), b"a").expect("failed to write ä_file.txt");
+        fs::write(temp.path().join("b_file.txt"), b"b").expect("failed to write b_file.txt");
+
+        let entries = read_directory(temp.path()).expect("read_directory should succeed");
+        let names: Vec<&str> = entries.iter().map(|e| e.name.as_str()).collect();
+
+        assert_eq!(names, vec!["b_dir", "Ä_dir", "b_file.txt", "ä_file.txt"]);
+    }
+
+    #[test]
+    fn read_directory_handles_empty_and_missing_directories() {
+        let temp = TempTestDir::new("empty_and_missing");
+        let empty = read_directory(temp.path()).expect("empty dir should succeed");
+        assert!(empty.is_empty());
+
+        let missing = read_directory(&temp.path().join("does_not_exist"));
+        assert!(missing.is_err());
+        assert!(missing.unwrap_err().contains("Failed to read"));
+    }
+
+    #[test]
+    fn normalize_path_resolves_cur_and_parent_dirs() {
+        assert_eq!(
+            normalize_path(Path::new("projects/./kura/./src")),
+            PathBuf::from("projects").join("kura").join("src")
+        );
+        assert_eq!(
+            normalize_path(Path::new("projects/kura/../docs")),
+            PathBuf::from("projects").join("docs")
+        );
+        assert_eq!(
+            normalize_path(Path::new("projects/kura/")),
+            PathBuf::from("projects").join("kura")
+        );
+        assert_eq!(normalize_path(Path::new(".")), PathBuf::from("."));
+
+        #[cfg(windows)]
+        assert_eq!(
+            normalize_path(Path::new(r"C:\projects\.\kura\..\src")),
+            PathBuf::from(r"C:\projects\src")
+        );
+    }
+
+    #[test]
+    fn paths_equal_compares_normalized_paths_by_platform_rules() {
+        assert!(paths_equal(
+            Path::new("projects/kura/"),
+            Path::new("projects/./kura/src/..")
+        ));
+        assert!(!paths_equal(
+            Path::new("projects/kura"),
+            Path::new("projects/docs")
+        ));
+
+        #[cfg(windows)]
+        {
+            assert!(paths_equal(
+                Path::new("projects/Kura"),
+                Path::new("projects/kura")
+            ));
+            assert!(paths_equal(
+                Path::new("projects/kura"),
+                Path::new(r"projects\kura")
+            ));
+        }
+
+        #[cfg(not(windows))]
+        assert!(!paths_equal(
+            Path::new("projects/Kura"),
+            Path::new("projects/kura")
+        ));
+    }
+
+    #[test]
+    fn path_breadcrumbs_builds_cumulative_segments() {
+        assert_eq!(
+            path_breadcrumbs(Path::new("projects/kura/src")),
+            vec![
+                ("projects".to_string(), PathBuf::from("projects")),
+                ("kura".to_string(), PathBuf::from("projects").join("kura")),
+                (
+                    "src".to_string(),
+                    PathBuf::from("projects").join("kura").join("src"),
+                ),
+            ]
+        );
+        assert!(path_breadcrumbs(Path::new("")).is_empty());
+
+        #[cfg(windows)]
+        {
+            assert_eq!(
+                path_breadcrumbs(Path::new(r"C:\projects\kura")),
+                vec![
+                    (r"C:\".to_string(), PathBuf::from(r"C:\")),
+                    ("projects".to_string(), PathBuf::from(r"C:\projects")),
+                    ("kura".to_string(), PathBuf::from(r"C:\projects\kura")),
+                ]
+            );
+            assert_eq!(
+                path_breadcrumbs(Path::new(r"\\server\share\docs")),
+                vec![
+                    (
+                        r"\\server\share\".to_string(),
+                        PathBuf::from(r"\\server\share\"),
+                    ),
+                    ("docs".to_string(), PathBuf::from(r"\\server\share\docs")),
+                ]
+            );
+        }
+
+        #[cfg(not(windows))]
+        assert_eq!(
+            path_breadcrumbs(Path::new("/projects/kura")),
+            vec![
+                ("/".to_string(), PathBuf::from("/")),
+                ("projects".to_string(), PathBuf::from("/projects")),
+                ("kura".to_string(), PathBuf::from("/projects/kura")),
+            ]
+        );
+    }
+
+    #[test]
+    fn display_name_for_path_handles_regular_trailing_and_root_paths() {
+        assert_eq!(display_name_for_path(Path::new("projects/kura")), "kura");
+        assert_eq!(display_name_for_path(Path::new("projects/kura/")), "kura");
+        assert_eq!(display_name_for_path(Path::new("/")), "/");
+        assert_eq!(display_name_for_path(Path::new(".")), ".");
+        assert_eq!(display_name_for_path(Path::new("..")), "..");
+        assert_eq!(display_name_for_path(Path::new("")), "");
+
+        #[cfg(windows)]
+        {
+            assert_eq!(display_name_for_path(Path::new(r"C:\")), "C:");
+            assert_eq!(display_name_for_path(Path::new("C:")), "C:");
+            assert_eq!(
+                display_name_for_path(Path::new(r"\\server\share")),
+                r"\\server\share"
+            );
+        }
+    }
+
+    #[test]
+    fn format_size_formats_bytes_kb_mb_and_gb() {
+        assert_eq!(format_size(0), "0 B");
+        assert_eq!(format_size(1023), "1023 B");
+        assert_eq!(format_size(1024), "1.0 KB");
+        assert_eq!(format_size(1536), "1.5 KB");
+        assert_eq!(format_size(1024 * 1024), "1.0 MB");
+        assert_eq!(format_size(1024 * 1024 * 1024), "1.0 GB");
+        assert_eq!(format_size(5 * 1024 * 1024 * 1024), "5.0 GB");
+    }
+
+    #[test]
+    fn format_modified_handles_none_and_timestamp() {
+        assert_eq!(format_modified(None), "-");
+
+        let epoch = SystemTime::UNIX_EPOCH;
+        let expected = DateTime::<Local>::from(epoch)
+            .format("%Y-%m-%d %H:%M")
+            .to_string();
+        assert_eq!(format_modified(Some(epoch)), expected);
+    }
+
+    #[test]
+    fn tab_is_away_from_home_tracks_pinned_navigation() {
+        assert!(!make_tab("projects/kura", Some("projects"), false).is_away_from_home());
+        assert!(!make_tab("projects/kura", None, true).is_away_from_home());
+        assert!(!make_tab("projects/./kura/", Some("projects/kura"), true).is_away_from_home());
+        assert!(make_tab("projects/kura/src", Some("projects/kura"), true).is_away_from_home());
+    }
 }
