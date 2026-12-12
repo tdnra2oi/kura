@@ -7,7 +7,6 @@ updates:
       day: "monday"
       timezone: "Asia/Tokyo"
     open-pull-requests-limit: 5
-    versioning-strategy: "increase-if-necessary"
     cooldown:
       default-days: 7
     groups:
