@@ -221,6 +221,7 @@ pub fn path_breadcrumbs(path: &Path) -> Vec<(String, PathBuf)> {
                 segments.push((label, current.clone()));
             }
             Component::RootDir => {
+                // `Path::components` only emits `RootDir` after a `Prefix`; merge it into that segment.
                 if let Some((label, root_path)) = segments.last_mut() {
                     if !label.ends_with('\\') && !label.ends_with('/') {
                         label.push(std::path::MAIN_SEPARATOR);
@@ -353,6 +354,7 @@ mod tests {
 
     #[test]
     fn normalize_path_resolves_cur_and_parent_dirs() {
+        assert_eq!(normalize_path(Path::new("./a")), PathBuf::from("a"));
         assert_eq!(
             normalize_path(Path::new("projects/./kura/./src")),
             PathBuf::from("projects").join("kura").join("src")
@@ -370,19 +372,39 @@ mod tests {
         assert_eq!(normalize_path(Path::new("./.")), PathBuf::from("."));
         assert_eq!(normalize_path(Path::new("././")), PathBuf::from("."));
         assert_eq!(normalize_path(Path::new("a/..")), PathBuf::from("."));
+        assert_eq!(normalize_path(Path::new("a/b/../..")), PathBuf::from("."));
 
         #[cfg(windows)]
-        assert_eq!(
-            normalize_path(Path::new(r"C:\projects\.\kura\..\src")),
-            PathBuf::from(r"C:\projects\src")
-        );
+        {
+            assert_eq!(
+                normalize_path(Path::new(r"C:\projects\.\kura\..\src")),
+                PathBuf::from(r"C:\projects\src")
+            );
+            assert_eq!(
+                normalize_path(Path::new("C:/projects/kura/")),
+                PathBuf::from(r"C:\projects\kura")
+            );
+            assert_eq!(normalize_path(Path::new(r"C:\")), PathBuf::from(r"C:\"));
+            assert_eq!(normalize_path(Path::new(r"C:\\\")), PathBuf::from(r"C:\"));
+            assert_eq!(normalize_path(Path::new(r"C:\.")), PathBuf::from(r"C:\"));
+            assert_eq!(normalize_path(Path::new("C:")), PathBuf::from("C:"));
+        }
     }
 
     #[test]
     fn normalize_path_preserves_leading_parent_dirs_and_clamps_at_root() {
+        assert_eq!(normalize_path(Path::new("..")), PathBuf::from(".."));
+        assert_eq!(
+            normalize_path(Path::new("../..")),
+            PathBuf::from("..").join("..")
+        );
         assert_eq!(
             normalize_path(Path::new("../../a")),
             PathBuf::from("..").join("..").join("a")
+        );
+        assert_eq!(
+            normalize_path(Path::new("../a/../b")),
+            PathBuf::from("..").join("b")
         );
         assert_eq!(
             normalize_path(Path::new("a/../../../b")),
@@ -393,6 +415,7 @@ mod tests {
         {
             assert_eq!(normalize_path(Path::new("/../a")), PathBuf::from(r"\a"));
             assert_eq!(normalize_path(Path::new("/..")), PathBuf::from(r"\"));
+            assert_eq!(normalize_path(Path::new(r"\a\..\..")), PathBuf::from(r"\"));
             assert_eq!(
                 normalize_path(Path::new(r"C:\..\a")),
                 PathBuf::from(r"C:\a")
@@ -413,12 +436,21 @@ mod tests {
                 normalize_path(Path::new(r"C:..\a")),
                 PathBuf::from(r"C:..\a")
             );
+            assert_eq!(normalize_path(Path::new(r"C:a\..\b")), PathBuf::from("C:b"));
+            assert_eq!(
+                normalize_path(Path::new(r"C:a\..\..\b")),
+                PathBuf::from(r"C:..\b")
+            );
             assert_eq!(normalize_path(Path::new(r"C:a\..")), PathBuf::from("C:"));
             assert_eq!(normalize_path(Path::new("C:.")), PathBuf::from("C:"));
         }
 
         #[cfg(not(windows))]
         {
+            assert_eq!(normalize_path(Path::new("/")), PathBuf::from("/"));
+            assert_eq!(normalize_path(Path::new("///")), PathBuf::from("/"));
+            assert_eq!(normalize_path(Path::new("/.")), PathBuf::from("/"));
+            assert_eq!(normalize_path(Path::new("/a/b/../..")), PathBuf::from("/"));
             assert_eq!(normalize_path(Path::new("/../a")), PathBuf::from("/a"));
             assert_eq!(normalize_path(Path::new("/..")), PathBuf::from("/"));
         }
@@ -439,6 +471,10 @@ mod tests {
         assert!(!paths_equal(Path::new("."), Path::new("")));
         assert!(paths_equal(Path::new("."), Path::new("./.")));
         assert!(paths_equal(Path::new("."), Path::new("a/..")));
+        assert!(paths_equal(Path::new("./a"), Path::new("a")));
+        assert!(!paths_equal(Path::new("/a"), Path::new("a")));
+        assert!(paths_equal(Path::new(".."), Path::new("../.")));
+        assert!(!paths_equal(Path::new(".."), Path::new("../..")));
         assert!(paths_equal(Path::new("/../a"), Path::new("/a")));
         assert!(!paths_equal(Path::new("../../a"), Path::new("a")));
         assert!(paths_equal(Path::new("../../a"), Path::new(".././../a/")));
@@ -467,11 +503,25 @@ mod tests {
             ));
             assert!(!paths_equal(Path::new(r"C:\"), Path::new("C:")));
             assert!(paths_equal(Path::new(r"C:\"), Path::new("c:/")));
+            assert!(paths_equal(Path::new("C:"), Path::new("c:.")));
+            assert!(paths_equal(Path::new(r"C:a\.."), Path::new("c:")));
+            assert!(!paths_equal(
+                Path::new(r"C:\projects"),
+                Path::new(r"\projects")
+            ));
+            assert!(paths_equal(
+                Path::new(r"C:\projects\"),
+                Path::new("c:/PROJECTS/./")
+            ));
             assert!(paths_equal(Path::new(r"C:\..\a"), Path::new(r"c:\a")));
             assert!(!paths_equal(Path::new(r"\"), Path::new("")));
             assert!(paths_equal(
                 Path::new(r"\\server\share"),
                 Path::new(r"\\SERVER\SHARE\")
+            ));
+            assert!(paths_equal(
+                Path::new(r"\\server\share\docs"),
+                Path::new(r"\\SERVER\SHARE\a\..\DOCS\")
             ));
         }
 
@@ -487,6 +537,22 @@ mod tests {
             ));
             assert!(paths_equal(Path::new("/"), Path::new("///")));
         }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn paths_equal_falls_back_to_exact_os_str_comparison_for_non_utf8_paths() {
+        use std::ffi::OsString;
+        use std::os::windows::ffi::OsStringExt;
+
+        let wide_a1 = PathBuf::from(OsString::from_wide(&[b'a' as u16, 0xD800]));
+        let wide_a1_dup = PathBuf::from(OsString::from_wide(&[b'a' as u16, 0xD800]));
+        let wide_a2 = PathBuf::from(OsString::from_wide(&[b'a' as u16, 0xD801]));
+        let wide_upper_a1 = PathBuf::from(OsString::from_wide(&[b'A' as u16, 0xD800]));
+
+        assert!(paths_equal(&wide_a1, &wide_a1_dup));
+        assert!(!paths_equal(&wide_a1, &wide_a2));
+        assert!(!paths_equal(&wide_a1, &wide_upper_a1));
     }
 
     #[test]
@@ -518,6 +584,14 @@ mod tests {
             vec![(".".to_string(), PathBuf::from("."))]
         );
         assert_eq!(
+            path_breadcrumbs(Path::new("a/..")),
+            vec![(".".to_string(), PathBuf::from("."))]
+        );
+        assert_eq!(
+            path_breadcrumbs(Path::new("..")),
+            vec![("..".to_string(), PathBuf::from(".."))]
+        );
+        assert_eq!(
             path_breadcrumbs(Path::new("../../a")),
             vec![
                 ("..".to_string(), PathBuf::from("..")),
@@ -532,6 +606,26 @@ mod tests {
             assert_eq!(
                 path_breadcrumbs(Path::new(r"C:\")),
                 vec![(r"C:\".to_string(), PathBuf::from(r"C:\"))]
+            );
+            assert_eq!(
+                path_breadcrumbs(Path::new("C:")),
+                vec![("C:".to_string(), PathBuf::from("C:"))]
+            );
+            assert_eq!(
+                path_breadcrumbs(Path::new(r"C:projects\kura")),
+                vec![
+                    ("C:".to_string(), PathBuf::from("C:")),
+                    ("projects".to_string(), PathBuf::from("C:projects")),
+                    ("kura".to_string(), PathBuf::from(r"C:projects\kura")),
+                ]
+            );
+            assert_eq!(
+                path_breadcrumbs(Path::new(r"C:..\a")),
+                vec![
+                    ("C:".to_string(), PathBuf::from("C:")),
+                    ("..".to_string(), PathBuf::from("C:..")),
+                    ("a".to_string(), PathBuf::from(r"C:..\a")),
+                ]
             );
             assert_eq!(
                 path_breadcrumbs(Path::new(r"C:\projects\kura")),
@@ -557,11 +651,22 @@ mod tests {
                 ]
             );
             assert_eq!(
+                path_breadcrumbs(Path::new(r"\")),
+                vec![(r"\".to_string(), PathBuf::from(r"\"))]
+            );
+            assert_eq!(
                 path_breadcrumbs(Path::new(r"\projects\kura")),
                 vec![
                     (r"\".to_string(), PathBuf::from(r"\")),
                     ("projects".to_string(), PathBuf::from(r"\projects")),
                     ("kura".to_string(), PathBuf::from(r"\projects\kura")),
+                ]
+            );
+            assert_eq!(
+                path_breadcrumbs(Path::new(r"\..\projects")),
+                vec![
+                    (r"\".to_string(), PathBuf::from(r"\")),
+                    ("projects".to_string(), PathBuf::from(r"\projects")),
                 ]
             );
             assert_eq!(
@@ -616,6 +721,25 @@ mod tests {
                 ]
             );
         }
+
+        // Invariant: for any non-empty path, the final breadcrumb path equals normalize_path(path).
+        let samples: &[&str] = &[
+            ".",
+            "./.",
+            "..",
+            "../../a",
+            "projects/./kura/../docs",
+            "/../projects/kura/",
+        ];
+        for sample in samples {
+            let p = Path::new(sample);
+            let crumbs = path_breadcrumbs(p);
+            assert_eq!(
+                crumbs.last().map(|(_, path)| path),
+                Some(&normalize_path(p)),
+                "last breadcrumb path mismatch for '{sample}'"
+            );
+        }
     }
 
     #[test]
@@ -665,6 +789,10 @@ mod tests {
         assert!(!make_tab("projects/kura", Some("projects"), false).is_away_from_home());
         assert!(!make_tab("projects/kura", None, true).is_away_from_home());
         assert!(!make_tab("projects/./kura/", Some("projects/kura"), true).is_away_from_home());
+        assert!(!make_tab("./.", Some("."), true).is_away_from_home());
         assert!(make_tab("projects/kura/src", Some("projects/kura"), true).is_away_from_home());
+
+        #[cfg(windows)]
+        assert!(!make_tab("projects/Äpfel", Some("projects/äpfel"), true).is_away_from_home());
     }
 }
