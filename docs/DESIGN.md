@@ -8,6 +8,7 @@ Kura は Cargo Workspace により **UI 層（`kura` バイナリクレート・
 ```mermaid
 flowchart LR
     Main["crates/kura/src/main.rs (エントリーポイント)"]
+    Logging["logging.rs (tracing 初期化・日次ログ・パニック記録)"]
 
     subgraph UI["UI 層 (crates/kura/src/ui/ · GPUI 依存)"]
         App["ui/app.rs (KuraApp: 状態・ルート描画・ステータスバー)"]
@@ -35,10 +36,13 @@ flowchart LR
 
     subgraph External["外部リソース"]
         JSON["session.json (%APPDATA%/kura)"]
+        Logs["kura.YYYY-MM-DD.log (%LOCALAPPDATA%/kura/logs)"]
         FS["ローカルファイルシステム / OS 既定アプリ"]
     end
 
+    Main --> Logging
     Main --> App
+    Logging --> Logs
     App --> WS
     App --> Session
     App --> Model
@@ -53,7 +57,8 @@ flowchart LR
 
 | ファイル | 役割 |
 | :--- | :--- |
-| `src/main.rs` | `gpui-kit` の初期化（アセット登録・`gpui_kit::init`）と `Root` ラッパー付きメインウィンドウの生成 |
+| `src/main.rs` | ログ初期化の保持・`gpui-kit` の初期化（アセット登録・`gpui_kit::init`）と `Root` ラッパー付きメインウィンドウの生成 |
+| `src/logging.rs` | `tracing` subscriber 初期化（日次ファイル出力＋デバッグ時コンソール併用）、`WorkerGuard` 管理、`std::panic::set_hook` による未捕捉パニック記録 |
 | `src/ui.rs` | `crate::ui` モジュール定義 |
 | `src/ui/app.rs` | `KuraApp` の状態管理・セッション永続化連携・ステータスバー描画・ルート `Render` 実装 |
 | `src/ui/sidebar.rs` | 左サイドバー（`Pinned` / `Tabs` / `Drives`）とタブ行の描画・入力処理 |
@@ -83,6 +88,10 @@ flowchart LR
   * タブ構成（`tabs`, `active_index`）は `%APPDATA%\kura\session.json` へ保存し、履歴スタック（`back_stack`, `forward_stack`）は揮発データとして保存しない。
   * セッションファイル欠損・JSON 破損時は存在する標準フォルダを初期ピン留めタブとして安全に起動する。
 * **描画パフォーマンス**: ファイル一覧は行高 `30px` 固定の `uniform_list` を用い、可視範囲のみを描画する。
+* **ログ基盤と運用方針**:
+  * **保存先とローテーション**: `%LOCALAPPDATA%\kura\logs\kura.YYYY-MM-DD.log`（UTC 日付による日次ローテーション、最大 14 ファイル保持、`KURA_LOG_DIR` で上書き可）へ `non_blocking` で出力し、デバッグビルドでは `stderr` 出力も併用する。`WorkerGuard` は `main` 終了まで保持し、ディレクトリ作成や初期化に失敗してもアプリ起動を妨げず安全にフォールバックする。
+  * **フィルタとタイムスタンプ**: 既定 `EnvFilter` は `warn,kura=info,kura_core=info`（`RUST_LOG` で上書き可）とし、`tracing-log` ブリッジ経由で GPUI 等依存クレートの `log` 出力も集約する。タイムスタンプはローカル時刻（ミリ秒・タイムゾーンオフセット付き ISO 8601）を使用する。
+  * **ログレベル運用**: `ERROR`（起動・セッション保存・既定アプリ起動失敗、および `std::panic::set_hook` による未捕捉パニック＋同期フォールバック書込）、`WARN`（破損 JSON 復旧、フォルダ読込失敗など継続可能な異常）、`INFO`（起動・終了・初回セッション生成）、`DEBUG`（初期化件数・通常操作のパス・読込件数）、`TRACE`（高頻度詳細イベント）を使い分ける。通常のローカルパスは `DEBUG` 側へ寄せ、`render()` などのフレーム描画ホットパス内に高頻度ログを置かない。
 
 ---
 
@@ -96,4 +105,7 @@ flowchart LR
 | `open` | `kura` | ファイルの既定アプリ起動 | 選択したファイルを OS の関連付けアプリでそのまま開くため |
 | `serde` / `serde_json` | `kura-core` | セッションデータの JSON 変換 | `session.json` の読み書きを型安全かつ簡潔に実装するため |
 | `dirs` | `kura-core` | OS 標準フォルダ・設定保存先の取得 | Windows の `%APPDATA%` や標準ユーザーフォルダを安全に取得するため |
-| `chrono` | `kura-core` | ファイル更新日時の整形 | `SystemTime` をローカルタイムゾーンの日時表記に変換するため |
+| `chrono` | `kura-core` / `kura` | ファイル更新日時の整形・ログ時刻整形 | `SystemTime` のローカル日時変換および `tracing-subscriber` (`ChronoLocal`) とパニック記録のタイムスタンプ整形に利用するため |
+| `tracing` | `kura` / `kura-core` | 構造化ログ出力ファサード | コア層を GPUI 非依存に保ったまま統一的にイベントを記録するため |
+| `tracing-subscriber` | `kura` | ログフィルタ・フォーマット・`log` ブリッジ | `EnvFilter`（`RUST_LOG`）制御と GPUI 等の `log` 出力集約を行うため |
+| `tracing-appender` | `kura` | 日次ローテーション・非同期ファイル出力 | `windows_subsystem = "windows"` のリリース版でも保持世代上限付きで安定してログを永続化するため |

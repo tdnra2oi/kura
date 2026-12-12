@@ -92,18 +92,49 @@ fn resolve_session_file_path(override_path: Option<&str>, config_dir: Option<Pat
 }
 
 fn load_session_from(path: &Path) -> SessionData {
-    let Ok(contents) = fs::read_to_string(path) else {
-        return default_session();
+    let contents = match fs::read_to_string(path) {
+        Ok(contents) => contents,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            tracing::info!("Session file not found; using default session");
+            return default_session();
+        }
+        Err(err) => {
+            tracing::warn!(
+                error = %err,
+                "Failed to read session file; falling back to default session"
+            );
+            return default_session();
+        }
     };
 
     match serde_json::from_str::<SessionData>(&contents) {
         Ok(mut data) if !data.tabs.is_empty() => {
             if data.active_index >= data.tabs.len() {
+                tracing::warn!(
+                    active_index = data.active_index,
+                    tab_count = data.tabs.len(),
+                    "Clamping out-of-bounds active_index in session"
+                );
                 data.active_index = 0;
             }
+            tracing::debug!(
+                tab_count = data.tabs.len(),
+                active_index = data.active_index,
+                "Loaded session"
+            );
             data
         }
-        _ => default_session(),
+        Ok(_) => {
+            tracing::warn!("Session file contained no tabs; falling back to default session");
+            default_session()
+        }
+        Err(err) => {
+            tracing::warn!(
+                error = %err,
+                "Failed to parse session JSON; falling back to default session"
+            );
+            default_session()
+        }
     }
 }
 
@@ -115,7 +146,9 @@ fn save_session_to(path: &Path, session: &SessionData) -> Result<(), String> {
 
     let json = serde_json::to_string_pretty(session)
         .map_err(|err| format!("Failed to serialize session: {}", err))?;
-    fs::write(path, json).map_err(|err| format!("Failed to write session: {}", err))
+    fs::write(path, json).map_err(|err| format!("Failed to write session: {}", err))?;
+    tracing::debug!(tab_count = session.tabs.len(), "Saved session");
+    Ok(())
 }
 
 #[cfg(test)]

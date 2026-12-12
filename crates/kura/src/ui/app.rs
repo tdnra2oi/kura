@@ -31,6 +31,11 @@ impl KuraApp {
             drives,
             scroll_handle: UniformListScrollHandle::new(),
         };
+        tracing::debug!(
+            tab_count = app.workspace.tab_count(),
+            drive_count = app.drives.len(),
+            "Workspace initialized"
+        );
         app.reload_active_directory();
         app
     }
@@ -40,15 +45,23 @@ impl KuraApp {
         let Some(tab) = self.workspace.active_tab() else {
             self.entries.clear();
             self.error_message = Some("No active tab".to_string());
+            tracing::warn!("Attempted to reload directory with no active tab");
             return;
         };
 
         match read_directory(&tab.current_path) {
             Ok(entries) => {
+                tracing::debug!(
+                    tab_id = tab.id.0,
+                    path = %tab.current_path.display(),
+                    entry_count = entries.len(),
+                    "Loaded directory"
+                );
                 self.entries = entries;
                 self.error_message = None;
             }
             Err(err) => {
+                tracing::warn!(tab_id = tab.id.0, error = %err, "Failed to read active directory");
                 self.entries.clear();
                 self.error_message = Some(err);
             }
@@ -56,7 +69,9 @@ impl KuraApp {
     }
 
     pub(super) fn persist_and_refresh(&mut self, reload_dir: bool, cx: &mut Context<Self>) {
-        let _ = save_session(&self.workspace.to_session());
+        if let Err(err) = save_session(&self.workspace.to_session()) {
+            tracing::error!(error = %err, "Failed to save session");
+        }
         if reload_dir {
             self.reload_active_directory();
         }

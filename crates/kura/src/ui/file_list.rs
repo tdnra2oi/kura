@@ -79,8 +79,16 @@ impl KuraApp {
                                                 this.persist_and_refresh(true, cx);
                                                 return;
                                             }
+                                        } else if let Err(err) = open::that(&entry_path) {
+                                            tracing::error!(
+                                                error = %err,
+                                                "Failed to open file with default application"
+                                            );
                                         } else {
-                                            let _ = open::that(&entry_path);
+                                            tracing::debug!(
+                                                path = %entry_path.display(),
+                                                "Opened file with default application"
+                                            );
                                         }
                                     }
                                     cx.notify();
