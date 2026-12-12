@@ -1,8 +1,6 @@
 use super::app::KuraApp;
-use super::theme::{
-    BG_ROW_ACTIVE, BG_ROW_HOVER, BG_SIDEBAR, BORDER_SUBTLE, TEXT_ACCENT, TEXT_DIM, TEXT_MUTED,
-    TEXT_PRIMARY, chip_button, ghost_action_button, pill_action_button,
-};
+use super::theme::{chip_button, ghost_action_button, pill_action_button};
+use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use kura_core::model::{Tab, display_name_for_path};
@@ -36,7 +34,7 @@ impl KuraApp {
             .map(|(ix, drive)| {
                 let label = display_name_for_path(drive);
                 let target = drive.clone();
-                chip_button(("drive-chip", ix))
+                chip_button(("drive-chip", ix), cx)
                     .on_click(cx.listener(move |this, _ev, _win, cx| {
                         this.workspace.open_or_focus_path(target.clone());
                         this.persist_and_refresh(true, cx);
@@ -46,14 +44,20 @@ impl KuraApp {
             })
             .collect();
 
+        let theme = cx.theme();
+        let sidebar_bg = theme.sidebar;
+        let sidebar_fg = theme.sidebar_foreground;
+        let sidebar_border = theme.sidebar_border;
+        let muted_fg = theme.muted_foreground;
+
         div()
             .w(px(255.0))
             .h_full()
             .flex()
             .flex_col()
-            .bg(rgb(BG_SIDEBAR))
+            .bg(sidebar_bg)
             .border_r_1()
-            .border_color(rgb(BORDER_SUBTLE))
+            .border_color(sidebar_border)
             // Sidebar header
             .child(
                 div()
@@ -63,7 +67,7 @@ impl KuraApp {
                     .items_center()
                     .justify_between()
                     .border_b_1()
-                    .border_color(rgb(BORDER_SUBTLE))
+                    .border_color(sidebar_border)
                     .child(
                         div()
                             .flex()
@@ -73,18 +77,13 @@ impl KuraApp {
                                 div()
                                     .text_sm()
                                     .font_weight(FontWeight::BOLD)
-                                    .text_color(rgb(TEXT_PRIMARY))
+                                    .text_color(sidebar_fg)
                                     .child("Kura"),
                             )
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(rgb(TEXT_DIM))
-                                    .child("Single Window"),
-                            ),
+                            .child(div().text_xs().text_color(muted_fg).child("Single Window")),
                     )
                     .child(
-                        chip_button("new-tab-btn")
+                        chip_button("new-tab-btn", cx)
                             .on_click(cx.listener(move |this, _ev, _win, cx| {
                                 this.workspace.open_new_tab(current_path.clone());
                                 this.persist_and_refresh(true, cx);
@@ -108,7 +107,7 @@ impl KuraApp {
                             .px_2()
                             .text_xs()
                             .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(rgb(TEXT_DIM))
+                            .text_color(muted_fg)
                             .child("Pinned"),
                     )
                     .child(
@@ -122,7 +121,7 @@ impl KuraApp {
                                         .px_2()
                                         .py_1()
                                         .text_xs()
-                                        .text_color(rgb(TEXT_DIM))
+                                        .text_color(muted_fg)
                                         .child("Pin a folder to keep it fixed")
                                         .into_any_element(),
                                 ]
@@ -130,13 +129,13 @@ impl KuraApp {
                                 pinned_items
                             }),
                     )
-                    .child(div().my_1().h(px(1.0)).bg(rgb(BORDER_SUBTLE)))
+                    .child(div().my_1().h(px(1.0)).bg(sidebar_border))
                     .child(
                         div()
                             .px_2()
                             .text_xs()
                             .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(rgb(TEXT_DIM))
+                            .text_color(muted_fg)
                             .child("Tabs"),
                     )
                     .child(
@@ -153,7 +152,7 @@ impl KuraApp {
                                         .px_2()
                                         .py_1()
                                         .text_xs()
-                                        .text_color(rgb(TEXT_DIM))
+                                        .text_color(muted_fg)
                                         .child("No temporary tabs open")
                                         .into_any_element(),
                                 ]
@@ -168,7 +167,7 @@ impl KuraApp {
                     .px_3()
                     .py_2()
                     .border_t_1()
-                    .border_color(rgb(BORDER_SUBTLE))
+                    .border_color(sidebar_border)
                     .flex()
                     .flex_col()
                     .gap_2()
@@ -176,7 +175,7 @@ impl KuraApp {
                         div()
                             .text_xs()
                             .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(rgb(TEXT_DIM))
+                            .text_color(muted_fg)
                             .child("Drives"),
                     )
                     .child(div().flex().flex_wrap().gap_1().children(drive_chips)),
@@ -192,16 +191,19 @@ impl KuraApp {
     ) -> AnyElement {
         let tab_id = tab.id;
         let away_from_home = tab.is_away_from_home();
+        let theme = cx.theme();
         let bg = if is_active {
-            rgb(BG_ROW_ACTIVE)
+            theme.list_active
         } else {
-            rgb(BG_SIDEBAR)
+            theme.transparent
         };
+        let hover_bg = theme.sidebar_accent;
         let label_color = if is_active {
-            rgb(TEXT_PRIMARY)
+            theme.sidebar_foreground
         } else {
-            rgb(TEXT_MUTED)
+            theme.muted_foreground
         };
+        let accent_fg = theme.blue;
         let prefix = if is_pinned { "● " } else { "  " };
         let title_text = format!("{}{}", prefix, tab.title);
 
@@ -218,7 +220,7 @@ impl KuraApp {
             .py_1p5()
             .rounded_md()
             .bg(bg)
-            .hover(|s| s.bg(rgb(BG_ROW_HOVER)))
+            .hover(move |s| s.bg(hover_bg))
             .cursor_pointer()
             .flex()
             .items_center()
@@ -240,7 +242,7 @@ impl KuraApp {
 
         if is_pinned && away_from_home {
             row = row.child(
-                pill_action_button(("tab-home", tab_id.0), TEXT_ACCENT)
+                pill_action_button(("tab-home", tab_id.0), accent_fg, cx)
                     .on_click(cx.listener(move |this, _ev, _win, cx| {
                         cx.stop_propagation();
                         this.workspace.select_tab(tab_id);
@@ -253,7 +255,7 @@ impl KuraApp {
 
         // Pin / Unpin toggle button
         row = row.child(
-            ghost_action_button(("tab-pin", tab_id.0))
+            ghost_action_button(("tab-pin", tab_id.0), cx)
                 .on_click(cx.listener(move |this, _ev, _win, cx| {
                     cx.stop_propagation();
                     this.workspace.toggle_pin(tab_id);
@@ -265,7 +267,7 @@ impl KuraApp {
         // Close button only for non-pinned tabs (when more than 1 tab exists)
         if !is_pinned && self.workspace.tab_count() > 1 {
             row = row.child(
-                ghost_action_button(("tab-close", tab_id.0))
+                ghost_action_button(("tab-close", tab_id.0), cx)
                     .on_click(cx.listener(move |this, _ev, _win, cx| {
                         cx.stop_propagation();
                         if this.workspace.close_tab(tab_id) {
