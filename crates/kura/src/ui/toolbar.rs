@@ -1,5 +1,5 @@
 use super::app::KuraApp;
-use super::theme::{accent_button, chip_button, icon_button};
+use super::theme::{accent_button, chip_toggle_button, icon_button};
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -26,8 +26,6 @@ impl KuraApp {
         let fg = theme.foreground;
         let dim_fg = theme.muted_foreground.opacity(0.6);
         let hover_bg = theme.list_hover;
-        let active_bg = theme.list_active;
-        let accent_fg = theme.blue;
 
         let crumb_elements: Vec<AnyElement> = breadcrumbs
             .into_iter()
@@ -137,12 +135,7 @@ impl KuraApp {
             )
             // Pin active tab
             .child(
-                chip_button("toolbar-pin", cx)
-                    .when(is_pinned, |d| {
-                        d.bg(active_bg)
-                            .hover(move |s| s.bg(active_bg))
-                            .text_color(accent_fg)
-                    })
+                chip_toggle_button("toolbar-pin", is_pinned, cx)
                     .on_click(cx.listener(move |this, _ev, _win, cx| {
                         this.workspace.toggle_pin(active_id);
                         this.persist_and_refresh(false, cx);

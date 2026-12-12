@@ -2,21 +2,38 @@ use gpui_kit::component::{ActiveTheme as _, Colorize as _};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
-/// Standard chip-style button used for drive chips, "+ Tab", and toolbar toggles.
+/// Standard chip-style button used for drive chips and "+ Tab".
 pub(super) fn chip_button(id: impl Into<ElementId>, cx: &App) -> Stateful<Div> {
+    chip_toggle_button(id, false, cx)
+}
+
+/// Chip-style toggle button with active/inactive styling and a single hover style.
+pub(super) fn chip_toggle_button(
+    id: impl Into<ElementId>,
+    active: bool,
+    cx: &App,
+) -> Stateful<Div> {
     let theme = cx.theme();
-    let hover_bg = chip_hover_bg(cx);
+    let (bg, hover_bg, text_color) = if active {
+        (theme.list_active, theme.list_active, theme.blue)
+    } else {
+        (
+            theme.secondary,
+            chip_hover_bg(cx),
+            theme.secondary_foreground,
+        )
+    };
 
     div()
         .id(id)
         .px_2()
         .py_1()
         .rounded_md()
-        .bg(theme.secondary)
+        .bg(bg)
         .hover(move |s| s.bg(hover_bg))
         .cursor_pointer()
         .text_xs()
-        .text_color(theme.secondary_foreground)
+        .text_color(text_color)
 }
 
 /// Toolbar navigation/action icon button with optional disabled styling.
