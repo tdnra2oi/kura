@@ -2,7 +2,7 @@ use super::file_list::FileTableDelegate;
 use gpui_kit::component::table::{TableEvent, TableState};
 use gpui_kit::component::{ActiveTheme as _, Theme, ThemeMode};
 use gpui_kit::prelude::*;
-use gpui_kit::*;
+use gpui_kit::{App, AppContext, Context, Entity, IntoElement, Render, Subscription, Window, div};
 use kura_core::model::{FileEntry, available_drives, read_directory};
 use kura_core::session::{SessionData, load_session, save_session};
 use kura_core::workspace::Workspace;
@@ -79,8 +79,8 @@ impl KuraApp {
         };
 
         self.file_table.update(cx, |table, cx| {
-            table.clear_selection(cx);
             table.delegate_mut().set_data(entries, error_message);
+            table.clear_selection(cx);
         });
     }
 
