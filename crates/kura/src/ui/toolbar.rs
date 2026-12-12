@@ -146,7 +146,7 @@ impl KuraApp {
             .child(
                 icon_button("toolbar-refresh", true, cx)
                     .on_click(cx.listener(|this, _ev, _win, cx| {
-                        this.reload_active_directory();
+                        this.reload_active_directory(cx);
                         cx.notify();
                     }))
                     .child("↻"),
