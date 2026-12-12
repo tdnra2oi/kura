@@ -14,7 +14,7 @@ flowchart LR
         App["ui/app.rs (KuraApp: 状態・ルート描画・ステータスバー)"]
         Sidebar["ui/sidebar.rs (サイドバー・タブ行・ドライブ)"]
         Toolbar["ui/toolbar.rs (ナビゲーション・パンくず・操作)"]
-        FileList["ui/file_list.rs (ファイル一覧・uniform_list)"]
+        FileList["ui/file_list.rs (ファイル一覧・DataTable / FileTableDelegate)"]
         Theme["ui/theme.rs (ActiveTheme 連携・共通ボタン)"]
         App --> Sidebar
         App --> Toolbar
@@ -46,9 +46,9 @@ flowchart LR
     App --> WS
     App --> Session
     App --> Model
+    App --> FS
     Session --> JSON
     Model --> FS
-    FileList --> FS
 ```
 
 ### モジュール責務
@@ -60,10 +60,10 @@ flowchart LR
 | `src/main.rs` | ログ初期化の保持・`gpui-kit` の初期化（アセット登録・`gpui_kit::init`・OS 外観同期）と `Root` ラッパー付きメインウィンドウの生成 |
 | `src/logging.rs` | `tracing` subscriber 初期化（日次ファイル出力＋デバッグ時コンソール併用）、`WorkerGuard` 管理、`std::panic::set_hook` による未捕捉パニック記録 |
 | `src/ui.rs` | `crate::ui` モジュール定義 |
-| `src/ui/app.rs` | `KuraApp` の状態管理・OS 外観変更の追従・セッション永続化連携・ステータスバー描画・ルート `Render` 実装 |
+| `src/ui/app.rs` | `KuraApp` の状態管理・OS 外観変更の追従・`TableEvent` 購読とファイル起動・セッション永続化連携・ステータスバー描画・ルート `Render` 実装 |
 | `src/ui/sidebar.rs` | 左サイドバー（`Pinned` / `Tabs` / `Drives`）とタブ行の描画・入力処理 |
 | `src/ui/toolbar.rs` | 履歴ナビゲーション・`Return Home`・パンくず・ピン留め・更新ボタンの描画・入力処理 |
-| `src/ui/file_list.rs` | カラムヘッダー・空／エラー表示・`uniform_list` 仮想スクロール一覧の描画およびファイル起動処理 |
+| `src/ui/file_list.rs` | `FileTableDelegate` 実装と `gpui-kit` `DataTable`（`TableState`）による 4 列ファイル一覧・空／エラー表示・行内 `+Tab` アクションの描画 |
 | `src/ui/theme.rs` | `ActiveTheme`（`cx.theme()`）と連携する共通ボタンスタイル用ヘルパー関数 |
 
 #### `kura-core`（`crates/kura-core/` · ロジック・データ層 / GPUI 非依存）
@@ -87,7 +87,7 @@ flowchart LR
 * **永続化境界**:
   * タブ構成（`tabs`, `active_index`）は `%APPDATA%\kura\session.json` へ保存し、履歴スタック（`back_stack`, `forward_stack`）は揮発データとして保存しない。
   * セッションファイル欠損・JSON 破損時は存在する標準フォルダを初期ピン留めタブとして安全に起動する。
-* **描画パフォーマンス**: ファイル一覧は行高 `30px` 固定の `uniform_list` を用い、可視範囲のみを描画する。
+* **描画パフォーマンス**: ファイル一覧は `gpui-kit`（`gpui-component`）の仮想スクロール対応 `DataTable`（`TableState<FileTableDelegate>`・`Size::Small` 行高 `30px` 固定）を用い、可視範囲の行・列のみを描画する。
 * **ログ基盤と運用方針**:
   * **保存先とローテーション**: `%LOCALAPPDATA%\kura\logs\kura.YYYY-MM-DD.log`（UTC 日付による日次ローテーション、最大 14 ファイル保持、`KURA_LOG_DIR` で上書き可）へ `non_blocking` で出力し、デバッグビルドでは `stderr` 出力も併用する。`WorkerGuard` は `main` 終了まで保持し、ディレクトリ作成や初期化に失敗してもアプリ起動を妨げず安全にフォールバックする。
   * **フィルタとタイムスタンプ**: 既定 `EnvFilter` は `warn,kura=info,kura_core=info`（`RUST_LOG` で上書き可）とし、`tracing-log` ブリッジ経由で GPUI 等依存クレートの `log` 出力も集約する。タイムスタンプはローカル時刻（ミリ秒・タイムゾーンオフセット付き ISO 8601）を使用する。
@@ -101,7 +101,7 @@ flowchart LR
 
 | クレート | 使用元 | 役割 | 採用理由 |
 | :--- | :--- | :--- | :--- |
-| `gpui-kit` | `kura` | GPUI 基盤（ウィンドウ管理・GPU 描画・イベント処理・`uniform_list`）および `gpui-component` UI コンポーネント群 | WebView を使わず Rust ネイティブで軽量・高フレームレートな UI と Windows 日本語 IME 入力・共通コンポーネント基盤を実現するため |
+| `gpui-kit` | `kura` | GPUI 基盤（ウィンドウ管理・GPU 描画・イベント処理）および `gpui-component` UI コンポーネント群（`DataTable`・`ActiveTheme` 等） | WebView を使わず Rust ネイティブで軽量・高フレームレートな UI と Windows 日本語 IME 入力・共通コンポーネント基盤を実現するため |
 | `open` | `kura` | ファイルの既定アプリ起動 | 選択したファイルを OS の関連付けアプリでそのまま開くため |
 | `serde` / `serde_json` | `kura-core` | セッションデータの JSON 変換 | `session.json` の読み書きを型安全かつ簡潔に実装するため |
 | `dirs` | `kura-core` | OS 標準フォルダ・設定保存先の取得 | Windows の `%APPDATA%` や標準ユーザーフォルダを安全に取得するため |

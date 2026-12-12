@@ -1,26 +1,301 @@
 use super::app::KuraApp;
 use super::theme::pill_action_button;
-use gpui_kit::component::ActiveTheme as _;
+use gpui_kit::component::table::{Column, DataTable, TableDelegate, TableState};
+use gpui_kit::component::{ActiveTheme as _, Sizable as _};
 use gpui_kit::prelude::*;
-use gpui_kit::*;
-use kura_core::model::{format_modified, format_size};
+use gpui_kit::{
+    App, Context, Div, FontWeight, IntoElement, MouseButton, Pixels, SharedString, Stateful,
+    TestSupportExt as _, WeakEntity, Window, div, px,
+};
+use kura_core::model::{FileEntry, format_modified, format_size};
 
-const COL_TYPE_WIDTH: f32 = 46.0;
-const COL_MODIFIED_WIDTH: f32 = 135.0;
-const COL_SIZE_WIDTH: f32 = 85.0;
+const COL_TYPE_WIDTH: f32 = 60.0;
+const COL_NAME_WIDTH: f32 = 560.0;
+const COL_MODIFIED_WIDTH: f32 = 150.0;
+const COL_SIZE_WIDTH: f32 = 100.0;
 
-impl KuraApp {
-    pub(super) fn render_file_area(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let item_count = self.entries.len();
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FileColumn {
+    Type,
+    Name,
+    Modified,
+    Size,
+}
+
+impl FileColumn {
+    fn default_columns() -> Vec<Self> {
+        vec![Self::Type, Self::Name, Self::Modified, Self::Size]
+    }
+
+    fn key(self) -> &'static str {
+        match self {
+            Self::Type => "type",
+            Self::Name => "name",
+            Self::Modified => "modified",
+            Self::Size => "size",
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Type => "Type",
+            Self::Name => "Name",
+            Self::Modified => "Modified",
+            Self::Size => "Size",
+        }
+    }
+
+    fn width(self) -> Pixels {
+        match self {
+            Self::Type => px(COL_TYPE_WIDTH),
+            Self::Name => px(COL_NAME_WIDTH),
+            Self::Modified => px(COL_MODIFIED_WIDTH),
+            Self::Size => px(COL_SIZE_WIDTH),
+        }
+    }
+
+    fn to_column(self) -> Column {
+        Column::new(self.key(), self.label()).width(self.width())
+    }
+}
+
+/// Table delegate backing Kura's file list via `gpui-kit`'s `DataTable`.
+pub(super) struct FileTableDelegate {
+    columns: Vec<FileColumn>,
+    entries: Vec<FileEntry>,
+    error_message: Option<String>,
+    app: Option<WeakEntity<KuraApp>>,
+}
+
+impl FileTableDelegate {
+    /// Creates a delegate bound to the parent `KuraApp` for inline row actions.
+    pub(super) fn new(app: WeakEntity<KuraApp>) -> Self {
+        Self {
+            columns: FileColumn::default_columns(),
+            entries: Vec::new(),
+            error_message: None,
+            app: Some(app),
+        }
+    }
+
+    /// Replaces the displayed directory entries and optional error message.
+    pub(super) fn set_data(&mut self, entries: Vec<FileEntry>, error_message: Option<String>) {
+        self.entries = entries;
+        self.error_message = error_message;
+    }
+
+    /// Returns the number of entries currently loaded in the table.
+    pub(super) fn entries_len(&self) -> usize {
+        self.entries.len()
+    }
+
+    /// Returns the entry at `row_ix`, if in bounds.
+    pub(super) fn entry(&self, row_ix: usize) -> Option<&FileEntry> {
+        self.entries.get(row_ix)
+    }
+
+    #[cfg(test)]
+    fn new_detached() -> Self {
+        Self {
+            columns: FileColumn::default_columns(),
+            entries: Vec::new(),
+            error_message: None,
+            app: None,
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn error_message(&self) -> Option<&str> {
+        self.error_message.as_deref()
+    }
+}
+
+impl TableDelegate for FileTableDelegate {
+    fn columns_count(&self, _cx: &App) -> usize {
+        self.columns.len()
+    }
+
+    fn rows_count(&self, _cx: &App) -> usize {
+        self.entries.len()
+    }
+
+    fn column(&self, col_ix: usize, _cx: &App) -> Column {
+        self.columns
+            .get(col_ix)
+            .copied()
+            .unwrap_or(FileColumn::Name)
+            .to_column()
+    }
+
+    fn render_th(
+        &mut self,
+        col_ix: usize,
+        _window: &mut Window,
+        cx: &mut Context<TableState<Self>>,
+    ) -> impl IntoElement {
+        let label = self.column(col_ix, cx).name;
+        div()
+            .w_full()
+            .text_xs()
+            .font_weight(FontWeight::SEMIBOLD)
+            .child(label)
+    }
+
+    fn render_tr(
+        &mut self,
+        row_ix: usize,
+        _window: &mut Window,
+        _cx: &mut Context<TableState<Self>>,
+    ) -> Stateful<Div> {
+        // Do not chain `.hover(...)` here: `TableState::render_table_row` already
+        // attaches a hover style, and `gpui-pre` panics on duplicate `.hover(...)`.
+        div().id(("file-row", row_ix)).cursor_pointer()
+    }
+
+    fn render_td(
+        &mut self,
+        row_ix: usize,
+        col_ix: usize,
+        _window: &mut Window,
+        cx: &mut Context<TableState<Self>>,
+    ) -> impl IntoElement {
+        let Some(entry) = self.entries.get(row_ix) else {
+            return div().into_any_element();
+        };
+        let Some(&col) = self.columns.get(col_ix) else {
+            return div().into_any_element();
+        };
+
         let theme = cx.theme();
-        let border = theme.border;
+        let fg = theme.foreground;
         let muted_fg = theme.muted_foreground;
-        let error_fg = theme.red;
-        let error_bg = theme.red.opacity(0.12);
-        let error_border = theme.red.opacity(0.3);
+        let dir_fg = theme.blue;
 
-        let body: AnyElement = if let Some(err) = &self.error_message {
+        match col {
+            FileColumn::Type => {
+                let icon = if entry.is_dir { "[DIR]" } else { "" };
+                div()
+                    .w_full()
+                    .h_full()
+                    .flex()
+                    .items_center()
+                    .text_xs()
+                    .text_color(if entry.is_dir { dir_fg } else { muted_fg })
+                    .child(icon)
+                    .into_any_element()
+            }
+            FileColumn::Name => {
+                let name = entry.name.clone();
+                let mut cell = div()
+                    .w_full()
+                    .h_full()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .text_ellipsis()
+                            .text_sm()
+                            .text_color(fg)
+                            .child(name),
+                    );
+
+                if entry.is_dir {
+                    let entry_path = entry.path.clone();
+                    let app = self.app.clone();
+                    cell = cell.child(
+                        pill_action_button(("row-open-tab", row_ix), muted_fg, cx)
+                            .test_support()
+                            .flex_shrink_0()
+                            .on_mouse_down(MouseButton::Left, |_ev, _win, cx| {
+                                // Stop mouse-down propagation so clicking "+Tab" does not arm row clicks.
+                                cx.stop_propagation();
+                            })
+                            .on_click(move |_ev, _win, cx| {
+                                // Plain `on_click` (not `cx.listener`) avoids leasing `TableState`
+                                // while `open_folder_in_new_tab` updates `file_table`.
+                                cx.stop_propagation();
+                                if let Some(app) = app.as_ref().and_then(WeakEntity::upgrade) {
+                                    app.update(cx, |app, cx| {
+                                        app.open_folder_in_new_tab(entry_path.clone(), cx);
+                                    });
+                                }
+                            })
+                            .child("+Tab"),
+                    );
+                }
+
+                cell.into_any_element()
+            }
+            FileColumn::Modified => div()
+                .w_full()
+                .h_full()
+                .flex()
+                .items_center()
+                .text_xs()
+                .text_color(muted_fg)
+                .child(format_modified(entry.modified))
+                .into_any_element(),
+            FileColumn::Size => {
+                let size_label = if entry.is_dir {
+                    "Folder".to_string()
+                } else {
+                    format_size(entry.size)
+                };
+                div()
+                    .w_full()
+                    .h_full()
+                    .flex()
+                    .items_center()
+                    .text_xs()
+                    .text_color(muted_fg)
+                    .child(size_label)
+                    .into_any_element()
+            }
+        }
+    }
+
+    fn cell_label(&self, row_ix: usize, col_ix: usize, _cx: &App) -> Option<SharedString> {
+        let entry = self.entries.get(row_ix)?;
+        let &col = self.columns.get(col_ix)?;
+        let text = match col {
+            FileColumn::Type => {
+                if entry.is_dir {
+                    "Folder".to_string()
+                } else {
+                    "File".to_string()
+                }
+            }
+            FileColumn::Name => entry.name.clone(),
+            FileColumn::Modified => format_modified(entry.modified),
+            FileColumn::Size => {
+                if entry.is_dir {
+                    "Folder".to_string()
+                } else {
+                    format_size(entry.size)
+                }
+            }
+        };
+        Some(text.into())
+    }
+
+    fn render_empty(
+        &mut self,
+        _window: &mut Window,
+        cx: &mut Context<TableState<Self>>,
+    ) -> impl IntoElement {
+        let theme = cx.theme();
+        if let Some(err) = &self.error_message {
+            let error_fg = theme.red;
+            let error_bg = theme.red.opacity(0.12);
+            let error_border = theme.red.opacity(0.3);
             div()
+                .id("file-list-error")
+                .test_support()
                 .m_4()
                 .p_3()
                 .rounded_md()
@@ -31,169 +306,628 @@ impl KuraApp {
                 .text_color(error_fg)
                 .child(err.clone())
                 .into_any_element()
-        } else if item_count == 0 {
+        } else {
             div()
+                .id("file-list-empty")
+                .test_support()
                 .p_6()
                 .text_sm()
-                .text_color(muted_fg)
+                .text_color(theme.muted_foreground)
                 .child("This folder is empty.")
                 .into_any_element()
-        } else {
-            uniform_list(
-                "kura-file-list",
-                item_count,
-                cx.processor(|this, range: std::ops::Range<usize>, _win, cx| {
-                    let theme = cx.theme();
-                    let row_bg = theme.colors.list;
-                    let row_active_bg = theme.list_active;
-                    let row_hover_bg = theme.list_hover;
-                    let fg = theme.foreground;
-                    let row_muted_fg = theme.muted_foreground;
-                    let dir_fg = theme.blue;
+        }
+    }
+}
 
-                    range
-                        .map(|ix| {
-                            let entry = &this.entries[ix];
-                            let is_selected = this.selected_index == Some(ix);
-                            let entry_path = entry.path.clone();
-                            let entry_path_for_tab = entry.path.clone();
-                            let is_dir = entry.is_dir;
-                            let name = entry.name.clone();
-                            let modified = format_modified(entry.modified);
-                            let size_label = if is_dir {
-                                "Folder".to_string()
-                            } else {
-                                format_size(entry.size)
-                            };
-                            let icon = if is_dir { "[DIR]" } else { "     " };
+impl KuraApp {
+    pub(super) fn render_file_area(&self) -> impl IntoElement + use<> {
+        div().flex_1().min_h_0().overflow_hidden().child(
+            DataTable::new(&self.file_table)
+                .small()
+                .bordered(false)
+                .accessibility_label("Files"),
+        )
+    }
+}
 
-                            let bg = if is_selected { row_active_bg } else { row_bg };
+#[cfg(test)]
+mod tests {
+    use super::{
+        COL_MODIFIED_WIDTH, COL_NAME_WIDTH, COL_SIZE_WIDTH, COL_TYPE_WIDTH, FileColumn,
+        FileTableDelegate,
+    };
+    use crate::ui::app::KuraApp;
+    use gpui_kit::component::table::TableDelegate as _;
+    use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
+    use gpui_kit::{Entity, Pixels, Size, TestAppContext, VisualTestContext, px, size};
+    use kura_core::model::{FileEntry, paths_equal};
+    use kura_core::session::{PersistedTab, SessionData};
+    use kura_core::workspace::Workspace;
+    use std::cell::RefCell;
+    use std::fs;
+    use std::path::{Path, PathBuf};
+    use std::rc::Rc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
-                            let mut row = div()
-                                .id(("file-row", ix))
-                                .w_full()
-                                .h(px(30.0))
-                                .px_3()
-                                .overflow_hidden()
-                                .flex()
-                                .items_center()
-                                .gap_2()
-                                .bg(bg)
-                                .hover(move |s| s.bg(row_hover_bg))
-                                .cursor_pointer()
-                                .on_click(cx.listener(move |this, ev: &ClickEvent, _win, cx| {
-                                    this.selected_index = Some(ix);
-                                    if ev.click_count() >= 2 {
-                                        if is_dir {
-                                            if this.workspace.navigate_active(entry_path.clone()) {
-                                                this.persist_and_refresh(true, cx);
-                                                return;
-                                            }
-                                        } else if let Err(err) = open::that(&entry_path) {
-                                            tracing::error!(
-                                                error = %err,
-                                                "Failed to open file with default application"
-                                            );
-                                        } else {
-                                            tracing::debug!(
-                                                path = %entry_path.display(),
-                                                "Opened file with default application"
-                                            );
-                                        }
-                                    }
-                                    cx.notify();
-                                }))
-                                .child(
-                                    div()
-                                        .w(px(COL_TYPE_WIDTH))
-                                        .flex_shrink_0()
-                                        .text_xs()
-                                        .text_color(if is_dir { dir_fg } else { row_muted_fg })
-                                        .child(icon),
-                                )
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w_0()
-                                        // Use line_clamp(1) + text_ellipsis() instead of truncate():
-                                        // in GPUI 0.2.2, whitespace_nowrap() bypasses text layout
-                                        // re-shaping on definite width, clipping text without "...".
-                                        .line_clamp(1)
-                                        .text_ellipsis()
-                                        .text_sm()
-                                        .text_color(fg)
-                                        .child(name),
-                                );
+    static TEST_DIR_COUNTER: AtomicUsize = AtomicUsize::new(0);
 
-                            if is_dir {
-                                row = row.child(
-                                    pill_action_button(("row-open-tab", ix), row_muted_fg, cx)
-                                        .flex_shrink_0()
-                                        .on_click(cx.listener(move |this, _ev, _win, cx| {
-                                            cx.stop_propagation();
-                                            this.workspace
-                                                .open_or_focus_path(entry_path_for_tab.clone());
-                                            this.persist_and_refresh(true, cx);
-                                        }))
-                                        .child("+Tab"),
-                                );
-                            }
+    struct TempFixtureDir(PathBuf);
 
-                            row.child(
-                                div()
-                                    .w(px(COL_MODIFIED_WIDTH))
-                                    .flex_shrink_0()
-                                    .text_xs()
-                                    .text_color(row_muted_fg)
-                                    .child(modified),
-                            )
-                            .child(
-                                div()
-                                    .w(px(COL_SIZE_WIDTH))
-                                    .flex_shrink_0()
-                                    .text_xs()
-                                    .text_color(row_muted_fg)
-                                    .child(size_label),
-                            )
-                        })
-                        .collect()
+    impl TempFixtureDir {
+        fn new(name: &str) -> Self {
+            let id = TEST_DIR_COUNTER.fetch_add(1, Ordering::Relaxed);
+            let path = std::env::temp_dir().join(format!(
+                "kura_file_list_test_{}_{}_{}",
+                std::process::id(),
+                id,
+                name
+            ));
+            let _ = fs::remove_dir_all(&path);
+            fs::create_dir_all(&path).expect("failed to create temp fixture dir");
+            Self(path)
+        }
+
+        fn path(&self) -> &Path {
+            &self.0
+        }
+    }
+
+    impl Drop for TempFixtureDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn workspace_for_paths(paths: &[&Path]) -> Workspace {
+        let tabs = paths
+            .iter()
+            .enumerate()
+            .map(|(ix, path)| PersistedTab {
+                title: format!("tab-{ix}"),
+                current_path: path.to_path_buf(),
+                home_path: Some(path.to_path_buf()),
+                pinned: ix == 0,
+            })
+            .collect();
+        Workspace::from_session(SessionData {
+            tabs,
+            active_index: 0,
+        })
+    }
+
+    fn open_test_app(
+        cx: &mut TestAppContext,
+        paths: &[&Path],
+    ) -> (
+        Entity<KuraApp>,
+        Rc<RefCell<Vec<PathBuf>>>,
+        VisualTestContext,
+    ) {
+        open_test_app_with_options(cx, paths, size(px(1180.0), px(760.0)), false)
+    }
+
+    fn open_test_app_with_options(
+        cx: &mut TestAppContext,
+        paths: &[&Path],
+        window_size: Size<Pixels>,
+        fail_file_open: bool,
+    ) -> (
+        Entity<KuraApp>,
+        Rc<RefCell<Vec<PathBuf>>>,
+        VisualTestContext,
+    ) {
+        cx.update(gpui_kit::init);
+        let opened_files: Rc<RefCell<Vec<PathBuf>>> = Rc::new(RefCell::new(Vec::new()));
+        let opened_files_for_closure = Rc::clone(&opened_files);
+        let workspace = workspace_for_paths(paths);
+
+        let window = cx.open_window(window_size, move |window, cx| {
+            KuraApp::new_for_test(
+                workspace,
+                Box::new(move |path| {
+                    opened_files_for_closure
+                        .borrow_mut()
+                        .push(path.to_path_buf());
+                    if fail_file_open {
+                        Err(std::io::Error::other("simulated file open error"))
+                    } else {
+                        Ok(())
+                    }
                 }),
+                window,
+                cx,
             )
-            .track_scroll(&self.scroll_handle)
-            .size_full()
-            .into_any_element()
-        };
+        });
+        let view = window.root(cx).expect("missing KuraApp root view");
+        let mut visual_cx = VisualTestContext::from_window(window.into(), cx);
+        visual_cx.update(|window, cx| window.render_frame(cx));
+        (view, opened_files, visual_cx)
+    }
 
-        div()
-            .flex_1()
-            .min_h_0()
-            .flex()
-            .flex_col()
-            // Column header
-            .child(
-                div()
-                    .w_full()
-                    .px_3()
-                    .py_1p5()
-                    .overflow_hidden()
-                    .border_b_1()
-                    .border_color(border)
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .text_xs()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(muted_fg)
-                    .child(div().w(px(COL_TYPE_WIDTH)).flex_shrink_0().child("Type"))
-                    .child(div().flex_1().min_w_0().truncate().child("Name"))
-                    .child(
-                        div()
-                            .w(px(COL_MODIFIED_WIDTH))
-                            .flex_shrink_0()
-                            .child("Modified"),
-                    )
-                    .child(div().w(px(COL_SIZE_WIDTH)).flex_shrink_0().child("Size")),
-            )
-            .child(div().flex_1().min_h_0().overflow_hidden().child(body))
+    #[test]
+    fn default_columns_have_expected_order_and_widths() {
+        let cols = FileColumn::default_columns();
+        let keys: Vec<&str> = cols.iter().map(|c| c.key()).collect();
+        let labels: Vec<&str> = cols.iter().map(|c| c.label()).collect();
+        let widths: Vec<f32> = cols.iter().map(|c| f32::from(c.width())).collect();
+
+        assert_eq!(keys, vec!["type", "name", "modified", "size"]);
+        assert_eq!(labels, vec!["Type", "Name", "Modified", "Size"]);
+        assert_eq!(
+            widths,
+            vec![
+                COL_TYPE_WIDTH,
+                COL_NAME_WIDTH,
+                COL_MODIFIED_WIDTH,
+                COL_SIZE_WIDTH,
+            ]
+        );
+    }
+
+    #[test]
+    fn delegate_updates_entries_and_error_state() {
+        let mut delegate = FileTableDelegate::new_detached();
+        assert_eq!(delegate.entries_len(), 0);
+        assert_eq!(delegate.error_message(), None);
+        assert!(delegate.entry(0).is_none());
+
+        let entry = FileEntry {
+            name: "notes.txt".to_string(),
+            path: PathBuf::from("fixtures/notes.txt"),
+            is_dir: false,
+            size: 42,
+            modified: None,
+        };
+        delegate.set_data(vec![entry], None);
+        assert_eq!(delegate.entries_len(), 1);
+        assert_eq!(
+            delegate.entry(0).map(|e| e.name.as_str()),
+            Some("notes.txt")
+        );
+        assert!(delegate.entry(1).is_none());
+
+        delegate.set_data(Vec::new(), Some("Access denied".to_string()));
+        assert_eq!(delegate.entries_len(), 0);
+        assert_eq!(delegate.error_message(), Some("Access denied"));
+    }
+
+    #[gpui_kit::test]
+    fn renders_four_columns_and_fixture_rows(cx: &mut TestAppContext) {
+        let fixture = TempFixtureDir::new("render_rows");
+        fs::create_dir(fixture.path().join("alpha_dir")).expect("create dir");
+        fs::write(fixture.path().join("beta.txt"), b"hello").expect("write file");
+
+        let (app, _opened, mut vcx) = open_test_app(cx, &[fixture.path()]);
+
+        vcx.update(|window, cx| {
+            assert!(window.find("table").visible());
+            for col_ix in 0usize..4 {
+                assert!(window.find(("col-header", col_ix)).visible());
+            }
+            for header in ["Type", "Name", "Modified", "Size"] {
+                assert!(window.find_by_label(header).visible());
+            }
+
+            // Directories sort before files: row 0 = alpha_dir, row 1 = beta.txt.
+            assert!(window.find(("file-row", 0usize)).visible());
+            assert!(window.find(("file-row", 1usize)).visible());
+            assert!(window.find(("row-open-tab", 0usize)).visible());
+            assert!(window.try_find(("row-open-tab", 1usize)).is_none());
+
+            let table = app.read(cx).file_table.read(cx);
+            assert!(!table.col_resizable);
+            assert!(!table.col_movable);
+            assert!(!table.col_selectable);
+            assert!(!table.sortable);
+            assert!(!table.loop_selection);
+
+            assert_eq!(table.delegate().entries_len(), 2);
+            assert_eq!(
+                table.delegate().entry(0).map(|e| e.name.as_str()),
+                Some("alpha_dir")
+            );
+            assert_eq!(
+                table.delegate().entry(1).map(|e| e.name.as_str()),
+                Some("beta.txt")
+            );
+            assert_eq!(
+                table.delegate().cell_label(0, 0, cx).as_deref(),
+                Some("Folder")
+            );
+            assert_eq!(
+                table.delegate().cell_label(0, 1, cx).as_deref(),
+                Some("alpha_dir")
+            );
+            assert_eq!(
+                table.delegate().cell_label(0, 3, cx).as_deref(),
+                Some("Folder")
+            );
+            assert_eq!(
+                table.delegate().cell_label(1, 0, cx).as_deref(),
+                Some("File")
+            );
+            assert_eq!(
+                table.delegate().cell_label(1, 1, cx).as_deref(),
+                Some("beta.txt")
+            );
+            assert_eq!(
+                table.delegate().cell_label(1, 3, cx).as_deref(),
+                Some("5 B")
+            );
+            assert_eq!(table.delegate().cell_label(99, 0, cx), None);
+
+            // Column selection is disabled in #42: clicking a header must not select a column.
+            window.click(("col-header", 1usize), cx);
+            assert_eq!(app.read(cx).file_table.read(cx).selected_col(), None);
+        });
+    }
+
+    #[gpui_kit::test]
+    fn single_click_selects_row_and_escape_clears_selection(cx: &mut TestAppContext) {
+        let fixture = TempFixtureDir::new("single_click");
+        fs::create_dir(fixture.path().join("docs")).expect("create dir");
+        fs::write(fixture.path().join("readme.md"), b"kura").expect("write file");
+
+        let (app, _opened, mut vcx) = open_test_app(cx, &[fixture.path()]);
+
+        vcx.update(|window, cx| {
+            assert_eq!(app.read(cx).file_table.read(cx).selected_row(), None);
+            window.click(("file-row", 1usize), cx);
+            assert_eq!(app.read(cx).file_table.read(cx).selected_row(), Some(1));
+
+            window.press("escape", cx);
+            assert_eq!(app.read(cx).file_table.read(cx).selected_row(), None);
+        });
+    }
+
+    #[gpui_kit::test]
+    fn double_click_navigates_into_directory_and_opens_file_via_opener(cx: &mut TestAppContext) {
+        let fixture = TempFixtureDir::new("double_click");
+        let sub_dir = fixture.path().join("nested");
+        fs::create_dir(&sub_dir).expect("create subdir");
+        let nested_file = sub_dir.join("inside.txt");
+        fs::write(&nested_file, b"content").expect("write nested file");
+
+        let (app, opened_files, mut vcx) = open_test_app(cx, &[fixture.path()]);
+
+        vcx.update(|window, cx| {
+            // Double-click directory row 0 -> emits `TableEvent::DoubleClickedRow(0)`.
+            window.double_click(("file-row", 0usize), cx);
+        });
+        vcx.update(|window, cx| {
+            window.render_frame(cx);
+
+            let active_path = app
+                .read(cx)
+                .workspace
+                .active_tab()
+                .expect("active tab")
+                .current_path
+                .clone();
+            assert!(paths_equal(&active_path, &sub_dir));
+
+            let table = app.read(cx).file_table.read(cx);
+            assert_eq!(table.selected_row(), None);
+            assert_eq!(table.delegate().entries_len(), 1);
+            assert_eq!(
+                table.delegate().entry(0).map(|e| e.name.as_str()),
+                Some("inside.txt")
+            );
+        });
+
+        vcx.update(|window, cx| {
+            // Double-click file row 0 -> invoke injected opener without launching an OS process.
+            window.double_click(("file-row", 0usize), cx);
+        });
+        vcx.update(|_window, _cx| {
+            let opened = opened_files.borrow();
+            assert_eq!(opened.len(), 1);
+            assert!(paths_equal(&opened[0], &nested_file));
+        });
+    }
+
+    #[gpui_kit::test]
+    fn open_tab_button_opens_new_tab_without_reentrancy_or_row_navigation(cx: &mut TestAppContext) {
+        let fixture = TempFixtureDir::new("open_tab_btn");
+        let sub_dir = fixture.path().join("projects");
+        fs::create_dir(&sub_dir).expect("create subdir");
+        fs::write(sub_dir.join("child.txt"), b"ok").expect("write child file");
+
+        let (app, opened_files, mut vcx) = open_test_app(cx, &[fixture.path()]);
+
+        vcx.update(|window, cx| {
+            assert_eq!(app.read(cx).workspace.tab_count(), 1);
+            window.click(("row-open-tab", 0usize), cx);
+        });
+        vcx.update(|window, cx| {
+            window.render_frame(cx);
+
+            let app_ref = app.read(cx);
+            assert_eq!(app_ref.workspace.tab_count(), 2);
+            assert!(opened_files.borrow().is_empty());
+
+            // Original pinned tab must remain on `fixture.path()` (row navigation did not fire).
+            let original_tab = app_ref
+                .workspace
+                .pinned_tabs()
+                .next()
+                .expect("original pinned tab");
+            assert!(paths_equal(&original_tab.current_path, fixture.path()));
+
+            // Newly opened regular tab is now active and displaying `sub_dir`.
+            let active_path = &app_ref
+                .workspace
+                .active_tab()
+                .expect("active tab")
+                .current_path;
+            assert!(paths_equal(active_path, &sub_dir));
+
+            let table = app_ref.file_table.read(cx);
+            assert_eq!(table.selected_row(), None);
+            assert_eq!(table.delegate().entries_len(), 1);
+            assert_eq!(
+                table.delegate().entry(0).map(|e| e.name.as_str()),
+                Some("child.txt")
+            );
+        });
+
+        // Switch back to the original tab and click "+Tab" again: it must focus the existing
+        // tab for `sub_dir` without creating duplicates, navigating the original tab, or opening files.
+        let original_tab_id = vcx.update(|_window, cx| {
+            app.read(cx)
+                .workspace
+                .pinned_tabs()
+                .next()
+                .expect("original pinned tab")
+                .id
+        });
+        vcx.update(|window, cx| {
+            app.update(cx, |app, cx| {
+                app.workspace.select_tab(original_tab_id);
+                app.persist_and_refresh(true, cx);
+            });
+            window.render_frame(cx);
+            window.click(("row-open-tab", 0usize), cx);
+        });
+        vcx.update(|window, cx| {
+            window.render_frame(cx);
+
+            let app_ref = app.read(cx);
+            assert_eq!(app_ref.workspace.tab_count(), 2);
+            assert!(opened_files.borrow().is_empty());
+            let original_tab = app_ref
+                .workspace
+                .pinned_tabs()
+                .next()
+                .expect("original pinned tab");
+            assert!(paths_equal(&original_tab.current_path, fixture.path()));
+            let active_path = &app_ref
+                .workspace
+                .active_tab()
+                .expect("active tab")
+                .current_path;
+            assert!(paths_equal(active_path, &sub_dir));
+        });
+    }
+
+    #[gpui_kit::test]
+    fn renders_empty_and_error_states_while_keeping_table_mounted(cx: &mut TestAppContext) {
+        let empty_dir = TempFixtureDir::new("empty_dir");
+        let missing_dir = empty_dir.path().join("does_not_exist");
+
+        let (app, _opened, mut vcx) = open_test_app(cx, &[empty_dir.path(), missing_dir.as_path()]);
+
+        vcx.update(|window, cx| {
+            assert!(window.find("table").visible());
+            assert!(window.find("file-list-empty").visible());
+            assert!(window.try_find("file-list-error").is_none());
+            assert_eq!(app.read(cx).file_table.read(cx).delegate().entries_len(), 0);
+        });
+
+        let missing_tab_id = vcx.update(|_window, cx| {
+            app.read(cx)
+                .workspace
+                .regular_tabs()
+                .next()
+                .expect("second tab")
+                .id
+        });
+        vcx.update(|window, cx| {
+            app.update(cx, |app, cx| {
+                app.workspace.select_tab(missing_tab_id);
+                app.persist_and_refresh(true, cx);
+            });
+            window.render_frame(cx);
+
+            assert!(window.find("table").visible());
+            assert!(window.find("file-list-error").visible());
+            assert!(window.try_find("file-list-empty").is_none());
+            assert!(
+                app.read(cx)
+                    .file_table
+                    .read(cx)
+                    .delegate()
+                    .error_message()
+                    .is_some()
+            );
+        });
+    }
+
+    #[gpui_kit::test]
+    fn switching_tabs_syncs_entries_and_clears_stale_selection(cx: &mut TestAppContext) {
+        let dir_a = TempFixtureDir::new("tab_a");
+        let dir_b = TempFixtureDir::new("tab_b");
+        fs::write(dir_a.path().join("a1.txt"), b"1").expect("write a1");
+        fs::write(dir_a.path().join("a2.txt"), b"2").expect("write a2");
+        fs::write(dir_b.path().join("b1.txt"), b"3").expect("write b1");
+
+        let (app, _opened, mut vcx) = open_test_app(cx, &[dir_a.path(), dir_b.path()]);
+
+        vcx.update(|window, cx| {
+            window.click(("file-row", 1usize), cx);
+            assert_eq!(app.read(cx).file_table.read(cx).selected_row(), Some(1));
+        });
+
+        let tab_b_id = vcx.update(|_window, cx| {
+            app.read(cx)
+                .workspace
+                .regular_tabs()
+                .next()
+                .expect("second tab")
+                .id
+        });
+
+        vcx.update(|window, cx| {
+            app.update(cx, |app, cx| {
+                app.workspace.select_tab(tab_b_id);
+                app.persist_and_refresh(true, cx);
+            });
+            window.render_frame(cx);
+
+            let table = app.read(cx).file_table.read(cx);
+            assert_eq!(table.selected_row(), None);
+            assert_eq!(table.delegate().entries_len(), 1);
+            assert_eq!(
+                table.delegate().entry(0).map(|e| e.name.as_str()),
+                Some("b1.txt")
+            );
+            assert!(window.find(("file-row", 0usize)).visible());
+            assert!(window.try_find(("file-row", 1usize)).is_none());
+        });
+    }
+
+    #[gpui_kit::test]
+    fn refresh_syncs_filesystem_changes_and_recovers_from_error(cx: &mut TestAppContext) {
+        let fixture = TempFixtureDir::new("refresh_sync");
+        let initial_file = fixture.path().join("first.txt");
+        fs::write(&initial_file, b"1").expect("write initial file");
+        let missing_dir = fixture.path().join("created_later");
+
+        let (app, _opened, mut vcx) = open_test_app(cx, &[fixture.path(), missing_dir.as_path()]);
+
+        vcx.update(|window, cx| {
+            window.click(("file-row", 0usize), cx);
+            assert_eq!(app.read(cx).file_table.read(cx).selected_row(), Some(0));
+        });
+
+        // Mutate directory on disk and trigger reload.
+        fs::remove_file(&initial_file).expect("remove initial file");
+        fs::write(fixture.path().join("second.txt"), b"2").expect("write second file");
+
+        vcx.update(|window, cx| {
+            app.update(cx, |app, cx| app.reload_active_directory(cx));
+            window.render_frame(cx);
+
+            let table = app.read(cx).file_table.read(cx);
+            assert_eq!(table.selected_row(), None);
+            assert_eq!(table.delegate().entries_len(), 1);
+            assert_eq!(
+                table.delegate().entry(0).map(|e| e.name.as_str()),
+                Some("second.txt")
+            );
+        });
+
+        // Switch to missing directory -> error state, then create directory and refresh -> empty state.
+        let missing_tab_id = vcx.update(|_window, cx| {
+            app.read(cx)
+                .workspace
+                .regular_tabs()
+                .next()
+                .expect("second tab")
+                .id
+        });
+        vcx.update(|window, cx| {
+            app.update(cx, |app, cx| {
+                app.workspace.select_tab(missing_tab_id);
+                app.persist_and_refresh(true, cx);
+            });
+            window.render_frame(cx);
+            assert!(window.find("file-list-error").visible());
+        });
+
+        fs::create_dir(&missing_dir).expect("create previously missing dir");
+        vcx.update(|window, cx| {
+            app.update(cx, |app, cx| app.reload_active_directory(cx));
+            window.render_frame(cx);
+
+            assert!(window.try_find("file-list-error").is_none());
+            assert!(window.find("file-list-empty").visible());
+            assert_eq!(
+                app.read(cx).file_table.read(cx).delegate().error_message(),
+                None
+            );
+        });
+    }
+
+    #[gpui_kit::test]
+    fn long_folder_name_keeps_open_tab_within_name_column_and_narrow_window_scrolls(
+        cx: &mut TestAppContext,
+    ) {
+        let fixture = TempFixtureDir::new("long_and_narrow");
+        let long_name = "very_long_folder_name_".repeat(6);
+        fs::create_dir(fixture.path().join(&long_name)).expect("create long dir");
+
+        let (_app, _opened, mut vcx) = open_test_app(cx, &[fixture.path()]);
+        vcx.update(|window, _cx| {
+            let name_header = window.find(("col-header", 1usize));
+            let open_tab_btn = window.find(("row-open-tab", 0usize));
+            assert!(open_tab_btn.visible());
+            assert!(
+                open_tab_btn.bounds().right() <= name_header.bounds().right(),
+                "+Tab button ({:?}) overflowed Name column ({:?})",
+                open_tab_btn.bounds(),
+                name_header.bounds()
+            );
+        });
+
+        // Narrow window (700x500): file area (445px) < total column width (870px) -> horizontal scroll.
+        let (narrow_app, _opened, mut narrow_vcx) =
+            open_test_app_with_options(cx, &[fixture.path()], size(px(700.0), px(500.0)), false);
+        narrow_vcx.update(|window, cx| {
+            assert!(window.find("table").visible());
+            assert!(window.find(("file-row", 0usize)).visible());
+            let max_scroll_x = narrow_app
+                .read(cx)
+                .file_table
+                .read(cx)
+                .horizontal_scroll_handle
+                .max_offset()
+                .x;
+            assert!(
+                max_scroll_x > px(0.0),
+                "expected horizontal overflow in narrow window, got max_offset.x = {:?}",
+                max_scroll_x
+            );
+        });
+    }
+
+    #[gpui_kit::test]
+    fn file_opener_error_leaves_app_state_intact(cx: &mut TestAppContext) {
+        let fixture = TempFixtureDir::new("opener_error");
+        let file_path = fixture.path().join("broken.txt");
+        fs::write(&file_path, b"data").expect("write file");
+
+        let (app, opened_files, mut vcx) =
+            open_test_app_with_options(cx, &[fixture.path()], size(px(1180.0), px(760.0)), true);
+
+        vcx.update(|window, cx| {
+            window.double_click(("file-row", 0usize), cx);
+        });
+        vcx.update(|window, cx| {
+            window.render_frame(cx);
+
+            let opened = opened_files.borrow();
+            assert_eq!(opened.len(), 1);
+            assert!(paths_equal(&opened[0], &file_path));
+
+            let app_ref = app.read(cx);
+            let active_path = &app_ref
+                .workspace
+                .active_tab()
+                .expect("active tab")
+                .current_path;
+            assert!(paths_equal(active_path, fixture.path()));
+            assert_eq!(app_ref.file_table.read(cx).delegate().entries_len(), 1);
+        });
     }
 }

@@ -1,25 +1,112 @@
+use super::file_list::FileTableDelegate;
+use gpui_kit::component::table::{TableEvent, TableState};
 use gpui_kit::component::{ActiveTheme as _, Theme, ThemeMode};
 use gpui_kit::prelude::*;
-use gpui_kit::*;
+use gpui_kit::{App, AppContext, Context, Entity, IntoElement, Render, Subscription, Window, div};
 use kura_core::model::{FileEntry, available_drives, read_directory};
-use kura_core::session::{load_session, save_session};
+use kura_core::session::{SessionData, load_session, save_session};
 use kura_core::workspace::Workspace;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+
+type SessionSaver = Box<dyn Fn(&SessionData) -> Result<(), String>>;
+type FileOpener = Box<dyn Fn(&Path) -> std::io::Result<()>>;
 
 /// Root GPUI view for Kura's single-window tabbed file explorer.
 pub struct KuraApp {
     pub(super) workspace: Workspace,
-    pub(super) entries: Vec<FileEntry>,
-    pub(super) selected_index: Option<usize>,
-    pub(super) error_message: Option<String>,
+    pub(super) file_table: Entity<TableState<FileTableDelegate>>,
     pub(super) drives: Vec<PathBuf>,
-    pub(super) scroll_handle: UniformListScrollHandle,
+    session_saver: SessionSaver,
+    file_opener: FileOpener,
     _appearance_subscription: Subscription,
+    _file_table_subscription: Subscription,
 }
 
 impl KuraApp {
     /// Initializes Kura by restoring the saved tab session and loading the active folder.
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let session = load_session();
+        let workspace = Workspace::from_session(session);
+        let drives = available_drives();
+        Self::init_with(
+            workspace,
+            drives,
+            Box::new(save_session),
+            Box::new(|path| open::that(path)),
+            window,
+            cx,
+        )
+    }
+
+    #[cfg(test)]
+    pub(super) fn new_for_test(
+        workspace: Workspace,
+        file_opener: FileOpener,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        Self::init_with(
+            workspace,
+            Vec::new(),
+            Box::new(|_| Ok(())),
+            file_opener,
+            window,
+            cx,
+        )
+    }
+
+    pub(super) fn reload_active_directory(&mut self, cx: &mut Context<Self>) {
+        let (entries, error_message) = match self.workspace.active_tab() {
+            None => {
+                tracing::warn!("Attempted to reload directory with no active tab");
+                (Vec::new(), Some("No active tab".to_string()))
+            }
+            Some(tab) => match read_directory(&tab.current_path) {
+                Ok(entries) => {
+                    tracing::debug!(
+                        tab_id = tab.id.0,
+                        path = %tab.current_path.display(),
+                        entry_count = entries.len(),
+                        "Loaded directory"
+                    );
+                    (entries, None)
+                }
+                Err(err) => {
+                    tracing::warn!(tab_id = tab.id.0, error = %err, "Failed to read active directory");
+                    (Vec::new(), Some(err))
+                }
+            },
+        };
+
+        self.file_table.update(cx, |table, cx| {
+            table.delegate_mut().set_data(entries, error_message);
+            table.clear_selection(cx);
+        });
+    }
+
+    pub(super) fn persist_and_refresh(&mut self, reload_dir: bool, cx: &mut Context<Self>) {
+        if let Err(err) = (self.session_saver)(&self.workspace.to_session()) {
+            tracing::error!(error = %err, "Failed to save session");
+        }
+        if reload_dir {
+            self.reload_active_directory(cx);
+        }
+        cx.notify();
+    }
+
+    pub(super) fn open_folder_in_new_tab(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        self.workspace.open_or_focus_path(path);
+        self.persist_and_refresh(true, cx);
+    }
+
+    fn init_with(
+        workspace: Workspace,
+        drives: Vec<PathBuf>,
+        session_saver: SessionSaver,
+        file_opener: FileOpener,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         if ThemeMode::from(window.appearance()) != cx.theme().mode {
             Theme::sync_system_appearance(Some(window), cx);
         }
@@ -27,64 +114,65 @@ impl KuraApp {
             Theme::sync_system_appearance(Some(window), cx);
         });
 
-        let session = load_session();
-        let workspace = Workspace::from_session(session);
-        let drives = available_drives();
+        let app_weak = cx.weak_entity();
+        let file_table = cx.new(|cx| {
+            TableState::new(FileTableDelegate::new(app_weak), window, cx)
+                .col_resizable(false)
+                .col_movable(false)
+                .col_selectable(false)
+                .sortable(false)
+                .loop_selection(false)
+        });
+        let file_table_subscription = cx.subscribe(&file_table, Self::on_file_table_event);
 
         let mut app = Self {
             workspace,
-            entries: Vec::new(),
-            selected_index: None,
-            error_message: None,
+            file_table,
             drives,
-            scroll_handle: UniformListScrollHandle::new(),
+            session_saver,
+            file_opener,
             _appearance_subscription: appearance_subscription,
+            _file_table_subscription: file_table_subscription,
         };
         tracing::debug!(
             tab_count = app.workspace.tab_count(),
             drive_count = app.drives.len(),
             "Workspace initialized"
         );
-        app.reload_active_directory();
+        app.reload_active_directory(cx);
         app
     }
 
-    pub(super) fn reload_active_directory(&mut self) {
-        self.selected_index = None;
-        let Some(tab) = self.workspace.active_tab() else {
-            self.entries.clear();
-            self.error_message = Some("No active tab".to_string());
-            tracing::warn!("Attempted to reload directory with no active tab");
-            return;
-        };
-
-        match read_directory(&tab.current_path) {
-            Ok(entries) => {
-                tracing::debug!(
-                    tab_id = tab.id.0,
-                    path = %tab.current_path.display(),
-                    entry_count = entries.len(),
-                    "Loaded directory"
-                );
-                self.entries = entries;
-                self.error_message = None;
-            }
-            Err(err) => {
-                tracing::warn!(tab_id = tab.id.0, error = %err, "Failed to read active directory");
-                self.entries.clear();
-                self.error_message = Some(err);
+    fn on_file_table_event(
+        &mut self,
+        table: Entity<TableState<FileTableDelegate>>,
+        event: &TableEvent,
+        cx: &mut Context<Self>,
+    ) {
+        if let TableEvent::DoubleClickedRow(row_ix) = *event {
+            let entry = table.read(cx).delegate().entry(row_ix).cloned();
+            if let Some(entry) = entry {
+                self.activate_entry(entry, cx);
             }
         }
     }
 
-    pub(super) fn persist_and_refresh(&mut self, reload_dir: bool, cx: &mut Context<Self>) {
-        if let Err(err) = save_session(&self.workspace.to_session()) {
-            tracing::error!(error = %err, "Failed to save session");
+    fn activate_entry(&mut self, entry: FileEntry, cx: &mut Context<Self>) {
+        if entry.is_dir {
+            if self.workspace.navigate_active(entry.path) {
+                self.persist_and_refresh(true, cx);
+            }
+        } else if let Err(err) = (self.file_opener)(&entry.path) {
+            tracing::error!(
+                error = %err,
+                "Failed to open file with default application"
+            );
+        } else {
+            tracing::debug!(
+                path = %entry.path.display(),
+                "Opened file with default application"
+            );
         }
-        if reload_dir {
-            self.reload_active_directory();
-        }
-        cx.notify();
     }
 
     fn render_status_bar(&self, cx: &App) -> impl IntoElement + use<> {
@@ -94,6 +182,7 @@ impl KuraApp {
             .active_tab()
             .map(|t| t.current_path.display().to_string())
             .unwrap_or_default();
+        let item_count = self.file_table.read(cx).delegate().entries_len();
 
         div()
             .px_3()
@@ -107,7 +196,7 @@ impl KuraApp {
             .text_xs()
             .text_color(theme.muted_foreground)
             .child(div().flex_1().min_w_0().truncate().child(active_path))
-            .child(div().child(format!("{} items", self.entries.len())))
+            .child(div().child(format!("{} items", item_count)))
     }
 }
 
@@ -131,7 +220,7 @@ impl Render for KuraApp {
                     .flex()
                     .flex_col()
                     .child(self.render_toolbar(cx))
-                    .child(self.render_file_area(cx))
+                    .child(self.render_file_area())
                     .child(self.render_status_bar(cx)),
             )
     }
