@@ -44,3 +44,50 @@ jobs:
 
       - name: Run tests
         run: cargo test --workspace
+
+  coverage:
+    name: Test Coverage (Windows)
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: llvm-tools
+
+      - name: Install cargo-llvm-cov
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-llvm-cov
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            . -> target/llvm-cov-target
+
+      - name: Clean coverage artifacts
+        run: cargo llvm-cov clean --workspace
+
+      - name: Run tests with coverage
+        run: cargo llvm-cov --workspace --locked --no-report
+
+      - name: Publish coverage summary
+        shell: pwsh
+        env:
+          CARGO_TERM_COLOR: never
+        run: |
+          $report = cargo llvm-cov report --color never | Out-String
+          if ($LASTEXITCODE -ne 0) {
+            exit $LASTEXITCODE
+          }
+          Write-Output $report
+          @(
+            "## Test Coverage Summary"
+            ""
+            '```text'
+            $report.TrimEnd()
+            '```'
+          ) | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
