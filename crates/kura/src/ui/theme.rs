@@ -1,89 +1,126 @@
+use gpui_kit::component::{ActiveTheme as _, Colorize as _};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
-// Dark theme palette
-pub(super) const BG_SIDEBAR: u32 = 0x181a20;
-pub(super) const BG_MAIN: u32 = 0x1f222a;
-pub(super) const BG_TOOLBAR: u32 = 0x252832;
-pub(super) const BG_ROW_HOVER: u32 = 0x2b2f3b;
-pub(super) const BG_ROW_ACTIVE: u32 = 0x323b4e;
-pub(super) const BG_CHIP: u32 = 0x2a2e39;
-pub(super) const BG_ACCENT: u32 = 0x3b82f6;
-pub(super) const BORDER_SUBTLE: u32 = 0x2e323d;
-pub(super) const TEXT_PRIMARY: u32 = 0xe5e7eb;
-pub(super) const TEXT_MUTED: u32 = 0x9ca3af;
-pub(super) const TEXT_DIM: u32 = 0x6b7280;
-pub(super) const TEXT_ACCENT: u32 = 0x93c5fd;
-pub(super) const TEXT_ON_ACCENT: u32 = 0xffffff;
-pub(super) const TEXT_ERROR: u32 = 0xfca5a5;
-pub(super) const BG_ERROR: u32 = 0x451a1a;
+/// Standard chip-style button used for drive chips and "+ Tab".
+pub(super) fn chip_button(id: impl Into<ElementId>, cx: &App) -> Stateful<Div> {
+    chip_toggle_button(id, false, cx)
+}
 
-/// Standard chip-style button used for drive chips, "+ Tab", and toolbar toggles.
-pub(super) fn chip_button(id: impl Into<ElementId>) -> Stateful<Div> {
+/// Chip-style toggle button with active/inactive styling and a single hover style.
+pub(super) fn chip_toggle_button(
+    id: impl Into<ElementId>,
+    active: bool,
+    cx: &App,
+) -> Stateful<Div> {
+    let theme = cx.theme();
+    let (bg, hover_bg, text_color) = if active {
+        (theme.list_active, theme.list_active, theme.blue)
+    } else {
+        (
+            theme.secondary,
+            chip_hover_bg(cx),
+            theme.secondary_foreground,
+        )
+    };
+
     div()
         .id(id)
         .px_2()
         .py_1()
         .rounded_md()
-        .bg(rgb(BG_CHIP))
-        .hover(|s| s.bg(rgb(BG_ROW_HOVER)))
+        .bg(bg)
+        .hover(move |s| s.bg(hover_bg))
         .cursor_pointer()
         .text_xs()
-        .text_color(rgb(TEXT_PRIMARY))
+        .text_color(text_color)
 }
 
 /// Toolbar navigation/action icon button with optional disabled styling.
-pub(super) fn icon_button(id: impl Into<ElementId>, enabled: bool) -> Stateful<Div> {
+pub(super) fn icon_button(id: impl Into<ElementId>, enabled: bool, cx: &App) -> Stateful<Div> {
+    let theme = cx.theme();
+    let hover_bg = chip_hover_bg(cx);
+    let text_color = if enabled {
+        theme.secondary_foreground
+    } else {
+        theme.muted_foreground.opacity(0.5)
+    };
+
     div()
         .id(id)
         .px_2()
         .py_1()
         .rounded_md()
-        .bg(rgb(BG_CHIP))
+        .bg(theme.secondary)
         .when(enabled, |d| {
-            d.hover(|s| s.bg(rgb(BG_ROW_HOVER))).cursor_pointer()
+            d.hover(move |s| s.bg(hover_bg)).cursor_pointer()
         })
         .text_sm()
-        .text_color(rgb(if enabled { TEXT_PRIMARY } else { TEXT_DIM }))
+        .text_color(text_color)
 }
 
-/// Highlighted accent CTA button (e.g. "Return Home").
-pub(super) fn accent_button(id: impl Into<ElementId>) -> Stateful<Div> {
+/// Highlighted primary CTA button (e.g. "Return Home").
+pub(super) fn accent_button(id: impl Into<ElementId>, cx: &App) -> Stateful<Div> {
+    let theme = cx.theme();
+    let hover_bg = theme.primary_hover;
+
     div()
         .id(id)
         .px_2()
         .py_1()
         .rounded_md()
-        .bg(rgb(BG_ACCENT))
+        .bg(theme.primary)
+        .hover(move |s| s.bg(hover_bg))
         .cursor_pointer()
         .text_xs()
         .font_weight(FontWeight::SEMIBOLD)
-        .text_color(rgb(TEXT_ON_ACCENT))
+        .text_color(theme.primary_foreground)
 }
 
 /// Subtle inline row action button (e.g. tab Pin/Unpin and Close).
-pub(super) fn ghost_action_button(id: impl Into<ElementId>) -> Stateful<Div> {
+pub(super) fn ghost_action_button(id: impl Into<ElementId>, cx: &App) -> Stateful<Div> {
+    let theme = cx.theme();
+    let hover_bg = theme.sidebar_accent;
+    let hover_fg = theme.sidebar_accent_foreground;
+
     div()
         .id(id)
         .px_1p5()
         .py_0p5()
         .rounded_sm()
-        .hover(|s| s.bg(rgb(BG_CHIP)))
+        .hover(move |s| s.bg(hover_bg).text_color(hover_fg))
         .cursor_pointer()
         .text_xs()
-        .text_color(rgb(TEXT_DIM))
+        .text_color(theme.muted_foreground)
 }
 
 /// Compact filled inline pill button (e.g. tab Home and folder "+Tab").
-pub(super) fn pill_action_button(id: impl Into<ElementId>, text_color: u32) -> Stateful<Div> {
+pub(super) fn pill_action_button(
+    id: impl Into<ElementId>,
+    text_color: Hsla,
+    cx: &App,
+) -> Stateful<Div> {
+    let theme = cx.theme();
+    let hover_bg = theme.primary;
+    let hover_fg = theme.primary_foreground;
+
     div()
         .id(id)
         .px_1p5()
         .py_0p5()
         .rounded_sm()
-        .bg(rgb(BG_CHIP))
-        .hover(|s| s.bg(rgb(BG_ACCENT)))
+        .bg(theme.secondary)
+        .hover(move |s| s.bg(hover_bg).text_color(hover_fg))
         .cursor_pointer()
         .text_xs()
-        .text_color(rgb(text_color))
+        .text_color(text_color)
+}
+
+fn chip_hover_bg(cx: &App) -> Hsla {
+    let theme = cx.theme();
+    if theme.is_dark() {
+        theme.secondary.lighten(0.2)
+    } else {
+        theme.secondary.darken(0.08)
+    }
 }

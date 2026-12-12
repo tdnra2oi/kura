@@ -1,4 +1,4 @@
-use super::theme::{BG_MAIN, BG_TOOLBAR, BORDER_SUBTLE, TEXT_MUTED, TEXT_PRIMARY};
+use gpui_kit::component::{ActiveTheme as _, Theme, ThemeMode};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use kura_core::model::{FileEntry, available_drives, read_directory};
@@ -14,11 +14,19 @@ pub struct KuraApp {
     pub(super) error_message: Option<String>,
     pub(super) drives: Vec<PathBuf>,
     pub(super) scroll_handle: UniformListScrollHandle,
+    _appearance_subscription: Subscription,
 }
 
 impl KuraApp {
     /// Initializes Kura by restoring the saved tab session and loading the active folder.
-    pub fn new(_cx: &mut Context<Self>) -> Self {
+    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        if ThemeMode::from(window.appearance()) != cx.theme().mode {
+            Theme::sync_system_appearance(Some(window), cx);
+        }
+        let appearance_subscription = window.observe_window_appearance(|window, cx| {
+            Theme::sync_system_appearance(Some(window), cx);
+        });
+
         let session = load_session();
         let workspace = Workspace::from_session(session);
         let drives = available_drives();
@@ -30,6 +38,7 @@ impl KuraApp {
             error_message: None,
             drives,
             scroll_handle: UniformListScrollHandle::new(),
+            _appearance_subscription: appearance_subscription,
         };
         tracing::debug!(
             tab_count = app.workspace.tab_count(),
@@ -78,7 +87,8 @@ impl KuraApp {
         cx.notify();
     }
 
-    fn render_status_bar(&self) -> impl IntoElement + use<> {
+    fn render_status_bar(&self, cx: &App) -> impl IntoElement + use<> {
+        let theme = cx.theme();
         let active_path = self
             .workspace
             .active_tab()
@@ -88,14 +98,14 @@ impl KuraApp {
         div()
             .px_3()
             .py_1p5()
-            .bg(rgb(BG_TOOLBAR))
+            .bg(theme.status_bar)
             .border_t_1()
-            .border_color(rgb(BORDER_SUBTLE))
+            .border_color(theme.status_bar_border)
             .flex()
             .items_center()
             .justify_between()
             .text_xs()
-            .text_color(rgb(TEXT_MUTED))
+            .text_color(theme.muted_foreground)
             .child(div().flex_1().min_w_0().truncate().child(active_path))
             .child(div().child(format!("{} items", self.entries.len())))
     }
@@ -103,11 +113,15 @@ impl KuraApp {
 
 impl Render for KuraApp {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let bg = theme.background;
+        let fg = theme.foreground;
+
         div()
             .size_full()
             .flex()
-            .bg(rgb(BG_MAIN))
-            .text_color(rgb(TEXT_PRIMARY))
+            .bg(bg)
+            .text_color(fg)
             .child(self.render_sidebar(cx))
             .child(
                 div()
@@ -118,7 +132,7 @@ impl Render for KuraApp {
                     .flex_col()
                     .child(self.render_toolbar(cx))
                     .child(self.render_file_area(cx))
-                    .child(self.render_status_bar()),
+                    .child(self.render_status_bar(cx)),
             )
     }
 }

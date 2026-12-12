@@ -4,6 +4,7 @@ mod logging;
 mod ui;
 
 use crate::ui::app::KuraApp;
+use gpui_kit::component::Theme;
 use gpui_kit::{
     App, AppContext, Bounds, TaskExt, TitlebarOptions, WindowBounds, WindowOptions, px, size,
 };
@@ -16,6 +17,7 @@ fn main() {
         .with_assets(gpui_kit::assets::Assets)
         .run(|cx: &mut App| {
             gpui_kit::init(cx);
+            Theme::sync_system_appearance(None, cx);
 
             let bounds = Bounds::centered(None, size(px(1200.0), px(760.0)), cx);
             let options = WindowOptions {
@@ -27,8 +29,10 @@ fn main() {
                 ..Default::default()
             };
 
-            gpui_kit::open_window(options, cx, |_window, cx| cx.new(KuraApp::new))
-                .detach_and_log_err(cx);
+            gpui_kit::open_window(options, cx, |window, cx| {
+                cx.new(|cx| KuraApp::new(window, cx))
+            })
+            .detach_and_log_err(cx);
         });
 
     tracing::info!("Kura exiting");

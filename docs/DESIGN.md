@@ -15,7 +15,7 @@ flowchart LR
         Sidebar["ui/sidebar.rs (サイドバー・タブ行・ドライブ)"]
         Toolbar["ui/toolbar.rs (ナビゲーション・パンくず・操作)"]
         FileList["ui/file_list.rs (ファイル一覧・uniform_list)"]
-        Theme["ui/theme.rs (テーマ色定数・共通ボタン)"]
+        Theme["ui/theme.rs (ActiveTheme 連携・共通ボタン)"]
         App --> Sidebar
         App --> Toolbar
         App --> FileList
@@ -57,14 +57,14 @@ flowchart LR
 
 | ファイル | 役割 |
 | :--- | :--- |
-| `src/main.rs` | ログ初期化の保持・`gpui-kit` の初期化（アセット登録・`gpui_kit::init`）と `Root` ラッパー付きメインウィンドウの生成 |
+| `src/main.rs` | ログ初期化の保持・`gpui-kit` の初期化（アセット登録・`gpui_kit::init`・OS 外観同期）と `Root` ラッパー付きメインウィンドウの生成 |
 | `src/logging.rs` | `tracing` subscriber 初期化（日次ファイル出力＋デバッグ時コンソール併用）、`WorkerGuard` 管理、`std::panic::set_hook` による未捕捉パニック記録 |
 | `src/ui.rs` | `crate::ui` モジュール定義 |
-| `src/ui/app.rs` | `KuraApp` の状態管理・セッション永続化連携・ステータスバー描画・ルート `Render` 実装 |
+| `src/ui/app.rs` | `KuraApp` の状態管理・OS 外観変更の追従・セッション永続化連携・ステータスバー描画・ルート `Render` 実装 |
 | `src/ui/sidebar.rs` | 左サイドバー（`Pinned` / `Tabs` / `Drives`）とタブ行の描画・入力処理 |
 | `src/ui/toolbar.rs` | 履歴ナビゲーション・`Return Home`・パンくず・ピン留め・更新ボタンの描画・入力処理 |
 | `src/ui/file_list.rs` | カラムヘッダー・空／エラー表示・`uniform_list` 仮想スクロール一覧の描画およびファイル起動処理 |
-| `src/ui/theme.rs` | ダークテーマの色定数および共通ボタンスタイル用ヘルパー関数 |
+| `src/ui/theme.rs` | `ActiveTheme`（`cx.theme()`）と連携する共通ボタンスタイル用ヘルパー関数 |
 
 #### `kura-core`（`crates/kura-core/` · ロジック・データ層 / GPUI 非依存）
 
