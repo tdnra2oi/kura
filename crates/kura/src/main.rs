@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod logging;
 mod ui;
 
 use crate::ui::app::KuraApp;
@@ -8,6 +9,9 @@ use gpui_kit::{
 };
 
 fn main() {
+    let _logging_guard = logging::init();
+    tracing::info!(version = env!("CARGO_PKG_VERSION"), "Starting Kura");
+
     gpui_kit::application()
         .with_assets(gpui_kit::assets::Assets)
         .run(|cx: &mut App| {
@@ -26,4 +30,6 @@ fn main() {
             gpui_kit::open_window(options, cx, |_window, cx| cx.new(KuraApp::new))
                 .detach_and_log_err(cx);
         });
+
+    tracing::info!("Kura exiting");
 }
