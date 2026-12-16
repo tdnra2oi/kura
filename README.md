@@ -6,8 +6,6 @@ Designed to avoid scattered file explorer windows and organize folders by work c
 
 ## Features
 
-### Available
-
 - Left vertical sidebar separated into `Pinned`, `Tabs`, and `Drives` (with close protection and `Home` / `Return Home` for pinned tabs)
 - Regular tabs with `Pin`, close (`×`), explicit `+ Tab`, and duplicate tab prevention (focusing an already-open folder instead of spawning another tab)
 - Automatic session save and restore across restarts
@@ -15,9 +13,9 @@ Designed to avoid scattered file explorer windows and organize folders by work c
 - Back / Forward / Up history, clickable breadcrumbs, manual refresh, and quick drive switching
 - Light and dark themes synced with Windows system appearance
 
-### Planned
+## Roadmap
 
-#### Workspace & Navigation
+### Workspace & Navigation
 
 - Multiple `Workspaces` to organize and switch independent sets of folders per task (with shared `Drives`)
 - Role separation between `Bookmarks` (fixed folder shortcuts toggled from the toolbar) and `Tabs` (state-preserving browsing tabs), replacing pinned tabs and `Home`
@@ -25,7 +23,7 @@ Designed to avoid scattered file explorer windows and organize folders by work c
 - Direct path input in the address bar (`Ctrl+L`) and quick tab/folder switcher (`Ctrl+K`)
 - Keyboard-driven list navigation and tab/history shortcuts
 
-#### File Browsing & Operations
+### File Browsing & Operations
 
 - Resizable and reorderable file list columns
 - Incremental filename filtering within the current folder
@@ -33,7 +31,7 @@ Designed to avoid scattered file explorer windows and organize folders by work c
 - Create folder, rename, copy/move, and safe delete to the Windows Recycle Bin
 - Context menu actions to open folders or files in external tools (editor, terminal, or system file explorer)
 
-#### Desktop Integration & Polish
+### Desktop Integration & Polish
 
 - Single-instance window reuse (routing external folder arguments to the existing window)
 - Optional system tray residency on window close
