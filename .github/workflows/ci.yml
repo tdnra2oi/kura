@@ -3,12 +3,24 @@ name: CI
 on:
   push:
     branches: [main]
-    paths-ignore:
-      - '**.md'
+    paths:
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'crates/**'
+      - 'assets/**'
+      - '.cargo/**'
+      - 'rust-toolchain*'
+      - '.github/workflows/ci.yml'
   pull_request:
     branches: [main]
-    paths-ignore:
-      - '**.md'
+    paths:
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'crates/**'
+      - 'assets/**'
+      - '.cargo/**'
+      - 'rust-toolchain*'
+      - '.github/workflows/ci.yml'
 
 permissions:
   contents: read
