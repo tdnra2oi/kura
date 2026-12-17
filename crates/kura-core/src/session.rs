@@ -8,20 +8,20 @@ use std::path::{Path, PathBuf};
 pub struct PersistedTab {
     pub title: String,
     pub current_path: PathBuf,
-    pub home_path: Option<PathBuf>,
-    pub pinned: bool,
 }
 
 /// Serializable snapshot of the entire workspace session.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(from = "RawSessionData")]
 pub struct SessionData {
+    pub bookmarks: Vec<PathBuf>,
     pub tabs: Vec<PersistedTab>,
     pub active_index: usize,
 }
 
 const SESSION_PATH_ENV: &str = "KURA_SESSION_PATH";
 
-/// Returns the path where Kura persists tab sessions.
+/// Returns the path where Kura persists workspace sessions.
 ///
 /// Uses the `KURA_SESSION_PATH` environment variable when set and non-empty;
 /// otherwise falls back to the OS config directory (`%APPDATA%\kura\session.json` on Windows).
@@ -30,7 +30,8 @@ pub fn session_file_path() -> PathBuf {
     resolve_session_file_path(override_path.as_deref(), dirs::config_dir())
 }
 
-/// Builds a useful default session on first launch by pinning existing user folders.
+/// Builds a useful default session on first launch with existing standard folders
+/// registered as bookmarks and a single initial tab.
 pub fn default_session() -> SessionData {
     let mut candidate_paths: Vec<PathBuf> = Vec::new();
     for dir in [
@@ -55,17 +56,14 @@ pub fn default_session() -> SessionData {
         candidate_paths.push(fallback);
     }
 
-    let tabs = candidate_paths
-        .into_iter()
-        .map(|path| PersistedTab {
-            title: display_name_for_path(&path),
-            current_path: path.clone(),
-            home_path: Some(path),
-            pinned: true,
-        })
-        .collect();
+    let initial_path = candidate_paths[0].clone();
+    let tabs = vec![PersistedTab {
+        title: display_name_for_path(&initial_path),
+        current_path: initial_path,
+    }];
 
     SessionData {
+        bookmarks: candidate_paths,
         tabs,
         active_index: 0,
     }
@@ -79,6 +77,77 @@ pub fn load_session() -> SessionData {
 /// Persists the workspace session to disk as formatted JSON.
 pub fn save_session(session: &SessionData) -> Result<(), String> {
     save_session_to(&session_file_path(), session)
+}
+
+#[derive(Deserialize)]
+struct RawPersistedTab {
+    title: String,
+    current_path: PathBuf,
+    #[serde(default)]
+    home_path: Option<PathBuf>,
+    #[serde(default)]
+    pinned: bool,
+}
+
+#[derive(Deserialize)]
+struct RawSessionData {
+    #[serde(default)]
+    bookmarks: Option<Vec<PathBuf>>,
+    tabs: Vec<RawPersistedTab>,
+    active_index: usize,
+}
+
+impl From<RawSessionData> for SessionData {
+    fn from(raw: RawSessionData) -> Self {
+        let bookmarks = match raw.bookmarks {
+            Some(bookmarks) => deduplicate_paths(bookmarks),
+            None => {
+                let migrated = deduplicate_paths(raw.tabs.iter().filter_map(|tab| {
+                    if tab.pinned {
+                        Some(
+                            tab.home_path
+                                .clone()
+                                .unwrap_or_else(|| tab.current_path.clone()),
+                        )
+                    } else {
+                        None
+                    }
+                }));
+                if !migrated.is_empty() {
+                    tracing::info!(
+                        migrated_bookmarks = migrated.len(),
+                        "Migrated legacy pinned tabs to bookmarks"
+                    );
+                }
+                migrated
+            }
+        };
+
+        let tabs = raw
+            .tabs
+            .into_iter()
+            .map(|tab| PersistedTab {
+                title: tab.title,
+                current_path: tab.current_path,
+            })
+            .collect();
+
+        Self {
+            bookmarks,
+            tabs,
+            active_index: raw.active_index,
+        }
+    }
+}
+
+fn deduplicate_paths(paths: impl IntoIterator<Item = PathBuf>) -> Vec<PathBuf> {
+    let mut unique: Vec<PathBuf> = Vec::new();
+    for path in paths {
+        if !unique.iter().any(|existing| paths_equal(existing, &path)) {
+            unique.push(path);
+        }
+    }
+    unique
 }
 
 fn resolve_session_file_path(override_path: Option<&str>, config_dir: Option<PathBuf>) -> PathBuf {
@@ -118,6 +187,7 @@ fn load_session_from(path: &Path) -> SessionData {
                 data.active_index = 0;
             }
             tracing::debug!(
+                bookmark_count = data.bookmarks.len(),
                 tab_count = data.tabs.len(),
                 active_index = data.active_index,
                 "Loaded session"
@@ -147,7 +217,11 @@ fn save_session_to(path: &Path, session: &SessionData) -> Result<(), String> {
     let json = serde_json::to_string_pretty(session)
         .map_err(|err| format!("Failed to serialize session: {}", err))?;
     fs::write(path, json).map_err(|err| format!("Failed to write session: {}", err))?;
-    tracing::debug!(tab_count = session.tabs.len(), "Saved session");
+    tracing::debug!(
+        bookmark_count = session.bookmarks.len(),
+        tab_count = session.tabs.len(),
+        "Saved session"
+    );
     Ok(())
 }
 
@@ -183,6 +257,18 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn default_session_populates_bookmarks_and_single_initial_tab() {
+        let session = default_session();
+        assert!(!session.bookmarks.is_empty());
+        assert_eq!(session.tabs.len(), 1);
+        assert_eq!(session.active_index, 0);
+        assert!(paths_equal(
+            &session.tabs[0].current_path,
+            &session.bookmarks[0]
+        ));
     }
 
     #[test]
@@ -223,26 +309,198 @@ mod tests {
         let temp = TempTestDir::new("round_trip");
         let session_path = temp.path().join("nested").join("session.json");
         let expected = SessionData {
+            bookmarks: vec![
+                PathBuf::from("workspace/docs"),
+                PathBuf::from("workspace/assets"),
+            ],
             tabs: vec![
                 PersistedTab {
                     title: "docs".to_string(),
                     current_path: PathBuf::from("workspace/docs"),
-                    home_path: Some(PathBuf::from("workspace/docs")),
-                    pinned: true,
                 },
                 PersistedTab {
                     title: "src".to_string(),
                     current_path: PathBuf::from("workspace/src"),
-                    home_path: None,
-                    pinned: false,
                 },
             ],
             active_index: 1,
         };
 
         save_session_to(&session_path, &expected).expect("save_session_to should succeed");
+        let raw_json = fs::read_to_string(&session_path).expect("failed to read saved json");
+        assert!(!raw_json.contains("pinned"));
+        assert!(!raw_json.contains("home_path"));
+
         let loaded = load_session_from(&session_path);
         assert_eq!(loaded, expected);
+    }
+
+    #[test]
+    fn save_and_load_session_preserves_explicit_empty_bookmarks() {
+        let temp = TempTestDir::new("empty_bookmarks");
+        let session_path = temp.path().join("session.json");
+        let expected = SessionData {
+            bookmarks: Vec::new(),
+            tabs: vec![PersistedTab {
+                title: "src".to_string(),
+                current_path: PathBuf::from("workspace/src"),
+            }],
+            active_index: 0,
+        };
+
+        save_session_to(&session_path, &expected).expect("save_session_to should succeed");
+        let loaded = load_session_from(&session_path);
+        assert_eq!(loaded, expected);
+        assert!(loaded.bookmarks.is_empty());
+    }
+
+    #[test]
+    fn load_session_from_migrates_legacy_pinned_tabs_to_bookmarks() {
+        let temp = TempTestDir::new("legacy_migration");
+        let session_path = temp.path().join("session.json");
+        let legacy_json = r#"{
+            "tabs": [
+                {
+                    "title": "src",
+                    "current_path": "workspace/projects/src",
+                    "home_path": "workspace/projects",
+                    "pinned": true
+                },
+                {
+                    "title": "docs",
+                    "current_path": "workspace/docs",
+                    "home_path": null,
+                    "pinned": true
+                },
+                {
+                    "title": "temp",
+                    "current_path": "workspace/temp",
+                    "home_path": null,
+                    "pinned": false
+                }
+            ],
+            "active_index": 2
+        }"#;
+        fs::write(&session_path, legacy_json).expect("failed to write legacy session");
+
+        let loaded = load_session_from(&session_path);
+        assert_eq!(
+            loaded.bookmarks,
+            vec![
+                PathBuf::from("workspace/projects"),
+                PathBuf::from("workspace/docs"),
+            ]
+        );
+        assert_eq!(
+            loaded.tabs,
+            vec![
+                PersistedTab {
+                    title: "src".to_string(),
+                    current_path: PathBuf::from("workspace/projects/src"),
+                },
+                PersistedTab {
+                    title: "docs".to_string(),
+                    current_path: PathBuf::from("workspace/docs"),
+                },
+                PersistedTab {
+                    title: "temp".to_string(),
+                    current_path: PathBuf::from("workspace/temp"),
+                },
+            ]
+        );
+        assert_eq!(loaded.active_index, 2);
+    }
+
+    #[test]
+    fn load_session_from_deduplicates_migrated_and_explicit_bookmarks() {
+        let temp = TempTestDir::new("dedup_bookmarks");
+        let legacy_path = temp.path().join("legacy.json");
+        let legacy_json = r#"{
+            "tabs": [
+                {
+                    "title": "projects",
+                    "current_path": "workspace/projects",
+                    "home_path": "workspace/projects",
+                    "pinned": true
+                },
+                {
+                    "title": "projects-dup",
+                    "current_path": "workspace/./projects/",
+                    "home_path": "workspace/./projects/",
+                    "pinned": true
+                }
+            ],
+            "active_index": 0
+        }"#;
+        fs::write(&legacy_path, legacy_json).expect("failed to write legacy json");
+
+        let migrated = load_session_from(&legacy_path);
+        assert_eq!(
+            migrated.bookmarks,
+            vec![PathBuf::from("workspace/projects")]
+        );
+
+        let explicit_path = temp.path().join("explicit.json");
+        let explicit_json = r#"{
+            "bookmarks": ["workspace/docs", "workspace/./docs/", "workspace/assets"],
+            "tabs": [
+                {
+                    "title": "docs",
+                    "current_path": "workspace/docs"
+                }
+            ],
+            "active_index": 0
+        }"#;
+        fs::write(&explicit_path, explicit_json).expect("failed to write explicit json");
+
+        let loaded = load_session_from(&explicit_path);
+        assert_eq!(
+            loaded.bookmarks,
+            vec![
+                PathBuf::from("workspace/docs"),
+                PathBuf::from("workspace/assets"),
+            ]
+        );
+
+        #[cfg(windows)]
+        {
+            let win_path = temp.path().join("win_case.json");
+            let win_json = r#"{
+                "bookmarks": ["workspace/Docs", "workspace/docs"],
+                "tabs": [
+                    {
+                        "title": "Docs",
+                        "current_path": "workspace/Docs"
+                    }
+                ],
+                "active_index": 0
+            }"#;
+            fs::write(&win_path, win_json).expect("failed to write win case json");
+            let win_loaded = load_session_from(&win_path);
+            assert_eq!(win_loaded.bookmarks, vec![PathBuf::from("workspace/Docs")]);
+        }
+    }
+
+    #[test]
+    fn load_session_from_legacy_without_pinned_tabs_yields_empty_bookmarks() {
+        let temp = TempTestDir::new("legacy_no_pinned");
+        let session_path = temp.path().join("session.json");
+        let legacy_json = r#"{
+            "tabs": [
+                {
+                    "title": "temp",
+                    "current_path": "workspace/temp",
+                    "home_path": null,
+                    "pinned": false
+                }
+            ],
+            "active_index": 0
+        }"#;
+        fs::write(&session_path, legacy_json).expect("failed to write legacy json");
+
+        let loaded = load_session_from(&session_path);
+        assert!(loaded.bookmarks.is_empty());
+        assert_eq!(loaded.tabs.len(), 1);
     }
 
     #[test]
@@ -250,11 +508,10 @@ mod tests {
         let temp = TempTestDir::new("clamp_index");
         let session_path = temp.path().join("session.json");
         let session = SessionData {
+            bookmarks: vec![PathBuf::from("workspace/docs")],
             tabs: vec![PersistedTab {
                 title: "docs".to_string(),
                 current_path: PathBuf::from("workspace/docs"),
-                home_path: Some(PathBuf::from("workspace/docs")),
-                pinned: true,
             }],
             active_index: 99,
         };
@@ -263,6 +520,7 @@ mod tests {
         let loaded = load_session_from(&session_path);
         assert_eq!(loaded.active_index, 0);
         assert_eq!(loaded.tabs, session.tabs);
+        assert_eq!(loaded.bookmarks, session.bookmarks);
     }
 
     #[test]
@@ -302,11 +560,10 @@ mod tests {
     fn save_session_to_returns_err_when_target_is_a_directory() {
         let temp = TempTestDir::new("target_is_dir");
         let session = SessionData {
+            bookmarks: vec![PathBuf::from("workspace/docs")],
             tabs: vec![PersistedTab {
                 title: "docs".to_string(),
                 current_path: PathBuf::from("workspace/docs"),
-                home_path: Some(PathBuf::from("workspace/docs")),
-                pinned: true,
             }],
             active_index: 0,
         };

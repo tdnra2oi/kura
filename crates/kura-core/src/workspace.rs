@@ -1,10 +1,11 @@
 use crate::model::{Tab, TabId, display_name_for_path, paths_equal};
 use crate::session::{PersistedTab, SessionData, default_session};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
-/// Manages all open tabs (pinned & regular) inside Kura's single window.
+/// Manages bookmarked folders and open tabs inside Kura's single window.
 #[derive(Debug, Clone)]
 pub struct Workspace {
+    bookmarks: Vec<PathBuf>,
     tabs: Vec<Tab>,
     active_tab_id: TabId,
     next_id: u64,
@@ -19,6 +20,16 @@ impl Workspace {
             session
         };
 
+        let mut bookmarks: Vec<PathBuf> = Vec::with_capacity(session.bookmarks.len());
+        for path in session.bookmarks {
+            if !bookmarks
+                .iter()
+                .any(|existing| paths_equal(existing, &path))
+            {
+                bookmarks.push(path);
+            }
+        }
+
         let mut next_id = 1u64;
         let mut tabs = Vec::with_capacity(session.tabs.len());
         for persisted in session.tabs {
@@ -30,22 +41,11 @@ impl Workspace {
             } else {
                 persisted.title
             };
-            let home_path = if persisted.pinned {
-                Some(
-                    persisted
-                        .home_path
-                        .unwrap_or_else(|| persisted.current_path.clone()),
-                )
-            } else {
-                None
-            };
 
             tabs.push(Tab {
                 id,
                 title,
                 current_path: persisted.current_path,
-                home_path,
-                pinned: persisted.pinned,
                 back_stack: Vec::new(),
                 forward_stack: Vec::new(),
             });
@@ -55,6 +55,7 @@ impl Workspace {
         let active_tab_id = tabs[active_index].id;
 
         Self {
+            bookmarks,
             tabs,
             active_tab_id,
             next_id,
@@ -75,12 +76,73 @@ impl Workspace {
             .map(|t| PersistedTab {
                 title: t.title.clone(),
                 current_path: t.current_path.clone(),
-                home_path: t.home_path.clone(),
-                pinned: t.pinned,
             })
             .collect();
 
-        SessionData { tabs, active_index }
+        SessionData {
+            bookmarks: self.bookmarks.clone(),
+            tabs,
+            active_index,
+        }
+    }
+
+    /// Returns all bookmarked folder paths in display order.
+    pub fn bookmarks(&self) -> &[PathBuf] {
+        &self.bookmarks
+    }
+
+    /// Returns `true` if `path` matches an existing bookmark.
+    pub fn is_bookmarked(&self, path: &Path) -> bool {
+        self.bookmarks.iter().any(|b| paths_equal(b, path))
+    }
+
+    /// Returns `true` if the active tab's current folder is bookmarked.
+    pub fn is_active_bookmarked(&self) -> bool {
+        self.active_tab()
+            .is_some_and(|tab| self.is_bookmarked(&tab.current_path))
+    }
+
+    /// Adds `path` to bookmarks if not already present, returning `true` when inserted.
+    pub fn add_bookmark(&mut self, path: PathBuf) -> bool {
+        if self.is_bookmarked(&path) {
+            return false;
+        }
+        self.bookmarks.push(path);
+        true
+    }
+
+    /// Removes the bookmark matching `path` without closing any open tabs.
+    ///
+    /// Returns `true` if a matching bookmark was removed.
+    pub fn remove_bookmark(&mut self, path: &Path) -> bool {
+        let Some(pos) = self.bookmarks.iter().position(|b| paths_equal(b, path)) else {
+            return false;
+        };
+        self.bookmarks.remove(pos);
+        true
+    }
+
+    /// Toggles bookmark status for `path`, returning `true` if now bookmarked or `false` if removed.
+    pub fn toggle_bookmark(&mut self, path: PathBuf) -> bool {
+        if self.remove_bookmark(&path) {
+            false
+        } else {
+            self.bookmarks.push(path);
+            true
+        }
+    }
+
+    /// Toggles bookmark status for the active tab's current folder.
+    ///
+    /// Returns `Some(true)` if added, `Some(false)` if removed, or `None` if there is no active tab.
+    pub fn toggle_active_bookmark(&mut self) -> Option<bool> {
+        let current_path = self.active_tab()?.current_path.clone();
+        Some(self.toggle_bookmark(current_path))
+    }
+
+    /// Returns all open tabs in display order.
+    pub fn tabs(&self) -> &[Tab] {
+        &self.tabs
     }
 
     /// Returns the currently active tab ID.
@@ -99,22 +161,12 @@ impl Workspace {
         self.tabs.iter_mut().find(|t| t.id == active_id)
     }
 
-    /// Iterates over all pinned tabs in order.
-    pub fn pinned_tabs(&self) -> impl Iterator<Item = &Tab> {
-        self.tabs.iter().filter(|t| t.pinned)
-    }
-
-    /// Iterates over all regular (unpinned) tabs in order.
-    pub fn regular_tabs(&self) -> impl Iterator<Item = &Tab> {
-        self.tabs.iter().filter(|t| !t.pinned)
-    }
-
     /// Returns total number of open tabs.
     pub fn tab_count(&self) -> usize {
         self.tabs.len()
     }
 
-    /// Focuses an existing tab whose current path matches `path`, or opens a new regular tab.
+    /// Focuses an existing tab whose current path matches `path`, or opens a new tab.
     pub fn open_or_focus_path(&mut self, path: PathBuf) -> TabId {
         if let Some(existing) = self
             .tabs
@@ -128,7 +180,7 @@ impl Workspace {
         self.open_new_tab(path)
     }
 
-    /// Opens a new regular tab pointing at `path` and focuses it.
+    /// Opens a new tab pointing at `path` and focuses it.
     pub fn open_new_tab(&mut self, path: PathBuf) -> TabId {
         let id = TabId(self.next_id);
         self.next_id += 1;
@@ -137,8 +189,6 @@ impl Workspace {
             id,
             title: display_name_for_path(&path),
             current_path: path,
-            home_path: None,
-            pinned: false,
             back_stack: Vec::new(),
             forward_stack: Vec::new(),
         };
@@ -155,22 +205,7 @@ impl Workspace {
         }
     }
 
-    /// Toggles pinned status for `id`. Pinning sets `home_path` to the tab's current folder.
-    pub fn toggle_pin(&mut self, id: TabId) -> bool {
-        let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) else {
-            return false;
-        };
-
-        tab.pinned = !tab.pinned;
-        if tab.pinned {
-            tab.home_path = Some(tab.current_path.clone());
-        } else {
-            tab.home_path = None;
-        }
-        true
-    }
-
-    /// Closes a regular tab. Pinned tabs and the final remaining tab are protected from closing.
+    /// Closes `id`. The final remaining tab is protected from closing.
     pub fn close_tab(&mut self, id: TabId) -> bool {
         if self.tabs.len() <= 1 {
             return false;
@@ -179,10 +214,6 @@ impl Workspace {
         let Some(pos) = self.tabs.iter().position(|t| t.id == id) else {
             return false;
         };
-
-        if self.tabs[pos].pinned {
-            return false;
-        }
 
         let was_active = self.tabs[pos].id == self.active_tab_id;
         self.tabs.remove(pos);
@@ -251,25 +282,6 @@ impl Workspace {
         };
         self.navigate_active(parent)
     }
-
-    /// Returns a pinned tab to its fixed `home_path`.
-    pub fn return_tab_home(&mut self, id: TabId) -> bool {
-        let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) else {
-            return false;
-        };
-        let Some(home) = tab.home_path.clone() else {
-            return false;
-        };
-        if !tab.pinned || paths_equal(&tab.current_path, &home) {
-            return false;
-        }
-
-        let previous = std::mem::replace(&mut tab.current_path, home.clone());
-        tab.back_stack.push(previous);
-        tab.forward_stack.clear();
-        tab.title = display_name_for_path(&home);
-        true
-    }
 }
 
 #[cfg(test)]
@@ -278,18 +290,15 @@ mod tests {
 
     fn sample_session() -> SessionData {
         SessionData {
+            bookmarks: vec![PathBuf::from("projects"), PathBuf::from("archive")],
             tabs: vec![
                 PersistedTab {
                     title: "projects".into(),
                     current_path: PathBuf::from("projects"),
-                    home_path: Some(PathBuf::from("projects")),
-                    pinned: true,
                 },
                 PersistedTab {
                     title: "Temp".into(),
                     current_path: PathBuf::from("temp"),
-                    home_path: None,
-                    pinned: false,
                 },
             ],
             active_index: 0,
@@ -306,47 +315,98 @@ mod tests {
         assert_eq!(ws.active_tab_id(), focused);
         assert_eq!(ws.active_tab().unwrap().title, "Temp");
 
-        // Opening a brand-new path creates a new tab
+        // Opening an unopen bookmark path creates a new tab without overwriting existing tabs
         let created = ws.open_or_focus_path(PathBuf::from("archive"));
         assert_eq!(ws.tab_count(), 3);
         assert_eq!(ws.active_tab_id(), created);
+        assert_eq!(ws.tabs()[0].current_path, PathBuf::from("projects"));
+        assert_eq!(ws.tabs()[1].current_path, PathBuf::from("temp"));
     }
 
     #[test]
-    fn pinned_tab_cannot_be_closed_until_unpinned() {
+    fn all_tabs_can_be_closed_except_final_remaining_tab() {
         let mut ws = Workspace::from_session(sample_session());
-        let pinned_id = ws.pinned_tabs().next().unwrap().id;
-        let regular_id = ws.regular_tabs().next().unwrap().id;
+        let first_id = ws.tabs()[0].id;
+        let second_id = ws.tabs()[1].id;
 
-        // Pinned tab is protected
-        assert!(!ws.close_tab(pinned_id));
+        // Tab pointing to a bookmarked folder can still be closed and keeps the bookmark intact
+        assert!(ws.close_tab(first_id));
+        assert_eq!(ws.tab_count(), 1);
+        assert_eq!(ws.active_tab_id(), second_id);
+        assert!(ws.is_bookmarked(Path::new("projects")));
+
+        // Final remaining tab is protected
+        assert!(!ws.close_tab(second_id));
+        assert_eq!(ws.tab_count(), 1);
+    }
+
+    #[test]
+    fn bookmark_operations_stay_independent_of_open_tabs() {
+        let mut ws = Workspace::from_session(sample_session());
+        assert!(ws.is_active_bookmarked());
+
+        // Adding a normalized/case equivalent duplicate does not duplicate
+        assert!(!ws.add_bookmark(PathBuf::from("projects/.")));
+        assert_eq!(ws.bookmarks().len(), 2);
+
+        #[cfg(windows)]
+        {
+            assert!(!ws.add_bookmark(PathBuf::from("PROJECTS")));
+            assert_eq!(ws.bookmarks().len(), 2);
+        }
+
+        // Removing a bookmark does not close or switch the open tab at that path
+        assert!(ws.remove_bookmark(Path::new("projects/")));
+        assert!(!ws.is_bookmarked(Path::new("projects")));
+        assert!(!ws.is_active_bookmarked());
+        assert_eq!(ws.tab_count(), 2);
+        assert_eq!(
+            ws.active_tab().unwrap().current_path,
+            PathBuf::from("projects")
+        );
+
+        // Removing a non-existent bookmark returns false
+        assert!(!ws.remove_bookmark(Path::new("missing")));
+
+        // Toggling active bookmark adds and removes without modifying tabs
+        let active_id_before = ws.active_tab_id();
+        assert_eq!(ws.toggle_active_bookmark(), Some(true));
+        assert!(ws.is_active_bookmarked());
+        assert_eq!(ws.active_tab_id(), active_id_before);
         assert_eq!(ws.tab_count(), 2);
 
-        // Regular tab can be closed
-        assert!(ws.close_tab(regular_id));
-        assert_eq!(ws.tab_count(), 1);
+        assert_eq!(ws.toggle_active_bookmark(), Some(false));
+        assert!(!ws.is_active_bookmarked());
+        assert_eq!(ws.active_tab_id(), active_id_before);
+        assert_eq!(ws.tab_count(), 2);
 
-        // Last remaining tab cannot be closed even if unpinned
-        assert!(ws.toggle_pin(pinned_id));
-        assert!(!ws.close_tab(pinned_id));
-        assert_eq!(ws.tab_count(), 1);
+        // Adding a new bookmark path appends in order
+        assert!(ws.add_bookmark(PathBuf::from("notes")));
+        assert_eq!(
+            ws.bookmarks(),
+            &[PathBuf::from("archive"), PathBuf::from("notes")]
+        );
     }
 
     #[test]
-    fn pinned_tab_remembers_home_and_returns_home() {
-        let mut ws = Workspace::from_session(sample_session());
-        let pinned_id = ws.pinned_tabs().next().unwrap().id;
-        ws.select_tab(pinned_id);
+    fn from_session_deduplicates_bookmarks() {
+        let ws = Workspace::from_session(SessionData {
+            bookmarks: vec![
+                PathBuf::from("projects"),
+                PathBuf::from("projects/."),
+                PathBuf::from("docs"),
+            ],
+            tabs: vec![PersistedTab {
+                title: "projects".into(),
+                current_path: PathBuf::from("projects"),
+            }],
+            active_index: 0,
+        });
 
-        assert!(!ws.active_tab().unwrap().is_away_from_home());
-
-        assert!(ws.navigate_active(PathBuf::from("projects/kura/src")));
-        assert!(ws.active_tab().unwrap().is_away_from_home());
-        assert_eq!(ws.active_tab().unwrap().title, "src");
-
-        assert!(ws.return_tab_home(pinned_id));
-        assert!(!ws.active_tab().unwrap().is_away_from_home());
-        assert_eq!(ws.active_tab().unwrap().title, "projects");
+        assert_eq!(
+            ws.bookmarks(),
+            &[PathBuf::from("projects"), PathBuf::from("docs")]
+        );
     }
 
     #[test]
@@ -354,12 +414,14 @@ mod tests {
         let mut ws = Workspace::from_session(sample_session());
         assert!(ws.navigate_active(PathBuf::from("projects/kura")));
         assert!(ws.navigate_active(PathBuf::from("projects/kura/src")));
+        assert!(!ws.is_active_bookmarked());
 
         assert!(ws.go_back());
         assert_eq!(ws.active_tab().unwrap().title, "kura");
 
         assert!(ws.go_back());
         assert_eq!(ws.active_tab().unwrap().title, "projects");
+        assert!(ws.is_active_bookmarked());
         assert!(!ws.go_back());
 
         assert!(ws.go_forward());
@@ -367,15 +429,18 @@ mod tests {
     }
 
     #[test]
-    fn session_round_trip_preserves_tabs_and_active_index() {
+    fn session_round_trip_preserves_bookmarks_tabs_and_active_index() {
         let mut ws = Workspace::from_session(sample_session());
-        let regular_id = ws.regular_tabs().next().unwrap().id;
-        ws.select_tab(regular_id);
+        let second_id = ws.tabs()[1].id;
+        ws.select_tab(second_id);
 
         let exported = ws.to_session();
         let restored = Workspace::from_session(exported);
         assert_eq!(restored.tab_count(), 2);
         assert_eq!(restored.active_tab().unwrap().title, "Temp");
-        assert_eq!(restored.pinned_tabs().count(), 1);
+        assert_eq!(
+            restored.bookmarks(),
+            &[PathBuf::from("projects"), PathBuf::from("archive")]
+        );
     }
 }

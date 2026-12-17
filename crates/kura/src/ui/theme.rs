@@ -1,6 +1,6 @@
 use gpui_kit::component::{ActiveTheme as _, Colorize as _};
 use gpui_kit::prelude::*;
-use gpui_kit::*;
+use gpui_kit::{App, Div, ElementId, Hsla, Stateful, div};
 
 /// Standard chip-style button used for drive chips and "+ Tab".
 pub(super) fn chip_button(id: impl Into<ElementId>, cx: &App) -> Stateful<Div> {
@@ -59,25 +59,7 @@ pub(super) fn icon_button(id: impl Into<ElementId>, enabled: bool, cx: &App) -> 
         .text_color(text_color)
 }
 
-/// Highlighted primary CTA button (e.g. "Return Home").
-pub(super) fn accent_button(id: impl Into<ElementId>, cx: &App) -> Stateful<Div> {
-    let theme = cx.theme();
-    let hover_bg = theme.primary_hover;
-
-    div()
-        .id(id)
-        .px_2()
-        .py_1()
-        .rounded_md()
-        .bg(theme.primary)
-        .hover(move |s| s.bg(hover_bg))
-        .cursor_pointer()
-        .text_xs()
-        .font_weight(FontWeight::SEMIBOLD)
-        .text_color(theme.primary_foreground)
-}
-
-/// Subtle inline row action button (e.g. tab Pin/Unpin and Close).
+/// Subtle inline row action button (e.g. bookmark remove and tab close).
 pub(super) fn ghost_action_button(id: impl Into<ElementId>, cx: &App) -> Stateful<Div> {
     let theme = cx.theme();
     let hover_bg = theme.sidebar_accent;
@@ -94,7 +76,7 @@ pub(super) fn ghost_action_button(id: impl Into<ElementId>, cx: &App) -> Statefu
         .text_color(theme.muted_foreground)
 }
 
-/// Compact filled inline pill button (e.g. tab Home and folder "+Tab").
+/// Compact filled inline pill button (e.g. folder "+Tab").
 pub(super) fn pill_action_button(
     id: impl Into<ElementId>,
     text_color: Hsla,

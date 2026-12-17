@@ -1,10 +1,12 @@
 use super::app::KuraApp;
-use super::theme::{chip_button, ghost_action_button, pill_action_button};
+use super::theme::{chip_button, ghost_action_button};
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::prelude::*;
-use gpui_kit::*;
+use gpui_kit::{
+    AnyElement, Context, FontWeight, IntoElement, MouseButton, TestSupportExt as _, div, px,
+};
 use kura_core::model::{Tab, display_name_for_path};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 impl KuraApp {
     pub(super) fn render_sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -15,16 +17,19 @@ impl KuraApp {
             .map(|t| t.current_path.clone())
             .unwrap_or_else(|| PathBuf::from("C:\\"));
 
-        let pinned_items: Vec<AnyElement> = self
+        let bookmark_items: Vec<AnyElement> = self
             .workspace
-            .pinned_tabs()
-            .map(|tab| self.render_sidebar_tab(tab, tab.id == active_id, true, cx))
+            .bookmarks()
+            .iter()
+            .enumerate()
+            .map(|(ix, path)| self.render_sidebar_bookmark(ix, path, cx))
             .collect();
 
-        let regular_items: Vec<AnyElement> = self
+        let tab_items: Vec<AnyElement> = self
             .workspace
-            .regular_tabs()
-            .map(|tab| self.render_sidebar_tab(tab, tab.id == active_id, false, cx))
+            .tabs()
+            .iter()
+            .map(|tab| self.render_sidebar_tab(tab, tab.id == active_id, cx))
             .collect();
 
         let drive_chips: Vec<AnyElement> = self
@@ -35,6 +40,7 @@ impl KuraApp {
                 let label = display_name_for_path(drive);
                 let target = drive.clone();
                 chip_button(("drive-chip", ix), cx)
+                    .test_support()
                     .on_click(cx.listener(move |this, _ev, _win, cx| {
                         this.workspace.open_or_focus_path(target.clone());
                         this.persist_and_refresh(true, cx);
@@ -81,17 +87,9 @@ impl KuraApp {
                                     .child("Kura"),
                             )
                             .child(div().text_xs().text_color(muted_fg).child("Single Window")),
-                    )
-                    .child(
-                        chip_button("new-tab-btn", cx)
-                            .on_click(cx.listener(move |this, _ev, _win, cx| {
-                                this.workspace.open_new_tab(current_path.clone());
-                                this.persist_and_refresh(true, cx);
-                            }))
-                            .child("+ Tab"),
                     ),
             )
-            // Scrollable tab sections
+            // Bookmarks & Tabs sections
             .child(
                 div()
                     .flex_1()
@@ -104,39 +102,62 @@ impl KuraApp {
                     .gap_2()
                     .child(
                         div()
+                            .id("sidebar-bookmarks-heading")
+                            .aria_label("Bookmarks")
+                            .test_support()
                             .px_2()
                             .text_xs()
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(muted_fg)
-                            .child("Pinned"),
+                            .child("Bookmarks"),
                     )
                     .child(
                         div()
                             .flex()
                             .flex_col()
                             .gap_1()
-                            .children(if pinned_items.is_empty() {
+                            .children(if bookmark_items.is_empty() {
                                 vec![
                                     div()
+                                        .id("bookmarks-empty")
+                                        .test_support()
                                         .px_2()
                                         .py_1()
                                         .text_xs()
                                         .text_color(muted_fg)
-                                        .child("Pin a folder to keep it fixed")
+                                        .child("No bookmarks yet")
                                         .into_any_element(),
                                 ]
                             } else {
-                                pinned_items
+                                bookmark_items
                             }),
                     )
                     .child(div().my_1().h(px(1.0)).bg(sidebar_border))
                     .child(
                         div()
                             .px_2()
-                            .text_xs()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(muted_fg)
-                            .child("Tabs"),
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .id("sidebar-tabs-heading")
+                                    .aria_label("Tabs")
+                                    .test_support()
+                                    .text_xs()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(muted_fg)
+                                    .child("Tabs"),
+                            )
+                            .child(
+                                chip_button("new-tab-btn", cx)
+                                    .test_support()
+                                    .on_click(cx.listener(move |this, _ev, _win, cx| {
+                                        this.workspace.open_new_tab(current_path.clone());
+                                        this.persist_and_refresh(true, cx);
+                                    }))
+                                    .child("+ Tab"),
+                            ),
                     )
                     .child(
                         div()
@@ -146,19 +167,7 @@ impl KuraApp {
                             .flex()
                             .flex_col()
                             .gap_1()
-                            .children(if regular_items.is_empty() {
-                                vec![
-                                    div()
-                                        .px_2()
-                                        .py_1()
-                                        .text_xs()
-                                        .text_color(muted_fg)
-                                        .child("No temporary tabs open")
-                                        .into_any_element(),
-                                ]
-                            } else {
-                                regular_items
-                            }),
+                            .children(tab_items),
                     ),
             )
             // Drives quick-jump footer
@@ -173,6 +182,9 @@ impl KuraApp {
                     .gap_2()
                     .child(
                         div()
+                            .id("sidebar-drives-heading")
+                            .aria_label("Drives")
+                            .test_support()
                             .text_xs()
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(muted_fg)
@@ -182,15 +194,65 @@ impl KuraApp {
             )
     }
 
-    fn render_sidebar_tab(
+    fn render_sidebar_bookmark(
         &self,
-        tab: &Tab,
-        is_active: bool,
-        is_pinned: bool,
+        ix: usize,
+        path: &Path,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let target = path.to_path_buf();
+        let remove_target = target.clone();
+        let title_text = format!("★ {}", display_name_for_path(path));
+
+        let theme = cx.theme();
+        let hover_bg = theme.sidebar_accent;
+        let label_color = theme.sidebar_foreground;
+
+        div()
+            .id(("bookmark-item", ix))
+            .test_support()
+            .px_2()
+            .py_1p5()
+            .rounded_md()
+            .bg(theme.transparent)
+            .hover(move |s| s.bg(hover_bg))
+            .cursor_pointer()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap_1()
+            .on_click(cx.listener(move |this, _ev, _win, cx| {
+                this.workspace.open_or_focus_path(target.clone());
+                this.persist_and_refresh(true, cx);
+            }))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_sm()
+                    .text_color(label_color)
+                    .child(title_text),
+            )
+            .child(
+                ghost_action_button(("bookmark-remove", ix), cx)
+                    .test_support()
+                    .on_mouse_down(MouseButton::Left, |_ev, _win, cx| {
+                        cx.stop_propagation();
+                    })
+                    .on_click(cx.listener(move |this, _ev, _win, cx| {
+                        cx.stop_propagation();
+                        if this.workspace.remove_bookmark(&remove_target) {
+                            this.persist_and_refresh(false, cx);
+                        }
+                    }))
+                    .child("×"),
+            )
+            .into_any_element()
+    }
+
+    fn render_sidebar_tab(&self, tab: &Tab, is_active: bool, cx: &mut Context<Self>) -> AnyElement {
         let tab_id = tab.id;
-        let away_from_home = tab.is_away_from_home();
         let theme = cx.theme();
         let bg = if is_active {
             theme.list_active
@@ -203,19 +265,10 @@ impl KuraApp {
         } else {
             theme.muted_foreground
         };
-        let accent_fg = theme.blue;
-        let prefix = if is_pinned { "● " } else { "  " };
-        let title_text = format!("{}{}", prefix, tab.title);
 
         let mut row = div()
-            .id((
-                if is_pinned {
-                    "pinned-tab"
-                } else {
-                    "regular-tab"
-                },
-                tab_id.0,
-            ))
+            .id(("tab-item", tab_id.0))
+            .test_support()
             .px_2()
             .py_1p5()
             .rounded_md()
@@ -237,37 +290,17 @@ impl KuraApp {
                     .truncate()
                     .text_sm()
                     .text_color(label_color)
-                    .child(title_text),
+                    .child(tab.title.clone()),
             );
 
-        if is_pinned && away_from_home {
-            row = row.child(
-                pill_action_button(("tab-home", tab_id.0), accent_fg, cx)
-                    .on_click(cx.listener(move |this, _ev, _win, cx| {
-                        cx.stop_propagation();
-                        this.workspace.select_tab(tab_id);
-                        this.workspace.return_tab_home(tab_id);
-                        this.persist_and_refresh(true, cx);
-                    }))
-                    .child("Home"),
-            );
-        }
-
-        // Pin / Unpin toggle button
-        row = row.child(
-            ghost_action_button(("tab-pin", tab_id.0), cx)
-                .on_click(cx.listener(move |this, _ev, _win, cx| {
-                    cx.stop_propagation();
-                    this.workspace.toggle_pin(tab_id);
-                    this.persist_and_refresh(false, cx);
-                }))
-                .child(if is_pinned { "Unpin" } else { "Pin" }),
-        );
-
-        // Close button only for non-pinned tabs (when more than 1 tab exists)
-        if !is_pinned && self.workspace.tab_count() > 1 {
+        // Close button for all tabs whenever more than 1 tab exists
+        if self.workspace.tab_count() > 1 {
             row = row.child(
                 ghost_action_button(("tab-close", tab_id.0), cx)
+                    .test_support()
+                    .on_mouse_down(MouseButton::Left, |_ev, _win, cx| {
+                        cx.stop_propagation();
+                    })
                     .on_click(cx.listener(move |this, _ev, _win, cx| {
                         cx.stop_propagation();
                         if this.workspace.close_tab(tab_id) {
@@ -279,5 +312,193 @@ impl KuraApp {
         }
 
         row.into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::ui::test_helpers::{
+        TempFixtureDir, open_test_app_with_workspace, workspace_from_paths,
+    };
+    use gpui_kit::TestAppContext;
+    use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
+    use kura_core::model::paths_equal;
+    use std::fs;
+
+    #[gpui_kit::test]
+    fn bookmark_click_opens_new_tab_or_focuses_existing_without_overwriting_active_tab(
+        cx: &mut TestAppContext,
+    ) {
+        let dir_a = TempFixtureDir::new("bm_a");
+        let dir_b = TempFixtureDir::new("bm_b");
+        fs::write(dir_b.path().join("hello.txt"), b"hi").expect("write hello.txt");
+
+        let ws = workspace_from_paths(&[dir_b.path()], &[dir_a.path()]);
+        let (app, saved_sessions, opened_files, mut vcx) = open_test_app_with_workspace(cx, ws);
+
+        // Clicking an unopened bookmark opens a new tab without overwriting Tab 1
+        vcx.update(|window, cx| {
+            assert!(window.find(("bookmark-item", 0usize)).visible());
+            window.click(("bookmark-item", 0usize), cx);
+            window.render_frame(cx);
+
+            let app_ref = app.read(cx);
+            assert_eq!(app_ref.workspace.tab_count(), 2);
+            assert!(paths_equal(
+                &app_ref.workspace.tabs()[0].current_path,
+                dir_a.path()
+            ));
+            assert!(paths_equal(
+                &app_ref
+                    .workspace
+                    .active_tab()
+                    .expect("active tab")
+                    .current_path,
+                dir_b.path()
+            ));
+            assert_eq!(app_ref.file_table.read(cx).delegate().entries_len(), 1);
+            assert_eq!(saved_sessions.borrow().len(), 1);
+            assert!(opened_files.borrow().is_empty());
+        });
+
+        // Switch back to Tab 1, then click the same bookmark -> focuses Tab 2 without duplicating
+        let tab_a_id = vcx.update(|_window, cx| app.read(cx).workspace.tabs()[0].id);
+        let tab_b_id = vcx.update(|_window, cx| app.read(cx).workspace.tabs()[1].id);
+        vcx.update(|window, cx| {
+            window.click(("tab-item", tab_a_id.0), cx);
+            window.render_frame(cx);
+            assert_eq!(app.read(cx).workspace.active_tab_id(), tab_a_id);
+
+            window.click(("bookmark-item", 0usize), cx);
+            window.render_frame(cx);
+
+            let app_ref = app.read(cx);
+            assert_eq!(app_ref.workspace.tab_count(), 2);
+            assert_eq!(app_ref.workspace.active_tab_id(), tab_b_id);
+            assert!(paths_equal(
+                &app_ref.workspace.tabs()[0].current_path,
+                dir_a.path()
+            ));
+            assert!(opened_files.borrow().is_empty());
+        });
+    }
+
+    #[gpui_kit::test]
+    fn bookmark_remove_updates_only_bookmarks_and_does_not_close_or_open_tabs(
+        cx: &mut TestAppContext,
+    ) {
+        let dir_a = TempFixtureDir::new("rm_a");
+        let dir_b = TempFixtureDir::new("rm_b");
+
+        let ws = workspace_from_paths(&[dir_a.path(), dir_b.path()], &[dir_a.path()]);
+        let (app, saved_sessions, opened_files, mut vcx) = open_test_app_with_workspace(cx, ws);
+
+        vcx.update(|window, cx| {
+            // Remove bookmark 1 (dir_b, not currently open): must NOT bubble and open dir_b as a tab
+            window.click(("bookmark-remove", 1usize), cx);
+            window.render_frame(cx);
+
+            let app_ref = app.read(cx);
+            assert_eq!(app_ref.workspace.bookmarks().len(), 1);
+            assert!(paths_equal(&app_ref.workspace.bookmarks()[0], dir_a.path()));
+            assert_eq!(app_ref.workspace.tab_count(), 1);
+            assert!(paths_equal(
+                &app_ref
+                    .workspace
+                    .active_tab()
+                    .expect("active tab")
+                    .current_path,
+                dir_a.path()
+            ));
+            assert_eq!(saved_sessions.borrow().len(), 1);
+            assert_eq!(saved_sessions.borrow()[0].bookmarks.len(), 1);
+
+            // Remove bookmark 0 (dir_a, currently open in active tab): tab stays open, empty placeholder appears
+            window.click(("bookmark-remove", 0usize), cx);
+            window.render_frame(cx);
+
+            let app_ref = app.read(cx);
+            assert!(app_ref.workspace.bookmarks().is_empty());
+            assert_eq!(app_ref.workspace.tab_count(), 1);
+            assert!(paths_equal(
+                &app_ref
+                    .workspace
+                    .active_tab()
+                    .expect("active tab")
+                    .current_path,
+                dir_a.path()
+            ));
+            assert!(window.find("bookmarks-empty").visible());
+            assert!(window.try_find(("bookmark-item", 0usize)).is_none());
+            assert_eq!(saved_sessions.borrow().len(), 2);
+            assert!(saved_sessions.borrow()[1].bookmarks.is_empty());
+            assert!(opened_files.borrow().is_empty());
+        });
+    }
+
+    #[gpui_kit::test]
+    fn all_tabs_are_closable_except_final_tab_and_closing_keeps_bookmarks(cx: &mut TestAppContext) {
+        let dir_a = TempFixtureDir::new("close_a");
+        let dir_b = TempFixtureDir::new("close_b");
+
+        let ws = workspace_from_paths(&[dir_a.path()], &[dir_a.path(), dir_b.path()]);
+        let (app, saved_sessions, opened_files, mut vcx) = open_test_app_with_workspace(cx, ws);
+
+        let (tab_a_id, tab_b_id) = vcx.update(|_window, cx| {
+            let tabs = app.read(cx).workspace.tabs();
+            (tabs[0].id, tabs[1].id)
+        });
+
+        vcx.update(|window, cx| {
+            // Both tabs show close buttons, even though tab_a's path is bookmarked
+            assert!(window.find(("tab-close", tab_a_id.0)).visible());
+            assert!(window.find(("tab-close", tab_b_id.0)).visible());
+
+            // Close tab_a -> switches to tab_b, bookmark remains intact, last tab loses close button
+            window.click(("tab-close", tab_a_id.0), cx);
+            window.render_frame(cx);
+
+            let app_ref = app.read(cx);
+            assert_eq!(app_ref.workspace.tab_count(), 1);
+            assert_eq!(app_ref.workspace.active_tab_id(), tab_b_id);
+            assert!(app_ref.workspace.is_bookmarked(dir_a.path()));
+            assert!(window.try_find(("tab-close", tab_b_id.0)).is_none());
+            assert_eq!(saved_sessions.borrow().len(), 1);
+            assert_eq!(saved_sessions.borrow()[0].tabs.len(), 1);
+            assert!(opened_files.borrow().is_empty());
+        });
+    }
+
+    #[gpui_kit::test]
+    fn new_tab_button_duplicates_active_folder_and_hides_legacy_pin_home_controls(
+        cx: &mut TestAppContext,
+    ) {
+        let dir_a = TempFixtureDir::new("new_tab_a");
+        let ws = workspace_from_paths(&[dir_a.path()], &[dir_a.path()]);
+        let (app, saved_sessions, opened_files, mut vcx) = open_test_app_with_workspace(cx, ws);
+
+        vcx.update(|window, cx| {
+            assert!(window.find_by_label("Bookmarks").visible());
+            assert!(window.find_by_label("Tabs").visible());
+            assert!(window.find_by_label("Drives").visible());
+            assert!(window.try_find("toolbar-home").is_none());
+            assert!(window.try_find("toolbar-pin").is_none());
+
+            window.click("new-tab-btn", cx);
+            window.render_frame(cx);
+
+            let app_ref = app.read(cx);
+            assert_eq!(app_ref.workspace.tab_count(), 2);
+            assert!(paths_equal(
+                &app_ref.workspace.tabs()[0].current_path,
+                dir_a.path()
+            ));
+            assert!(paths_equal(
+                &app_ref.workspace.tabs()[1].current_path,
+                dir_a.path()
+            ));
+            assert_eq!(saved_sessions.borrow().len(), 1);
+            assert!(opened_files.borrow().is_empty());
+        });
     }
 }
