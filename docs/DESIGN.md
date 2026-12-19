@@ -72,7 +72,7 @@ flowchart LR
 | `src/ui/sidebar.rs` | 左サイドバー（`Bookmarks` / `Tabs` / `Drives`）の各セクション表示制御・ヘッダー最小化ボタンおよびブックマーク行・タブ行の描画・入力処理 |
 | `src/ui/toolbar.rs` | 履歴ナビゲーション・パンくず・現在フォルダのブックマーク切替・更新ボタンの描画・入力処理 |
 | `src/ui/file_list.rs` | `FileTableDelegate` 実装と `gpui-kit` `DataTable`（`TableState`）による 4 列ファイル一覧・空／エラー表示・行内 `+Tab` アクションの描画 |
-| `src/ui/theme.rs` | `ActiveTheme`（`cx.theme()`）と連携する共通ボタンスタイル用ヘルパー関数 |
+| `src/ui/theme.rs` | `ActiveTheme`（`cx.theme()`）と連携する 3 段階サーフェス配色・共通ボタンスタイル用ヘルパー関数 |
 
 #### `kura-core`（`crates/kura-core/` · ロジック・データ層 / GPUI 非依存）
 

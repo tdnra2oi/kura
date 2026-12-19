@@ -1,6 +1,6 @@
 use super::app::KuraApp;
 use super::icon_rail::SECTION_MINIMIZE_GLYPH;
-use super::theme::{chip_button, ghost_action_button};
+use super::theme::{chip_button, ghost_action_button, surface_colors};
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::prelude::*;
 use gpui_kit::{
@@ -66,7 +66,7 @@ impl KuraApp {
         };
 
         let theme = cx.theme();
-        let sidebar_bg = theme.sidebar;
+        let sidebar_bg = surface_colors(cx).sidebar;
         let sidebar_fg = theme.sidebar_foreground;
         let sidebar_border = theme.sidebar_border;
         let muted_fg = theme.muted_foreground;
