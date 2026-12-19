@@ -336,113 +336,13 @@ mod tests {
         COL_MODIFIED_WIDTH, COL_NAME_WIDTH, COL_SIZE_WIDTH, COL_TYPE_WIDTH, FileColumn,
         FileTableDelegate,
     };
-    use crate::ui::app::KuraApp;
+    use crate::ui::test_helpers::{TempFixtureDir, open_test_app, open_test_app_with_options};
     use gpui_kit::component::table::TableDelegate as _;
     use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
-    use gpui_kit::{Entity, Pixels, Size, TestAppContext, VisualTestContext, px, size};
+    use gpui_kit::{TestAppContext, px, size};
     use kura_core::model::{FileEntry, paths_equal};
-    use kura_core::session::{PersistedTab, SessionData};
-    use kura_core::workspace::Workspace;
-    use std::cell::RefCell;
     use std::fs;
-    use std::path::{Path, PathBuf};
-    use std::rc::Rc;
-    use std::sync::atomic::{AtomicUsize, Ordering};
-
-    static TEST_DIR_COUNTER: AtomicUsize = AtomicUsize::new(0);
-
-    struct TempFixtureDir(PathBuf);
-
-    impl TempFixtureDir {
-        fn new(name: &str) -> Self {
-            let id = TEST_DIR_COUNTER.fetch_add(1, Ordering::Relaxed);
-            let path = std::env::temp_dir().join(format!(
-                "kura_file_list_test_{}_{}_{}",
-                std::process::id(),
-                id,
-                name
-            ));
-            let _ = fs::remove_dir_all(&path);
-            fs::create_dir_all(&path).expect("failed to create temp fixture dir");
-            Self(path)
-        }
-
-        fn path(&self) -> &Path {
-            &self.0
-        }
-    }
-
-    impl Drop for TempFixtureDir {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.0);
-        }
-    }
-
-    fn workspace_for_paths(paths: &[&Path]) -> Workspace {
-        let tabs = paths
-            .iter()
-            .enumerate()
-            .map(|(ix, path)| PersistedTab {
-                title: format!("tab-{ix}"),
-                current_path: path.to_path_buf(),
-                home_path: Some(path.to_path_buf()),
-                pinned: ix == 0,
-            })
-            .collect();
-        Workspace::from_session(SessionData {
-            tabs,
-            active_index: 0,
-        })
-    }
-
-    fn open_test_app(
-        cx: &mut TestAppContext,
-        paths: &[&Path],
-    ) -> (
-        Entity<KuraApp>,
-        Rc<RefCell<Vec<PathBuf>>>,
-        VisualTestContext,
-    ) {
-        open_test_app_with_options(cx, paths, size(px(1180.0), px(760.0)), false)
-    }
-
-    fn open_test_app_with_options(
-        cx: &mut TestAppContext,
-        paths: &[&Path],
-        window_size: Size<Pixels>,
-        fail_file_open: bool,
-    ) -> (
-        Entity<KuraApp>,
-        Rc<RefCell<Vec<PathBuf>>>,
-        VisualTestContext,
-    ) {
-        cx.update(gpui_kit::init);
-        let opened_files: Rc<RefCell<Vec<PathBuf>>> = Rc::new(RefCell::new(Vec::new()));
-        let opened_files_for_closure = Rc::clone(&opened_files);
-        let workspace = workspace_for_paths(paths);
-
-        let window = cx.open_window(window_size, move |window, cx| {
-            KuraApp::new_for_test(
-                workspace,
-                Box::new(move |path| {
-                    opened_files_for_closure
-                        .borrow_mut()
-                        .push(path.to_path_buf());
-                    if fail_file_open {
-                        Err(std::io::Error::other("simulated file open error"))
-                    } else {
-                        Ok(())
-                    }
-                }),
-                window,
-                cx,
-            )
-        });
-        let view = window.root(cx).expect("missing KuraApp root view");
-        let mut visual_cx = VisualTestContext::from_window(window.into(), cx);
-        visual_cx.update(|window, cx| window.render_frame(cx));
-        (view, opened_files, visual_cx)
-    }
+    use std::path::PathBuf;
 
     #[test]
     fn default_columns_have_expected_order_and_widths() {
@@ -646,15 +546,11 @@ mod tests {
             assert_eq!(app_ref.workspace.tab_count(), 2);
             assert!(opened_files.borrow().is_empty());
 
-            // Original pinned tab must remain on `fixture.path()` (row navigation did not fire).
-            let original_tab = app_ref
-                .workspace
-                .pinned_tabs()
-                .next()
-                .expect("original pinned tab");
+            // Original tab must remain on `fixture.path()` (row navigation did not fire).
+            let original_tab = app_ref.workspace.tabs().first().expect("original tab");
             assert!(paths_equal(&original_tab.current_path, fixture.path()));
 
-            // Newly opened regular tab is now active and displaying `sub_dir`.
+            // Newly opened tab is now active and displaying `sub_dir`.
             let active_path = &app_ref
                 .workspace
                 .active_tab()
@@ -676,9 +572,9 @@ mod tests {
         let original_tab_id = vcx.update(|_window, cx| {
             app.read(cx)
                 .workspace
-                .pinned_tabs()
-                .next()
-                .expect("original pinned tab")
+                .tabs()
+                .first()
+                .expect("original tab")
                 .id
         });
         vcx.update(|window, cx| {
@@ -695,11 +591,7 @@ mod tests {
             let app_ref = app.read(cx);
             assert_eq!(app_ref.workspace.tab_count(), 2);
             assert!(opened_files.borrow().is_empty());
-            let original_tab = app_ref
-                .workspace
-                .pinned_tabs()
-                .next()
-                .expect("original pinned tab");
+            let original_tab = app_ref.workspace.tabs().first().expect("original tab");
             assert!(paths_equal(&original_tab.current_path, fixture.path()));
             let active_path = &app_ref
                 .workspace
@@ -724,14 +616,8 @@ mod tests {
             assert_eq!(app.read(cx).file_table.read(cx).delegate().entries_len(), 0);
         });
 
-        let missing_tab_id = vcx.update(|_window, cx| {
-            app.read(cx)
-                .workspace
-                .regular_tabs()
-                .next()
-                .expect("second tab")
-                .id
-        });
+        let missing_tab_id =
+            vcx.update(|_window, cx| app.read(cx).workspace.tabs().get(1).expect("second tab").id);
         vcx.update(|window, cx| {
             app.update(cx, |app, cx| {
                 app.workspace.select_tab(missing_tab_id);
@@ -768,14 +654,8 @@ mod tests {
             assert_eq!(app.read(cx).file_table.read(cx).selected_row(), Some(1));
         });
 
-        let tab_b_id = vcx.update(|_window, cx| {
-            app.read(cx)
-                .workspace
-                .regular_tabs()
-                .next()
-                .expect("second tab")
-                .id
-        });
+        let tab_b_id =
+            vcx.update(|_window, cx| app.read(cx).workspace.tabs().get(1).expect("second tab").id);
 
         vcx.update(|window, cx| {
             app.update(cx, |app, cx| {
@@ -828,14 +708,8 @@ mod tests {
         });
 
         // Switch to missing directory -> error state, then create directory and refresh -> empty state.
-        let missing_tab_id = vcx.update(|_window, cx| {
-            app.read(cx)
-                .workspace
-                .regular_tabs()
-                .next()
-                .expect("second tab")
-                .id
-        });
+        let missing_tab_id =
+            vcx.update(|_window, cx| app.read(cx).workspace.tabs().get(1).expect("second tab").id);
         vcx.update(|window, cx| {
             app.update(cx, |app, cx| {
                 app.workspace.select_tab(missing_tab_id);

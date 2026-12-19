@@ -8,29 +8,14 @@ use std::time::SystemTime;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct TabId(pub u64);
 
-/// Represents a single explorer tab (either pinned or regular).
+/// Represents a single explorer tab.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Tab {
     pub id: TabId,
     pub title: String,
     pub current_path: PathBuf,
-    pub home_path: Option<PathBuf>,
-    pub pinned: bool,
     pub back_stack: Vec<PathBuf>,
     pub forward_stack: Vec<PathBuf>,
-}
-
-impl Tab {
-    /// Returns `true` when a pinned tab has navigated away from its fixed home folder.
-    pub fn is_away_from_home(&self) -> bool {
-        if !self.pinned {
-            return false;
-        }
-        match &self.home_path {
-            Some(home) => !paths_equal(&self.current_path, home),
-            None => false,
-        }
-    }
 }
 
 /// Metadata for a single file or directory entry shown in the explorer list.
@@ -278,18 +263,6 @@ mod tests {
     impl Drop for TempTestDir {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
-        }
-    }
-
-    fn make_tab(current_path: &str, home_path: Option<&str>, pinned: bool) -> Tab {
-        Tab {
-            id: TabId(1),
-            title: "tab".to_string(),
-            current_path: PathBuf::from(current_path),
-            home_path: home_path.map(PathBuf::from),
-            pinned,
-            back_stack: Vec::new(),
-            forward_stack: Vec::new(),
         }
     }
 
@@ -782,17 +755,5 @@ mod tests {
             .format("%Y-%m-%d %H:%M")
             .to_string();
         assert_eq!(format_modified(Some(epoch)), expected);
-    }
-
-    #[test]
-    fn tab_is_away_from_home_tracks_pinned_navigation() {
-        assert!(!make_tab("projects/kura", Some("projects"), false).is_away_from_home());
-        assert!(!make_tab("projects/kura", None, true).is_away_from_home());
-        assert!(!make_tab("projects/./kura/", Some("projects/kura"), true).is_away_from_home());
-        assert!(!make_tab("./.", Some("."), true).is_away_from_home());
-        assert!(make_tab("projects/kura/src", Some("projects/kura"), true).is_away_from_home());
-
-        #[cfg(windows)]
-        assert!(!make_tab("projects/Äpfel", Some("projects/äpfel"), true).is_away_from_home());
     }
 }

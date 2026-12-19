@@ -45,10 +45,21 @@ impl KuraApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        Self::new_for_test_with_saver(workspace, Box::new(|_| Ok(())), file_opener, window, cx)
+    }
+
+    #[cfg(test)]
+    pub(super) fn new_for_test_with_saver(
+        workspace: Workspace,
+        session_saver: SessionSaver,
+        file_opener: FileOpener,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         Self::init_with(
             workspace,
             Vec::new(),
-            Box::new(|_| Ok(())),
+            session_saver,
             file_opener,
             window,
             cx,
@@ -135,6 +146,7 @@ impl KuraApp {
             _file_table_subscription: file_table_subscription,
         };
         tracing::debug!(
+            bookmark_count = app.workspace.bookmarks().len(),
             tab_count = app.workspace.tab_count(),
             drive_count = app.drives.len(),
             "Workspace initialized"

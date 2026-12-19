@@ -1,0 +1,140 @@
+use super::app::KuraApp;
+use gpui_kit::test::TestWindowExt as _;
+use gpui_kit::{Entity, Pixels, Size, TestAppContext, VisualTestContext, px, size};
+use kura_core::model::display_name_for_path;
+use kura_core::session::{PersistedTab, SessionData};
+use kura_core::workspace::Workspace;
+use std::cell::RefCell;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+static TEST_DIR_COUNTER: AtomicUsize = AtomicUsize::new(0);
+
+pub(super) type SavedSessions = Rc<RefCell<Vec<SessionData>>>;
+pub(super) type OpenedFiles = Rc<RefCell<Vec<PathBuf>>>;
+
+pub(super) struct TempFixtureDir(PathBuf);
+
+impl TempFixtureDir {
+    pub(super) fn new(name: &str) -> Self {
+        let id = TEST_DIR_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let path = std::env::temp_dir().join(format!(
+            "kura_ui_test_{}_{}_{}",
+            std::process::id(),
+            id,
+            name
+        ));
+        let _ = fs::remove_dir_all(&path);
+        fs::create_dir_all(&path).expect("failed to create temp fixture dir");
+        Self(path)
+    }
+
+    pub(super) fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for TempFixtureDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+pub(super) fn workspace_from_paths(bookmarks: &[&Path], tabs: &[&Path]) -> Workspace {
+    let bookmarks = bookmarks.iter().map(|p| p.to_path_buf()).collect();
+    let tabs = tabs
+        .iter()
+        .map(|path| PersistedTab {
+            title: display_name_for_path(path),
+            current_path: path.to_path_buf(),
+        })
+        .collect();
+    Workspace::from_session(SessionData {
+        bookmarks,
+        tabs,
+        active_index: 0,
+    })
+}
+
+pub(super) fn open_test_app(
+    cx: &mut TestAppContext,
+    paths: &[&Path],
+) -> (Entity<KuraApp>, OpenedFiles, VisualTestContext) {
+    open_test_app_with_options(cx, paths, size(px(1180.0), px(760.0)), false)
+}
+
+pub(super) fn open_test_app_with_options(
+    cx: &mut TestAppContext,
+    paths: &[&Path],
+    window_size: Size<Pixels>,
+    fail_file_open: bool,
+) -> (Entity<KuraApp>, OpenedFiles, VisualTestContext) {
+    cx.update(gpui_kit::init);
+    let opened_files: Rc<RefCell<Vec<PathBuf>>> = Rc::new(RefCell::new(Vec::new()));
+    let opened_files_for_closure = Rc::clone(&opened_files);
+    let workspace = workspace_from_paths(&[], paths);
+
+    let window = cx.open_window(window_size, move |window, cx| {
+        KuraApp::new_for_test(
+            workspace,
+            Box::new(move |path| {
+                opened_files_for_closure
+                    .borrow_mut()
+                    .push(path.to_path_buf());
+                if fail_file_open {
+                    Err(std::io::Error::other("simulated file open error"))
+                } else {
+                    Ok(())
+                }
+            }),
+            window,
+            cx,
+        )
+    });
+    let view = window.root(cx).expect("missing KuraApp root view");
+    let mut visual_cx = VisualTestContext::from_window(window.into(), cx);
+    visual_cx.update(|window, cx| window.render_frame(cx));
+    (view, opened_files, visual_cx)
+}
+
+pub(super) fn open_test_app_with_workspace(
+    cx: &mut TestAppContext,
+    workspace: Workspace,
+) -> (
+    Entity<KuraApp>,
+    SavedSessions,
+    OpenedFiles,
+    VisualTestContext,
+) {
+    cx.update(gpui_kit::init);
+    let saved_sessions: Rc<RefCell<Vec<SessionData>>> = Rc::new(RefCell::new(Vec::new()));
+    let saved_sessions_for_closure = Rc::clone(&saved_sessions);
+    let opened_files: Rc<RefCell<Vec<PathBuf>>> = Rc::new(RefCell::new(Vec::new()));
+    let opened_files_for_closure = Rc::clone(&opened_files);
+
+    let window = cx.open_window(size(px(1180.0), px(760.0)), move |window, cx| {
+        KuraApp::new_for_test_with_saver(
+            workspace,
+            Box::new(move |session| {
+                saved_sessions_for_closure
+                    .borrow_mut()
+                    .push(session.clone());
+                Ok(())
+            }),
+            Box::new(move |path| {
+                opened_files_for_closure
+                    .borrow_mut()
+                    .push(path.to_path_buf());
+                Ok(())
+            }),
+            window,
+            cx,
+        )
+    });
+    let view = window.root(cx).expect("missing KuraApp root view");
+    let mut visual_cx = VisualTestContext::from_window(window.into(), cx);
+    visual_cx.update(|window, cx| window.render_frame(cx));
+    (view, saved_sessions, opened_files, visual_cx)
+}

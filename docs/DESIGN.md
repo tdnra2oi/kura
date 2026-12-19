@@ -12,8 +12,8 @@ flowchart LR
 
     subgraph UI["UI 層 (crates/kura/src/ui/ · GPUI 依存)"]
         App["ui/app.rs (KuraApp: 状態・ルート描画・ステータスバー)"]
-        Sidebar["ui/sidebar.rs (サイドバー・タブ行・ドライブ)"]
-        Toolbar["ui/toolbar.rs (ナビゲーション・パンくず・操作)"]
+        Sidebar["ui/sidebar.rs (サイドバー・ブックマーク・タブ・ドライブ)"]
+        Toolbar["ui/toolbar.rs (ナビゲーション・パンくず・ブックマーク・更新)"]
         FileList["ui/file_list.rs (ファイル一覧・DataTable / FileTableDelegate)"]
         Theme["ui/theme.rs (ActiveTheme 連携・共通ボタン)"]
         App --> Sidebar
@@ -26,8 +26,8 @@ flowchart LR
     end
 
     subgraph Core["ロジック・データ層 (crates/kura-core/src/ · GPUI 非依存)"]
-        WS["workspace.rs (Workspace: タブ管理・履歴)"]
-        Session["session.rs (JSON 保存・復元)"]
+        WS["workspace.rs (Workspace: ブックマーク・タブ管理・履歴)"]
+        Session["session.rs (JSON 保存・復元・移行)"]
         Model["model.rs (Tab / FileEntry / フォルダ読込)"]
         WS --> Session
         WS --> Model
@@ -61,8 +61,8 @@ flowchart LR
 | `src/logging.rs` | `tracing` subscriber 初期化（日次ファイル出力＋デバッグ時コンソール併用）、`WorkerGuard` 管理、`std::panic::set_hook` による未捕捉パニック記録 |
 | `src/ui.rs` | `crate::ui` モジュール定義 |
 | `src/ui/app.rs` | `KuraApp` の状態管理・OS 外観変更の追従・`TableEvent` 購読とファイル起動・セッション永続化連携・ステータスバー描画・ルート `Render` 実装 |
-| `src/ui/sidebar.rs` | 左サイドバー（`Pinned` / `Tabs` / `Drives`）とタブ行の描画・入力処理 |
-| `src/ui/toolbar.rs` | 履歴ナビゲーション・`Return Home`・パンくず・ピン留め・更新ボタンの描画・入力処理 |
+| `src/ui/sidebar.rs` | 左サイドバー（`Bookmarks` / `Tabs` / `Drives`）とブックマーク行・タブ行の描画・入力処理 |
+| `src/ui/toolbar.rs` | 履歴ナビゲーション・パンくず・現在フォルダのブックマーク切替・更新ボタンの描画・入力処理 |
 | `src/ui/file_list.rs` | `FileTableDelegate` 実装と `gpui-kit` `DataTable`（`TableState`）による 4 列ファイル一覧・空／エラー表示・行内 `+Tab` アクションの描画 |
 | `src/ui/theme.rs` | `ActiveTheme`（`cx.theme()`）と連携する共通ボタンスタイル用ヘルパー関数 |
 
@@ -71,8 +71,8 @@ flowchart LR
 | ファイル | 役割 |
 | :--- | :--- |
 | `src/lib.rs` | `kura-core` ライブラリクレートの公開モジュール定義 |
-| `src/workspace.rs` | タブ管理のドメインロジック（重複タブ防止・ピン留め保護・ホーム復帰・履歴操作）と単体テスト |
-| `src/session.rs` | セッションの JSON シリアライズ／デシリアライズ、初回起動時・破損時のフォールバック生成 |
+| `src/workspace.rs` | ブックマークとタブの独立管理（重複タブ防止・最後の 1 タブ保護・履歴操作）と単体テスト |
+| `src/session.rs` | セッション（`bookmarks` / `tabs` / `active_index`）の JSON シリアライズ／デシリアライズ、旧形式（`pinned` / `home_path`）からのマイグレーション、初回起動時・破損時のフォールバック生成 |
 | `src/model.rs` | ドメイン型（`TabId`, `Tab`, `FileEntry`）、Windows ドライブ検出、ディレクトリ読込・ソート、パンくず生成、パス比較 |
 
 ---
@@ -81,12 +81,13 @@ flowchart LR
 
 * **依存方向の制限**: `crates/kura-core/`（`kura-core` クレート）は `gpui` / `gpui-kit` に依存せず、`kura` → `kura-core` の単方向依存のみを Cargo Workspace のクレート境界で強制する（GUI なしで高速にテスト可能にするため）。
 * **コア不変条件**:
-  * 同一パスは既存タブへフォーカス移動し、明示的な `+ Tab` 操作以外で重複タブを作らない。
-  * ピン留めタブ（`pinned == true`）および最後の 1 タブは閉じられない。
-  * ピン留め時は現在パスを `home_path` として記憶し、別フォルダへ移動後もホームへ戻せる。
+  * `Bookmarks`（固定フォルダショートカット）と `Tabs`（作業状態を保持するタブ）を独立管理し、ブックマーク削除は開いているタブを閉じない。
+  * 同一パスは既存タブへフォーカス移動し、明示的な `+ Tab` 操作以外で重複タブを作らない（ブックマーククリック時も現在タブを上書きせず、既存タブへフォーカスまたは新規タブを作成する）。
+  * すべてのタブを通常タブとして統一し、最後の 1 タブのみ閉じられない。
 * **永続化境界**:
-  * タブ構成（`tabs`, `active_index`）は `%APPDATA%\kura\session.json` へ保存し、履歴スタック（`back_stack`, `forward_stack`）は揮発データとして保存しない。
-  * セッションファイル欠損・JSON 破損時は存在する標準フォルダを初期ピン留めタブとして安全に起動する。
+  * ブックマークとタブ構成（`bookmarks`, `tabs`, `active_index`）は `%APPDATA%\kura\session.json` へ保存し、履歴スタック（`back_stack`, `forward_stack`）は揮発データとして保存しない。
+  * 旧形式（`pinned` / `home_path`）の `session.json` を読み込む際は、`pinned: true` タブの `home_path`（欠損時は `current_path`）を `bookmarks` へ安全にマイグレーションしつつ、開いていたタブは通常タブとして復元する。
+  * セッションファイル欠損・JSON 破損時は存在する標準フォルダを初期ブックマークおよび初期タブ（先頭 1 タブ）として安全に起動する。
 * **描画パフォーマンス**: ファイル一覧は `gpui-kit`（`gpui-component`）の仮想スクロール対応 `DataTable`（`TableState<FileTableDelegate>`・`Size::Small` 行高 `30px` 固定）を用い、可視範囲の行・列のみを描画する。
 * **ログ基盤と運用方針**:
   * **保存先とローテーション**: `%LOCALAPPDATA%\kura\logs\kura.YYYY-MM-DD.log`（UTC 日付による日次ローテーション、最大 14 ファイル保持、`KURA_LOG_DIR` で上書き可）へ `non_blocking` で出力し、デバッグビルドでは `stderr` 出力も併用する。`WorkerGuard` は `main` 終了まで保持し、ディレクトリ作成や初期化に失敗してもアプリ起動を妨げず安全にフォールバックする。

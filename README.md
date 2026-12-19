@@ -6,8 +6,8 @@ Designed to avoid scattered file explorer windows and organize folders by work c
 
 ## Features
 
-- Left vertical sidebar separated into `Pinned`, `Tabs`, and `Drives` (with close protection and `Home` / `Return Home` for pinned tabs)
-- Regular tabs with `Pin`, close (`×`), explicit `+ Tab`, and duplicate tab prevention (focusing an already-open folder instead of spawning another tab)
+- Left vertical sidebar separated into `Bookmarks` (fixed folder shortcuts), `Tabs` (state-preserving browsing tabs), and `Drives`
+- Toolbar `Bookmark` / `Bookmarked` toggle for the active folder, tab close (`×`) with last-tab protection, explicit `+ Tab`, and duplicate tab prevention (focusing an already-open folder instead of spawning another tab)
 - Automatic session save and restore across restarts
 - Virtualized 4-column file list (`Type`, `Name`, `Modified`, `Size`) with double-click folder navigation and opening files in the OS default app
 - Back / Forward / Up history, clickable breadcrumbs, manual refresh, and quick drive switching
@@ -18,7 +18,6 @@ Designed to avoid scattered file explorer windows and organize folders by work c
 ### Workspace & Navigation
 
 - Multiple `Workspaces` to organize and switch independent sets of folders per task (with shared `Drives`)
-- Role separation between `Bookmarks` (fixed folder shortcuts toggled from the toolbar) and `Tabs` (state-preserving browsing tabs), replacing pinned tabs and `Home`
 - Far-left vertical icon rail to minimize `Workspaces`, `Bookmarks`, `Tabs`, and `Drives` individually or collapse the entire sidebar for full-width browsing
 - Direct path input in the address bar (`Ctrl+L`) and quick tab/folder switcher (`Ctrl+K`)
 - Keyboard-driven list navigation and tab/history shortcuts
