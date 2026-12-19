@@ -6,10 +6,11 @@ Designed to avoid scattered file explorer windows and organize folders by work c
 
 ## Features
 
-- Left vertical sidebar separated into `Bookmarks` (fixed folder shortcuts), `Tabs` (state-preserving browsing tabs), and `Drives`
-- Far-left vertical icon rail to minimize `Bookmarks`, `Tabs`, and `Drives` individually or collapse the entire sidebar for full-width browsing
+- Multiple `Workspaces` to organize and switch independent sets of `Bookmarks` and `Tabs` per task (create with `+ New`, inline rename, and delete with last-workspace protection)
+- Left vertical sidebar separated into `Workspaces`, `Bookmarks` (fixed folder shortcuts), `Tabs` (state-preserving browsing tabs), and shared `Drives`
+- Far-left vertical icon rail to minimize `Workspaces`, `Bookmarks`, `Tabs`, and `Drives` individually or collapse the entire sidebar for full-width browsing
 - Toolbar `Bookmark` / `Bookmarked` toggle for the active folder, tab close (`×`) with last-tab protection, explicit `+ Tab`, and duplicate tab prevention (focusing an already-open folder instead of spawning another tab)
-- Automatic session save and restore across restarts (including sidebar visibility state)
+- Automatic multi-workspace session save and restore across restarts (including sidebar visibility state)
 - Virtualized 4-column file list (`Type`, `Name`, `Modified`, `Size`) with double-click folder navigation and opening files in the OS default app
 - Back / Forward / Up history, clickable breadcrumbs, manual refresh, and quick drive switching
 - Light and dark themes synced with Windows system appearance
@@ -18,7 +19,6 @@ Designed to avoid scattered file explorer windows and organize folders by work c
 
 ### Workspace & Navigation
 
-- Multiple `Workspaces` to organize and switch independent sets of folders per task (with shared `Drives` and icon-rail toggling)
 - Direct path input in the address bar (`Ctrl+L`) and quick tab/folder switcher (`Ctrl+K`)
 - Keyboard-driven list navigation and tab/history shortcuts
 

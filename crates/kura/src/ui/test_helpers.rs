@@ -1,10 +1,13 @@
 use super::app::KuraApp;
+use gpui_kit::base::Root;
 use gpui_kit::test::TestWindowExt as _;
-use gpui_kit::{Entity, Pixels, Size, TestAppContext, VisualTestContext, px, size};
+use gpui_kit::{
+    AppContext as _, Entity, Pixels, Size, TestAppContext, VisualTestContext, px, size,
+};
 use kura_core::model::display_name_for_path;
-use kura_core::session::{PersistedTab, SessionData};
+use kura_core::session::{DEFAULT_WORKSPACE_NAME, PersistedTab, PersistedWorkspace, SessionData};
 use kura_core::sidebar::SidebarState;
-use kura_core::workspace::Workspace;
+use kura_core::workspace::WorkspaceManager;
 use std::cell::RefCell;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -43,7 +46,7 @@ impl Drop for TempFixtureDir {
     }
 }
 
-pub(super) fn workspace_from_paths(bookmarks: &[&Path], tabs: &[&Path]) -> Workspace {
+pub(super) fn workspace_from_paths(bookmarks: &[&Path], tabs: &[&Path]) -> WorkspaceManager {
     let bookmarks = bookmarks.iter().map(|p| p.to_path_buf()).collect();
     let tabs = tabs
         .iter()
@@ -52,10 +55,14 @@ pub(super) fn workspace_from_paths(bookmarks: &[&Path], tabs: &[&Path]) -> Works
             current_path: path.to_path_buf(),
         })
         .collect();
-    Workspace::from_session(SessionData {
-        bookmarks,
-        tabs,
-        active_index: 0,
+    WorkspaceManager::from_session(SessionData {
+        workspaces: vec![PersistedWorkspace {
+            name: DEFAULT_WORKSPACE_NAME.to_string(),
+            bookmarks,
+            tabs,
+            active_index: 0,
+        }],
+        active_workspace_index: 0,
         sidebar: SidebarState::default(),
     })
 }
@@ -76,26 +83,32 @@ pub(super) fn open_test_app_with_options(
     cx.update(gpui_kit::init);
     let opened_files: Rc<RefCell<Vec<PathBuf>>> = Rc::new(RefCell::new(Vec::new()));
     let opened_files_for_closure = Rc::clone(&opened_files);
-    let workspace = workspace_from_paths(&[], paths);
+    let workspaces = workspace_from_paths(&[], paths);
+    let app_slot: Rc<RefCell<Option<Entity<KuraApp>>>> = Rc::new(RefCell::new(None));
+    let app_slot_for_closure = Rc::clone(&app_slot);
 
     let window = cx.open_window(window_size, move |window, cx| {
-        KuraApp::new_for_test(
-            workspace,
-            Box::new(move |path| {
-                opened_files_for_closure
-                    .borrow_mut()
-                    .push(path.to_path_buf());
-                if fail_file_open {
-                    Err(std::io::Error::other("simulated file open error"))
-                } else {
-                    Ok(())
-                }
-            }),
-            window,
-            cx,
-        )
+        let view = cx.new(|cx| {
+            KuraApp::new_for_test(
+                workspaces,
+                Box::new(move |path| {
+                    opened_files_for_closure
+                        .borrow_mut()
+                        .push(path.to_path_buf());
+                    if fail_file_open {
+                        Err(std::io::Error::other("simulated file open error"))
+                    } else {
+                        Ok(())
+                    }
+                }),
+                window,
+                cx,
+            )
+        });
+        *app_slot_for_closure.borrow_mut() = Some(view.clone());
+        Root::new(view, window, cx)
     });
-    let view = window.root(cx).expect("missing KuraApp root view");
+    let view = app_slot.borrow_mut().take().expect("missing KuraApp view");
     let mut visual_cx = VisualTestContext::from_window(window.into(), cx);
     visual_cx.update(|window, cx| window.render_frame(cx));
     (view, opened_files, visual_cx)
@@ -103,7 +116,7 @@ pub(super) fn open_test_app_with_options(
 
 pub(super) fn open_test_app_with_workspace(
     cx: &mut TestAppContext,
-    workspace: Workspace,
+    workspaces: WorkspaceManager,
 ) -> (
     Entity<KuraApp>,
     SavedSessions,
@@ -115,27 +128,33 @@ pub(super) fn open_test_app_with_workspace(
     let saved_sessions_for_closure = Rc::clone(&saved_sessions);
     let opened_files: Rc<RefCell<Vec<PathBuf>>> = Rc::new(RefCell::new(Vec::new()));
     let opened_files_for_closure = Rc::clone(&opened_files);
+    let app_slot: Rc<RefCell<Option<Entity<KuraApp>>>> = Rc::new(RefCell::new(None));
+    let app_slot_for_closure = Rc::clone(&app_slot);
 
     let window = cx.open_window(size(px(1180.0), px(760.0)), move |window, cx| {
-        KuraApp::new_for_test_with_saver(
-            workspace,
-            Box::new(move |session| {
-                saved_sessions_for_closure
-                    .borrow_mut()
-                    .push(session.clone());
-                Ok(())
-            }),
-            Box::new(move |path| {
-                opened_files_for_closure
-                    .borrow_mut()
-                    .push(path.to_path_buf());
-                Ok(())
-            }),
-            window,
-            cx,
-        )
+        let view = cx.new(|cx| {
+            KuraApp::new_for_test_with_saver(
+                workspaces,
+                Box::new(move |session| {
+                    saved_sessions_for_closure
+                        .borrow_mut()
+                        .push(session.clone());
+                    Ok(())
+                }),
+                Box::new(move |path| {
+                    opened_files_for_closure
+                        .borrow_mut()
+                        .push(path.to_path_buf());
+                    Ok(())
+                }),
+                window,
+                cx,
+            )
+        });
+        *app_slot_for_closure.borrow_mut() = Some(view.clone());
+        Root::new(view, window, cx)
     });
-    let view = window.root(cx).expect("missing KuraApp root view");
+    let view = app_slot.borrow_mut().take().expect("missing KuraApp view");
     let mut visual_cx = VisualTestContext::from_window(window.into(), cx);
     visual_cx.update(|window, cx| window.render_frame(cx));
     (view, saved_sessions, opened_files, visual_cx)
@@ -156,26 +175,32 @@ pub(super) fn open_test_app_with_session(
     let saved_sessions_for_closure = Rc::clone(&saved_sessions);
     let opened_files: Rc<RefCell<Vec<PathBuf>>> = Rc::new(RefCell::new(Vec::new()));
     let opened_files_for_closure = Rc::clone(&opened_files);
+    let app_slot: Rc<RefCell<Option<Entity<KuraApp>>>> = Rc::new(RefCell::new(None));
+    let app_slot_for_closure = Rc::clone(&app_slot);
 
     let window = cx.open_window(size(px(1180.0), px(760.0)), move |window, cx| {
-        KuraApp::new_for_test_with_session(
-            session,
-            drives,
-            Box::new(move |saved| {
-                saved_sessions_for_closure.borrow_mut().push(saved.clone());
-                Ok(())
-            }),
-            Box::new(move |path| {
-                opened_files_for_closure
-                    .borrow_mut()
-                    .push(path.to_path_buf());
-                Ok(())
-            }),
-            window,
-            cx,
-        )
+        let view = cx.new(|cx| {
+            KuraApp::new_for_test_with_session(
+                session,
+                drives,
+                Box::new(move |saved| {
+                    saved_sessions_for_closure.borrow_mut().push(saved.clone());
+                    Ok(())
+                }),
+                Box::new(move |path| {
+                    opened_files_for_closure
+                        .borrow_mut()
+                        .push(path.to_path_buf());
+                    Ok(())
+                }),
+                window,
+                cx,
+            )
+        });
+        *app_slot_for_closure.borrow_mut() = Some(view.clone());
+        Root::new(view, window, cx)
     });
-    let view = window.root(cx).expect("missing KuraApp root view");
+    let view = app_slot.borrow_mut().take().expect("missing KuraApp view");
     let mut visual_cx = VisualTestContext::from_window(window.into(), cx);
     visual_cx.update(|window, cx| window.render_frame(cx));
     (view, saved_sessions, opened_files, visual_cx)

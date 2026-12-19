@@ -6,3 +6,4 @@ mod sidebar;
 mod test_helpers;
 mod theme;
 mod toolbar;
+mod workspaces;
