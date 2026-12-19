@@ -504,7 +504,6 @@ mod tests {
             sidebar: SidebarState::new(SidebarVisibility {
                 workspaces: true,
                 bookmarks: false,
-                tabs: true,
                 drives: true,
             }),
         };
@@ -583,8 +582,14 @@ mod tests {
 
         assert!(loaded.sidebar.is_visible(SidebarSection::Workspaces));
         assert!(loaded.sidebar.is_visible(SidebarSection::Bookmarks));
-        assert!(!loaded.sidebar.is_visible(SidebarSection::Tabs));
         assert!(loaded.sidebar.is_visible(SidebarSection::Drives));
+
+        save_session_to(&session_path, &loaded).expect("re-save migrated v1 session");
+        let resaved_json: serde_json::Value = serde_json::from_str(
+            &fs::read_to_string(&session_path).expect("read re-saved v1 session"),
+        )
+        .expect("parse re-saved v1 json");
+        assert!(resaved_json["sidebar"].get("tabs").is_none());
     }
 
     #[test]
@@ -875,7 +880,6 @@ mod tests {
         let mut partial_sidebar = SidebarState::new(SidebarVisibility {
             workspaces: true,
             bookmarks: false,
-            tabs: true,
             drives: false,
         });
         let expected_partial = single_ws_session(
@@ -916,7 +920,6 @@ mod tests {
                 .sidebar
                 .is_visible(SidebarSection::Bookmarks)
         );
-        assert!(loaded_collapsed.sidebar.is_visible(SidebarSection::Tabs));
         assert!(!loaded_collapsed.sidebar.is_visible(SidebarSection::Drives));
     }
 
@@ -973,7 +976,46 @@ mod tests {
                 .is_visible(SidebarSection::Workspaces)
         );
         assert!(loaded_partial.sidebar.is_visible(SidebarSection::Bookmarks));
-        assert!(loaded_partial.sidebar.is_visible(SidebarSection::Tabs));
         assert!(!loaded_partial.sidebar.is_visible(SidebarSection::Drives));
+    }
+
+    #[test]
+    fn load_session_from_ignores_legacy_sidebar_tabs_key_in_multi_workspace_session() {
+        let temp = TempTestDir::new("legacy_sidebar_tabs");
+        let session_path = temp.path().join("session.json");
+        let legacy_json = r#"{
+            "workspaces": [
+                {
+                    "name": "Default",
+                    "bookmarks": ["workspace/docs"],
+                    "tabs": [
+                        {
+                            "title": "docs",
+                            "current_path": "workspace/docs"
+                        }
+                    ],
+                    "active_index": 0
+                }
+            ],
+            "active_workspace_index": 0,
+            "sidebar": {
+                "workspaces": true,
+                "bookmarks": false,
+                "tabs": true,
+                "drives": true
+            }
+        }"#;
+        fs::write(&session_path, legacy_json).expect("write legacy multi-workspace json");
+
+        let loaded = load_session_from(&session_path);
+        assert!(loaded.sidebar.is_visible(SidebarSection::Workspaces));
+        assert!(!loaded.sidebar.is_visible(SidebarSection::Bookmarks));
+        assert!(loaded.sidebar.is_visible(SidebarSection::Drives));
+
+        save_session_to(&session_path, &loaded).expect("re-save session");
+        let resaved_json: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(&session_path).expect("read re-saved json"))
+                .expect("parse re-saved json");
+        assert!(resaved_json["sidebar"].get("tabs").is_none());
     }
 }

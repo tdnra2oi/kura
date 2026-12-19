@@ -1,5 +1,5 @@
 use super::app::KuraApp;
-use super::theme::{chip_toggle_button, icon_button};
+use super::theme::{chip_toggle_button, icon_button, surface_colors};
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, Context, IntoElement, TestSupportExt as _, div};
@@ -18,7 +18,7 @@ impl KuraApp {
         let breadcrumbs = path_breadcrumbs(&active.current_path);
 
         let theme = cx.theme();
-        let toolbar_bg = theme.title_bar;
+        let toolbar_bg = surface_colors(cx).tab_active;
         let border = theme.border;
         let main_bg = theme.background;
         let fg = theme.foreground;
@@ -63,6 +63,8 @@ impl KuraApp {
             .collect();
 
         div()
+            .id("toolbar")
+            .test_support()
             .px_3()
             .py_2()
             .bg(toolbar_bg)

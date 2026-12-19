@@ -4,8 +4,8 @@ use gpui_kit::component::table::{TableEvent, TableState};
 use gpui_kit::component::{ActiveTheme as _, Theme, ThemeMode};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    App, AppContext, Context, Entity, IntoElement, Render, Subscription, TestSupportExt as _,
-    Window, div,
+    App, AppContext, Context, Entity, IntoElement, Render, ScrollHandle, Subscription,
+    TestSupportExt as _, Window, div,
 };
 use kura_core::model::{FileEntry, available_drives, read_directory};
 use kura_core::session::{SessionData, load_session, save_session};
@@ -21,6 +21,7 @@ pub struct KuraApp {
     pub(super) workspaces: WorkspaceManager,
     pub(super) workspace_editor: Option<WorkspaceNameEditor>,
     pub(super) sidebar: SidebarState,
+    pub(super) tab_bar_scroll: ScrollHandle,
     pub(super) file_table: Entity<TableState<FileTableDelegate>>,
     pub(super) drives: Vec<PathBuf>,
     session_saver: SessionSaver,
@@ -125,6 +126,7 @@ impl KuraApp {
             table.delegate_mut().set_data(entries, error_message);
             table.clear_selection(cx);
         });
+        self.scroll_active_tab_into_view();
     }
 
     pub(super) fn persist_and_refresh(&mut self, reload_dir: bool, cx: &mut Context<Self>) {
@@ -212,6 +214,7 @@ impl KuraApp {
             workspaces,
             workspace_editor: None,
             sidebar,
+            tab_bar_scroll: ScrollHandle::new(),
             file_table,
             drives,
             session_saver,
@@ -311,6 +314,7 @@ impl Render for KuraApp {
                     .h_full()
                     .flex()
                     .flex_col()
+                    .child(self.render_tab_bar(cx))
                     .child(self.render_toolbar(cx))
                     .child(self.render_file_area(cx))
                     .child(self.render_status_bar(cx)),

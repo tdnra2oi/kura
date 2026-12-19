@@ -1,17 +1,14 @@
 use super::app::KuraApp;
 use super::icon_rail::SECTION_MINIMIZE_GLYPH;
-use super::theme::{
-    chip_button, ghost_action_button, section_header_action_button, section_header_icon_button,
-    surface_colors,
-};
+use super::theme::{chip_button, ghost_action_button, section_header_icon_button, surface_colors};
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::prelude::*;
 use gpui_kit::{
     AnyElement, Context, FontWeight, IntoElement, MouseButton, TestSupportExt as _, div, px,
 };
-use kura_core::model::{Tab, display_name_for_path};
+use kura_core::model::display_name_for_path;
 use kura_core::sidebar::SidebarSection;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 pub(super) const SECTION_HEADER_HEIGHT: f32 = 30.0;
 
@@ -30,15 +27,7 @@ impl KuraApp {
     pub(super) fn render_sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let show_workspaces = self.sidebar.is_visible(SidebarSection::Workspaces);
         let show_bookmarks = self.sidebar.is_visible(SidebarSection::Bookmarks);
-        let show_tabs = self.sidebar.is_visible(SidebarSection::Tabs);
         let show_drives = self.sidebar.is_visible(SidebarSection::Drives);
-
-        let active_id = self.workspaces.active_tab_id();
-        let current_path = self
-            .workspaces
-            .active_tab()
-            .map(|t| t.current_path.clone())
-            .unwrap_or_else(|| PathBuf::from("C:\\"));
 
         let bookmark_items: Vec<AnyElement> = if show_bookmarks {
             self.workspaces
@@ -46,16 +35,6 @@ impl KuraApp {
                 .iter()
                 .enumerate()
                 .map(|(ix, path)| self.render_sidebar_bookmark(ix, path, cx))
-                .collect()
-        } else {
-            Vec::new()
-        };
-
-        let tab_items: Vec<AnyElement> = if show_tabs {
-            self.workspaces
-                .tabs()
-                .iter()
-                .map(|tab| self.render_sidebar_tab(tab, tab.id == active_id, cx))
                 .collect()
         } else {
             Vec::new()
@@ -97,8 +76,8 @@ impl KuraApp {
             .bg(sidebar_bg)
             .border_r_1()
             .border_color(sidebar_border)
-            // Upper/middle body: always kept flex_1 so Drives remains bottom-anchored even when
-            // Tabs (or all upper sections) are minimized.
+            // Upper body: always kept flex_1 so Drives remains bottom-anchored even when
+            // upper sections are minimized.
             .child(
                 div()
                     .flex_1()
@@ -146,52 +125,6 @@ impl KuraApp {
                                         bookmark_items
                                     },
                                 )),
-                        )
-                    })
-                    .when(show_tabs, |d| {
-                        let new_tab_btn = section_header_action_button("new-tab-btn", cx)
-                            .test_support()
-                            .on_click(cx.listener(move |this, _ev, _win, cx| {
-                                this.workspaces.open_new_tab(current_path.clone());
-                                this.persist_and_refresh(true, cx);
-                            }))
-                            .child("+ Tab")
-                            .into_any_element();
-
-                        d.child(
-                            div()
-                                .id("sidebar-tabs-section")
-                                .test_support()
-                                .flex_1()
-                                .min_h_0()
-                                .overflow_hidden()
-                                .flex()
-                                .flex_col()
-                                .child(self.render_section_header(
-                                    SectionHeaderConfig {
-                                        bar_id: "sidebar-tabs-header",
-                                        heading_id: "sidebar-tabs-heading",
-                                        title: "Tabs",
-                                        minimize_id: "sidebar-tabs-minimize",
-                                        minimize_aria_label: "Minimize Tabs",
-                                        section: SidebarSection::Tabs,
-                                        show_top_border: show_workspaces || show_bookmarks,
-                                        extra_action: Some(new_tab_btn),
-                                    },
-                                    cx,
-                                ))
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_h_0()
-                                        .overflow_hidden()
-                                        .px_2()
-                                        .py_1p5()
-                                        .flex()
-                                        .flex_col()
-                                        .gap_0p5()
-                                        .children(tab_items),
-                                ),
                         )
                     }),
             )
@@ -356,69 +289,6 @@ impl KuraApp {
             )
             .into_any_element()
     }
-
-    fn render_sidebar_tab(&self, tab: &Tab, is_active: bool, cx: &mut Context<Self>) -> AnyElement {
-        let tab_id = tab.id;
-        let theme = cx.theme();
-        let bg = if is_active {
-            theme.list_active
-        } else {
-            theme.transparent
-        };
-        let hover_bg = theme.sidebar_accent;
-        let label_color = if is_active {
-            theme.sidebar_foreground
-        } else {
-            theme.muted_foreground
-        };
-
-        let mut row = div()
-            .id(("tab-item", tab_id.0))
-            .test_support()
-            .px_2()
-            .py_0p5()
-            .rounded_md()
-            .bg(bg)
-            .hover(move |s| s.bg(hover_bg))
-            .cursor_pointer()
-            .flex()
-            .items_center()
-            .justify_between()
-            .gap_1()
-            .on_click(cx.listener(move |this, _ev, _win, cx| {
-                this.workspaces.select_tab(tab_id);
-                this.persist_and_refresh(true, cx);
-            }))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .text_sm()
-                    .text_color(label_color)
-                    .child(tab.title.clone()),
-            );
-
-        // Close button for all tabs whenever more than 1 tab exists
-        if self.workspaces.tab_count() > 1 {
-            row = row.child(
-                ghost_action_button(("tab-close", tab_id.0), cx)
-                    .test_support()
-                    .on_mouse_down(MouseButton::Left, |_ev, _win, cx| {
-                        cx.stop_propagation();
-                    })
-                    .on_click(cx.listener(move |this, _ev, _win, cx| {
-                        cx.stop_propagation();
-                        if this.workspaces.close_tab(tab_id) {
-                            this.persist_and_refresh(true, cx);
-                        }
-                    }))
-                    .child("×"),
-            );
-        }
-
-        row.into_any_element()
-    }
 }
 
 #[cfg(test)]
@@ -558,68 +428,21 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn all_tabs_are_closable_except_final_tab_and_closing_keeps_bookmarks(cx: &mut TestAppContext) {
-        let dir_a = TempFixtureDir::new("close_a");
-        let dir_b = TempFixtureDir::new("close_b");
-
-        let ws = workspace_from_paths(&[dir_a.path()], &[dir_a.path(), dir_b.path()]);
-        let (app, saved_sessions, opened_files, mut vcx) = open_test_app_with_workspace(cx, ws);
-
-        let (tab_a_id, tab_b_id) = vcx.update(|_window, cx| {
-            let tabs = app.read(cx).workspaces.tabs();
-            (tabs[0].id, tabs[1].id)
-        });
-
-        vcx.update(|window, cx| {
-            // Both tabs show close buttons, even though tab_a's path is bookmarked
-            assert!(window.find(("tab-close", tab_a_id.0)).visible());
-            assert!(window.find(("tab-close", tab_b_id.0)).visible());
-
-            // Close tab_a -> switches to tab_b, bookmark remains intact, last tab loses close button
-            window.click(("tab-close", tab_a_id.0), cx);
-            window.render_frame(cx);
-
-            let app_ref = app.read(cx);
-            assert_eq!(app_ref.workspaces.tab_count(), 1);
-            assert_eq!(app_ref.workspaces.active_tab_id(), tab_b_id);
-            assert!(app_ref.workspaces.is_bookmarked(dir_a.path()));
-            assert!(window.try_find(("tab-close", tab_b_id.0)).is_none());
-            assert_eq!(saved_sessions.borrow().len(), 1);
-            assert_eq!(saved_sessions.borrow()[0].workspaces[0].tabs.len(), 1);
-            assert!(opened_files.borrow().is_empty());
-        });
-    }
-
-    #[gpui_kit::test]
-    fn new_tab_button_duplicates_active_folder_and_hides_legacy_pin_home_controls(
-        cx: &mut TestAppContext,
-    ) {
-        let dir_a = TempFixtureDir::new("new_tab_a");
+    fn sidebar_omits_tabs_section_and_keeps_three_sections(cx: &mut TestAppContext) {
+        let dir_a = TempFixtureDir::new("sb_three_a");
         let ws = workspace_from_paths(&[dir_a.path()], &[dir_a.path()]);
-        let (app, saved_sessions, opened_files, mut vcx) = open_test_app_with_workspace(cx, ws);
+        let (_app, saved_sessions, opened_files, mut vcx) = open_test_app_with_workspace(cx, ws);
 
-        vcx.update(|window, cx| {
+        vcx.update(|window, _cx| {
             assert!(window.find_by_label("Workspaces").visible());
             assert!(window.find_by_label("Bookmarks").visible());
-            assert!(window.find_by_label("Tabs").visible());
             assert!(window.find_by_label("Drives").visible());
+            assert!(window.try_find("sidebar-tabs-section").is_none());
+            assert!(window.try_find("sidebar-tabs-header").is_none());
+            assert!(window.try_find_by_label("Tabs").is_none());
             assert!(window.try_find("toolbar-home").is_none());
             assert!(window.try_find("toolbar-pin").is_none());
-
-            window.click("new-tab-btn", cx);
-            window.render_frame(cx);
-
-            let app_ref = app.read(cx);
-            assert_eq!(app_ref.workspaces.tab_count(), 2);
-            assert!(paths_equal(
-                &app_ref.workspaces.tabs()[0].current_path,
-                dir_a.path()
-            ));
-            assert!(paths_equal(
-                &app_ref.workspaces.tabs()[1].current_path,
-                dir_a.path()
-            ));
-            assert_eq!(saved_sessions.borrow().len(), 1);
+            assert!(saved_sessions.borrow().is_empty());
             assert!(opened_files.borrow().is_empty());
         });
     }
@@ -631,9 +454,7 @@ mod tests {
         let bookmark_name = kura_core::model::display_name_for_path(dir_b.path());
 
         let ws = workspace_from_paths(&[dir_b.path()], &[dir_a.path()]);
-        let (app, saved_sessions, opened_files, mut vcx) = open_test_app_with_workspace(cx, ws);
-
-        let tab_a_id = vcx.update(|_window, cx| app.read(cx).workspaces.tabs()[0].id);
+        let (_app, saved_sessions, opened_files, mut vcx) = open_test_app_with_workspace(cx, ws);
 
         vcx.update(|window, _cx| {
             // Bookmark label is plain display name without leading star prefix
@@ -641,20 +462,11 @@ mod tests {
             assert!(window.find_by_label(bookmark_name.as_str()).visible());
             assert!(window.try_find_by_label(prefixed_name.as_str()).is_none());
 
-            // Both bookmark row (with `×`) and single-tab row (without `×`) stay compact (24-28px)
+            // Bookmark row (with `×`) stays compact (24-28px)
             let bookmark_h = f32::from(window.find(("bookmark-item", 0usize)).bounds().size.height);
-            let tab_h = f32::from(window.find(("tab-item", tab_a_id.0)).bounds().size.height);
             assert!(
                 (24.0..=28.0).contains(&bookmark_h),
                 "expected compact bookmark row height in 24..=28px, got {bookmark_h}px"
-            );
-            assert!(
-                (24.0..=28.0).contains(&tab_h),
-                "expected compact tab row height in 24..=28px, got {tab_h}px"
-            );
-            assert!(
-                (bookmark_h - tab_h).abs() <= 0.5,
-                "close button should not inflate row height: bookmark={bookmark_h}px vs tab={tab_h}px"
             );
             assert!(saved_sessions.borrow().is_empty());
             assert!(opened_files.borrow().is_empty());
@@ -694,7 +506,6 @@ mod tests {
 
                 let ws_header = window.find("sidebar-workspaces-header").bounds();
                 let bm_header = window.find("sidebar-bookmarks-header").bounds();
-                let tabs_header = window.find("sidebar-tabs-header").bounds();
                 let drives_header = window.find("sidebar-drives-header").bounds();
 
                 // First visible section (Workspaces) starts flush at the sidebar top.
@@ -704,11 +515,10 @@ mod tests {
                     f32::from(ws_header.top())
                 );
 
-                // All four header bars span full sidebar inner width and share identical height.
+                // All three header bars span full sidebar inner width and share identical height.
                 for (name, bounds) in [
                     ("Workspaces", ws_header),
                     ("Bookmarks", bm_header),
-                    ("Tabs", tabs_header),
                     ("Drives", drives_header),
                 ] {
                     let w = f32::from(bounds.size.width);
@@ -728,13 +538,10 @@ mod tests {
                     f32::from(window.find("sidebar-workspaces-heading").bounds().left());
                 let bm_heading_left =
                     f32::from(window.find("sidebar-bookmarks-heading").bounds().left());
-                let tabs_heading_left =
-                    f32::from(window.find("sidebar-tabs-heading").bounds().left());
                 let drives_heading_left =
                     f32::from(window.find("sidebar-drives-heading").bounds().left());
                 for (name, left) in [
                     ("Bookmarks", bm_heading_left),
-                    ("Tabs", tabs_heading_left),
                     ("Drives", drives_heading_left),
                 ] {
                     assert!(
@@ -747,22 +554,16 @@ mod tests {
                 let ws_min_right = f32::from(ws_min_bounds.right());
                 let bm_min_right =
                     f32::from(window.find("sidebar-bookmarks-minimize").bounds().right());
-                let tabs_min_bounds = window.find("sidebar-tabs-minimize").bounds();
-                let tabs_min_right = f32::from(tabs_min_bounds.right());
                 let drives_min_right =
                     f32::from(window.find("sidebar-drives-minimize").bounds().right());
-                for (name, right) in [
-                    ("Bookmarks", bm_min_right),
-                    ("Tabs", tabs_min_right),
-                    ("Drives", drives_min_right),
-                ] {
+                for (name, right) in [("Bookmarks", bm_min_right), ("Drives", drives_min_right)] {
                     assert!(
                         (ws_min_right - right).abs() <= 0.5,
                         "minimize right mismatch: Workspaces={ws_min_right}px vs {name}={right}px"
                     );
                 }
 
-                // `+ New` and `+ Tab` align uniformly with their adjacent minimize buttons.
+                // `+ New` aligns uniformly with its adjacent minimize button.
                 let new_ws_bounds = window.find("new-workspace-btn").bounds();
                 assert!(
                     (f32::from(new_ws_bounds.size.height) - 22.0).abs() <= 0.5,
@@ -779,28 +580,6 @@ mod tests {
                     f32::from(new_ws_bounds.right()) < f32::from(ws_min_bounds.left()),
                     "expected + New to sit left of Workspaces minimize button"
                 );
-
-                let new_tab_bounds = window.find("new-tab-btn").bounds();
-                let new_tab_h = f32::from(new_tab_bounds.size.height);
-                let tabs_min_h = f32::from(tabs_min_bounds.size.height);
-                assert!(
-                    (new_tab_h - 22.0).abs() <= 0.5,
-                    "expected + Tab height ~22.0px, got {new_tab_h}px"
-                );
-                assert!(
-                    (tabs_min_h - 22.0).abs() <= 0.5,
-                    "expected Tabs minimize height ~22.0px, got {tabs_min_h}px"
-                );
-                let new_tab_cy = f32::from(new_tab_bounds.center().y);
-                let tabs_min_cy = f32::from(tabs_min_bounds.center().y);
-                assert!(
-                    (new_tab_cy - tabs_min_cy).abs() <= 0.5,
-                    "expected + Tab and Tabs minimize vertical centers to match: {new_tab_cy}px vs {tabs_min_cy}px"
-                );
-                assert!(
-                    f32::from(new_tab_bounds.right()) < f32::from(tabs_min_bounds.left()),
-                    "expected + Tab to sit left of Tabs minimize button"
-                );
             }
 
             // Minimizing Workspaces moves Bookmarks header flush to the sidebar top.
@@ -814,15 +593,11 @@ mod tests {
                 "expected Bookmarks header flush with sidebar top ({panel_top}px) after minimizing Workspaces, got {bm_top_after_hide_ws}px"
             );
 
-            // Minimizing Bookmarks moves Tabs header flush to the sidebar top.
+            // Minimizing Bookmarks leaves Drives header visible and still pinned at bottom.
             window.click("sidebar-bookmarks-minimize", cx);
             window.render_frame(cx);
-            let tabs_top_after_hide =
-                f32::from(window.find("sidebar-tabs-header").bounds().top());
-            assert!(
-                (tabs_top_after_hide - panel_top).abs() <= 1.0,
-                "expected Tabs header flush with sidebar top ({panel_top}px) after minimizing Bookmarks, got {tabs_top_after_hide}px"
-            );
+            assert!(window.try_find("sidebar-bookmarks-header").is_none());
+            assert!(window.find("sidebar-drives-header").visible());
 
             // Restoring Bookmarks brings it back to the top (since Workspaces is still hidden).
             window.click("rail-toggle-bookmarks", cx);
