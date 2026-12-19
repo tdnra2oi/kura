@@ -8,6 +8,8 @@ use gpui_kit::{
     TestSupportExt as _, WeakEntity, Window, div, px,
 };
 use kura_core::model::{FileEntry, format_modified, format_size};
+use std::cell::Cell;
+use std::rc::Rc;
 
 const COL_TYPE_WIDTH: f32 = 60.0;
 const COL_NAME_WIDTH: f32 = 560.0;
@@ -65,6 +67,12 @@ pub(super) struct FileTableDelegate {
     entries: Vec<FileEntry>,
     error_message: Option<String>,
     app: Option<WeakEntity<KuraApp>>,
+    /// Row index that received a fresh left mouse-down (`click_count == 1`) on
+    /// the current directory listing (excluding inline `+Tab` button presses).
+    /// Multi-clicks (`click_count >= 2`) arriving on a different row or after a
+    /// directory/tab reload are suppressed in capture phase before `TableState`
+    /// or inline buttons can react.
+    armed_row: Rc<Cell<Option<usize>>>,
 }
 
 impl FileTableDelegate {
@@ -75,6 +83,7 @@ impl FileTableDelegate {
             entries: Vec::new(),
             error_message: None,
             app: Some(app),
+            armed_row: Rc::new(Cell::new(None)),
         }
     }
 
@@ -82,6 +91,7 @@ impl FileTableDelegate {
     pub(super) fn set_data(&mut self, entries: Vec<FileEntry>, error_message: Option<String>) {
         self.entries = entries;
         self.error_message = error_message;
+        self.armed_row.set(None);
     }
 
     /// Returns the number of entries currently loaded in the table.
@@ -101,6 +111,7 @@ impl FileTableDelegate {
             entries: Vec::new(),
             error_message: None,
             app: None,
+            armed_row: Rc::new(Cell::new(None)),
         }
     }
 
@@ -147,9 +158,27 @@ impl TableDelegate for FileTableDelegate {
         _window: &mut Window,
         _cx: &mut Context<TableState<Self>>,
     ) -> Stateful<Div> {
+        let armed_row = Rc::clone(&self.armed_row);
+        let is_real_row = row_ix < self.entries.len();
+
         // Do not chain `.hover(...)` here: `TableState::render_table_row` already
         // attaches a hover style, and `gpui-pre` panics on duplicate `.hover(...)`.
-        div().id(("file-row", row_ix)).cursor_pointer()
+        div()
+            .id(("file-row", row_ix))
+            .cursor_pointer()
+            .capture_any_mouse_down(move |ev, _win, cx| {
+                if ev.button != MouseButton::Left {
+                    return;
+                }
+                if ev.click_count == 1 {
+                    armed_row.set(is_real_row.then_some(row_ix));
+                } else if !is_real_row || armed_row.get() != Some(row_ix) {
+                    // Suppress orphaned follow-up clicks (e.g. second click of a "+Tab"
+                    // double-click landing on the destination tab's row) before TableState
+                    // or inline buttons record pending_mouse_down.
+                    cx.stop_propagation();
+                }
+            })
     }
 
     fn render_td(
@@ -207,18 +236,25 @@ impl TableDelegate for FileTableDelegate {
                 if entry.is_dir {
                     let entry_path = entry.path.clone();
                     let app = self.app.clone();
+                    let armed_row = Rc::clone(&self.armed_row);
                     cell = cell.child(
                         pill_action_button(("row-open-tab", row_ix), muted_fg, cx)
                             .test_support()
                             .flex_shrink_0()
-                            .on_mouse_down(MouseButton::Left, |_ev, _win, cx| {
-                                // Stop mouse-down propagation so clicking "+Tab" does not arm row clicks.
+                            .on_mouse_down(MouseButton::Left, move |_ev, _win, cx| {
+                                // Stop mouse-down propagation and clear `armed_row` so clicking
+                                // "+Tab" neither arms the row nor allows a follow-up multi-click
+                                // to activate a row in the current or destination tab.
+                                armed_row.set(None);
                                 cx.stop_propagation();
                             })
-                            .on_click(move |_ev, _win, cx| {
+                            .on_click(move |ev, _win, cx| {
                                 // Plain `on_click` (not `cx.listener`) avoids leasing `TableState`
                                 // while `open_folder_in_new_tab` updates `file_table`.
                                 cx.stop_propagation();
+                                if ev.click_count() != 1 {
+                                    return;
+                                }
                                 if let Some(app) = app.as_ref().and_then(WeakEntity::upgrade) {
                                     app.update(cx, |app, cx| {
                                         app.open_folder_in_new_tab(entry_path.clone(), cx);
@@ -339,7 +375,10 @@ mod tests {
     use crate::ui::test_helpers::{TempFixtureDir, open_test_app, open_test_app_with_options};
     use gpui_kit::component::table::TableDelegate as _;
     use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
-    use gpui_kit::{TestAppContext, px, size};
+    use gpui_kit::{
+        InputEvent, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+        TestAppContext, px, size,
+    };
     use kura_core::model::{FileEntry, paths_equal};
     use std::fs;
     use std::path::PathBuf;
@@ -802,6 +841,226 @@ mod tests {
                 .current_path;
             assert!(paths_equal(active_path, fixture.path()));
             assert_eq!(app_ref.file_table.read(cx).delegate().entries_len(), 1);
+        });
+    }
+
+    #[gpui_kit::test]
+    fn double_clicking_open_tab_does_not_activate_destination_file_or_mutate_origin_tab(
+        cx: &mut TestAppContext,
+    ) {
+        let fixture = TempFixtureDir::new("open_tab_dblclick_file");
+        let sub_dir = fixture.path().join("projects");
+        fs::create_dir(&sub_dir).expect("create subdir");
+        let child_file = sub_dir.join("child.txt");
+        fs::write(&child_file, b"ok").expect("write child file");
+
+        let (app, opened_files, mut vcx) = open_test_app(cx, &[fixture.path()]);
+
+        // Pattern A: destination tab's row 0 is a file (no "+Tab" button at the same coordinates).
+        vcx.update(|window, cx| {
+            assert_eq!(app.read(cx).workspace.tab_count(), 1);
+            window.double_click(("row-open-tab", 0usize), cx);
+        });
+        vcx.update(|window, cx| {
+            window.render_frame(cx);
+
+            let app_ref = app.read(cx);
+            assert_eq!(app_ref.workspace.tab_count(), 2);
+            assert!(
+                opened_files.borrow().is_empty(),
+                "destination file must not be launched on +Tab double-click: {:?}",
+                opened_files.borrow()
+            );
+
+            let original_tab = app_ref.workspace.tabs().first().expect("original tab");
+            assert!(paths_equal(&original_tab.current_path, fixture.path()));
+
+            let active_path = &app_ref
+                .workspace
+                .active_tab()
+                .expect("active tab")
+                .current_path;
+            assert!(paths_equal(active_path, &sub_dir));
+
+            let table = app_ref.file_table.read(cx);
+            assert_eq!(table.selected_row(), None);
+            assert_eq!(table.delegate().entries_len(), 1);
+            assert_eq!(
+                table.delegate().entry(0).map(|e| e.name.as_str()),
+                Some("child.txt")
+            );
+        });
+
+        // Focusing an already-open tab via +Tab double-click must also leave destination untouched.
+        let original_tab_id = vcx.update(|_window, cx| {
+            app.read(cx)
+                .workspace
+                .tabs()
+                .first()
+                .expect("original tab")
+                .id
+        });
+        vcx.update(|window, cx| {
+            app.update(cx, |app, cx| {
+                app.workspace.select_tab(original_tab_id);
+                app.persist_and_refresh(true, cx);
+            });
+            window.render_frame(cx);
+            window.double_click(("row-open-tab", 0usize), cx);
+        });
+        vcx.update(|window, cx| {
+            window.render_frame(cx);
+
+            let app_ref = app.read(cx);
+            assert_eq!(app_ref.workspace.tab_count(), 2);
+            assert!(opened_files.borrow().is_empty());
+            let original_tab = app_ref.workspace.tabs().first().expect("original tab");
+            assert!(paths_equal(&original_tab.current_path, fixture.path()));
+            let active_path = &app_ref
+                .workspace
+                .active_tab()
+                .expect("active tab")
+                .current_path;
+            assert!(paths_equal(active_path, &sub_dir));
+            assert_eq!(app_ref.file_table.read(cx).selected_row(), None);
+        });
+
+        // A subsequent deliberate double-click on the destination file row must still open it.
+        vcx.update(|window, cx| {
+            window.double_click(("file-row", 0usize), cx);
+        });
+        vcx.update(|_window, _cx| {
+            let opened = opened_files.borrow();
+            assert_eq!(opened.len(), 1);
+            assert!(paths_equal(&opened[0], &child_file));
+        });
+    }
+
+    #[gpui_kit::test]
+    fn double_clicking_open_tab_does_not_advance_into_destination_subfolder(
+        cx: &mut TestAppContext,
+    ) {
+        let fixture = TempFixtureDir::new("open_tab_dblclick_dir");
+        let sub_dir = fixture.path().join("projects");
+        let deep_dir = sub_dir.join("deep_dir");
+        fs::create_dir_all(&deep_dir).expect("create nested subdirs");
+        fs::write(deep_dir.join("leaf.txt"), b"leaf").expect("write leaf file");
+
+        let (app, opened_files, mut vcx) = open_test_app(cx, &[fixture.path()]);
+
+        // Pattern B1: destination row 0 is also a folder with "+Tab" at the same coordinates.
+        vcx.update(|window, cx| {
+            assert_eq!(app.read(cx).workspace.tab_count(), 1);
+            window.double_click(("row-open-tab", 0usize), cx);
+        });
+        vcx.update(|window, cx| {
+            window.render_frame(cx);
+
+            let app_ref = app.read(cx);
+            assert_eq!(app_ref.workspace.tab_count(), 2);
+            assert!(opened_files.borrow().is_empty());
+
+            let original_tab = app_ref.workspace.tabs().first().expect("original tab");
+            assert!(paths_equal(&original_tab.current_path, fixture.path()));
+
+            let active_path = &app_ref
+                .workspace
+                .active_tab()
+                .expect("active tab")
+                .current_path;
+            assert!(paths_equal(active_path, &sub_dir));
+
+            let table = app_ref.file_table.read(cx);
+            assert_eq!(table.selected_row(), None);
+            assert_eq!(table.delegate().entries_len(), 1);
+            assert_eq!(
+                table.delegate().entry(0).map(|e| e.name.as_str()),
+                Some("deep_dir")
+            );
+        });
+
+        // Pattern B2: follow-up click_count == 2 drifts slightly off "+Tab" onto destination row body.
+        let original_tab_id = vcx.update(|_window, cx| {
+            app.read(cx)
+                .workspace
+                .tabs()
+                .first()
+                .expect("original tab")
+                .id
+        });
+        vcx.update(|window, cx| {
+            app.update(cx, |app, cx| {
+                app.workspace.select_tab(original_tab_id);
+                app.persist_and_refresh(true, cx);
+            });
+            window.render_frame(cx);
+
+            window.click(("row-open-tab", 0usize), cx);
+            let row_pos = window.find(("file-row", 0usize)).bounds().center();
+            window.dispatch_event(
+                MouseMoveEvent {
+                    position: row_pos,
+                    pressed_button: None,
+                    modifiers: Modifiers::default(),
+                }
+                .to_platform_input(),
+                cx,
+            );
+            window.render_frame(cx);
+            window.dispatch_event(
+                MouseDownEvent {
+                    button: MouseButton::Left,
+                    position: row_pos,
+                    modifiers: Modifiers::default(),
+                    click_count: 2,
+                    first_mouse: false,
+                }
+                .to_platform_input(),
+                cx,
+            );
+            window.render_frame(cx);
+            window.dispatch_event(
+                MouseUpEvent {
+                    button: MouseButton::Left,
+                    position: row_pos,
+                    modifiers: Modifiers::default(),
+                    click_count: 2,
+                }
+                .to_platform_input(),
+                cx,
+            );
+            window.render_frame(cx);
+        });
+        vcx.update(|window, cx| {
+            window.render_frame(cx);
+
+            let app_ref = app.read(cx);
+            assert_eq!(app_ref.workspace.tab_count(), 2);
+            assert!(opened_files.borrow().is_empty());
+            let active_path = &app_ref
+                .workspace
+                .active_tab()
+                .expect("active tab")
+                .current_path;
+            assert!(paths_equal(active_path, &sub_dir));
+            assert_eq!(app_ref.file_table.read(cx).selected_row(), None);
+        });
+
+        // A subsequent deliberate double-click on the destination subfolder row must still navigate.
+        vcx.update(|window, cx| {
+            window.double_click(("file-row", 0usize), cx);
+        });
+        vcx.update(|window, cx| {
+            window.render_frame(cx);
+
+            let active_path = &app
+                .read(cx)
+                .workspace
+                .active_tab()
+                .expect("active tab")
+                .current_path;
+            assert!(paths_equal(active_path, &deep_dir));
+            assert!(opened_files.borrow().is_empty());
         });
     }
 }
