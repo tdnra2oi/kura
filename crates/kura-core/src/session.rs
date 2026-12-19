@@ -1,4 +1,5 @@
 use crate::model::{display_name_for_path, paths_equal};
+use crate::sidebar::SidebarState;
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -17,6 +18,8 @@ pub struct SessionData {
     pub bookmarks: Vec<PathBuf>,
     pub tabs: Vec<PersistedTab>,
     pub active_index: usize,
+    #[serde(default)]
+    pub sidebar: SidebarState,
 }
 
 const SESSION_PATH_ENV: &str = "KURA_SESSION_PATH";
@@ -66,6 +69,7 @@ pub fn default_session() -> SessionData {
         bookmarks: candidate_paths,
         tabs,
         active_index: 0,
+        sidebar: SidebarState::default(),
     }
 }
 
@@ -95,6 +99,8 @@ struct RawSessionData {
     bookmarks: Option<Vec<PathBuf>>,
     tabs: Vec<RawPersistedTab>,
     active_index: usize,
+    #[serde(default)]
+    sidebar: SidebarState,
 }
 
 impl From<RawSessionData> for SessionData {
@@ -136,6 +142,7 @@ impl From<RawSessionData> for SessionData {
             bookmarks,
             tabs,
             active_index: raw.active_index,
+            sidebar: raw.sidebar,
         }
     }
 }
@@ -324,6 +331,7 @@ mod tests {
                 },
             ],
             active_index: 1,
+            sidebar: SidebarState::default(),
         };
 
         save_session_to(&session_path, &expected).expect("save_session_to should succeed");
@@ -346,6 +354,7 @@ mod tests {
                 current_path: PathBuf::from("workspace/src"),
             }],
             active_index: 0,
+            sidebar: SidebarState::default(),
         };
 
         save_session_to(&session_path, &expected).expect("save_session_to should succeed");
@@ -409,6 +418,7 @@ mod tests {
             ]
         );
         assert_eq!(loaded.active_index, 2);
+        assert_eq!(loaded.sidebar, SidebarState::default());
     }
 
     #[test]
@@ -514,6 +524,7 @@ mod tests {
                 current_path: PathBuf::from("workspace/docs"),
             }],
             active_index: 99,
+            sidebar: SidebarState::default(),
         };
 
         save_session_to(&session_path, &session).expect("save_session_to should succeed");
@@ -566,9 +577,105 @@ mod tests {
                 current_path: PathBuf::from("workspace/docs"),
             }],
             active_index: 0,
+            sidebar: SidebarState::default(),
         };
 
         let result = save_session_to(temp.path(), &session);
         assert!(result.is_err());
+    }
+
+    #[test]
+    fn save_and_load_session_preserves_custom_and_collapsed_sidebar_state() {
+        use crate::sidebar::{SidebarSection, SidebarVisibility};
+
+        let temp = TempTestDir::new("sidebar_round_trip");
+        let session_path = temp.path().join("session.json");
+
+        // Partially minimized sidebar state
+        let mut partial_sidebar = SidebarState::new(SidebarVisibility {
+            bookmarks: false,
+            tabs: true,
+            drives: false,
+        });
+        let expected_partial = SessionData {
+            bookmarks: vec![PathBuf::from("workspace/docs")],
+            tabs: vec![PersistedTab {
+                title: "docs".to_string(),
+                current_path: PathBuf::from("workspace/docs"),
+            }],
+            active_index: 0,
+            sidebar: partial_sidebar.clone(),
+        };
+
+        save_session_to(&session_path, &expected_partial).expect("save partial sidebar session");
+        let raw_partial = fs::read_to_string(&session_path).expect("read partial sidebar json");
+        assert!(!raw_partial.contains("restore_snapshot"));
+        let loaded_partial = load_session_from(&session_path);
+        assert_eq!(loaded_partial, expected_partial);
+
+        // Collapse-all state preserves restore_snapshot across restart
+        partial_sidebar.toggle_all();
+        let expected_collapsed = SessionData {
+            sidebar: partial_sidebar,
+            ..expected_partial
+        };
+        save_session_to(&session_path, &expected_collapsed)
+            .expect("save collapsed sidebar session");
+        let mut loaded_collapsed = load_session_from(&session_path);
+        assert_eq!(loaded_collapsed, expected_collapsed);
+        assert!(!loaded_collapsed.sidebar.is_any_visible());
+
+        loaded_collapsed.sidebar.toggle_all();
+        assert!(
+            !loaded_collapsed
+                .sidebar
+                .is_visible(SidebarSection::Bookmarks)
+        );
+        assert!(loaded_collapsed.sidebar.is_visible(SidebarSection::Tabs));
+        assert!(!loaded_collapsed.sidebar.is_visible(SidebarSection::Drives));
+    }
+
+    #[test]
+    fn load_session_from_defaults_missing_and_partial_sidebar_fields() {
+        use crate::sidebar::SidebarSection;
+
+        let temp = TempTestDir::new("sidebar_compat");
+
+        // Existing session.json without "sidebar" key
+        let no_sidebar_path = temp.path().join("no_sidebar.json");
+        let no_sidebar_json = r#"{
+            "bookmarks": ["workspace/docs"],
+            "tabs": [
+                {
+                    "title": "docs",
+                    "current_path": "workspace/docs"
+                }
+            ],
+            "active_index": 0
+        }"#;
+        fs::write(&no_sidebar_path, no_sidebar_json).expect("write no-sidebar json");
+        let loaded = load_session_from(&no_sidebar_path);
+        assert_eq!(loaded.sidebar, SidebarState::default());
+
+        // Partial "sidebar" object defaults omitted keys to true
+        let partial_path = temp.path().join("partial_sidebar.json");
+        let partial_json = r#"{
+            "bookmarks": [],
+            "tabs": [
+                {
+                    "title": "docs",
+                    "current_path": "workspace/docs"
+                }
+            ],
+            "active_index": 0,
+            "sidebar": {
+                "drives": false
+            }
+        }"#;
+        fs::write(&partial_path, partial_json).expect("write partial-sidebar json");
+        let loaded_partial = load_session_from(&partial_path);
+        assert!(loaded_partial.sidebar.is_visible(SidebarSection::Bookmarks));
+        assert!(loaded_partial.sidebar.is_visible(SidebarSection::Tabs));
+        assert!(!loaded_partial.sidebar.is_visible(SidebarSection::Drives));
     }
 }

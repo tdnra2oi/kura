@@ -1,4 +1,5 @@
 use super::app::KuraApp;
+use super::icon_rail::SECTION_MINIMIZE_GLYPH;
 use super::theme::{chip_button, ghost_action_button};
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::prelude::*;
@@ -6,10 +7,15 @@ use gpui_kit::{
     AnyElement, Context, FontWeight, IntoElement, MouseButton, TestSupportExt as _, div, px,
 };
 use kura_core::model::{Tab, display_name_for_path};
+use kura_core::sidebar::SidebarSection;
 use std::path::{Path, PathBuf};
 
 impl KuraApp {
     pub(super) fn render_sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let show_bookmarks = self.sidebar.is_visible(SidebarSection::Bookmarks);
+        let show_tabs = self.sidebar.is_visible(SidebarSection::Tabs);
+        let show_drives = self.sidebar.is_visible(SidebarSection::Drives);
+
         let active_id = self.workspace.active_tab_id();
         let current_path = self
             .workspace
@@ -17,38 +23,47 @@ impl KuraApp {
             .map(|t| t.current_path.clone())
             .unwrap_or_else(|| PathBuf::from("C:\\"));
 
-        let bookmark_items: Vec<AnyElement> = self
-            .workspace
-            .bookmarks()
-            .iter()
-            .enumerate()
-            .map(|(ix, path)| self.render_sidebar_bookmark(ix, path, cx))
-            .collect();
+        let bookmark_items: Vec<AnyElement> = if show_bookmarks {
+            self.workspace
+                .bookmarks()
+                .iter()
+                .enumerate()
+                .map(|(ix, path)| self.render_sidebar_bookmark(ix, path, cx))
+                .collect()
+        } else {
+            Vec::new()
+        };
 
-        let tab_items: Vec<AnyElement> = self
-            .workspace
-            .tabs()
-            .iter()
-            .map(|tab| self.render_sidebar_tab(tab, tab.id == active_id, cx))
-            .collect();
+        let tab_items: Vec<AnyElement> = if show_tabs {
+            self.workspace
+                .tabs()
+                .iter()
+                .map(|tab| self.render_sidebar_tab(tab, tab.id == active_id, cx))
+                .collect()
+        } else {
+            Vec::new()
+        };
 
-        let drive_chips: Vec<AnyElement> = self
-            .drives
-            .iter()
-            .enumerate()
-            .map(|(ix, drive)| {
-                let label = display_name_for_path(drive);
-                let target = drive.clone();
-                chip_button(("drive-chip", ix), cx)
-                    .test_support()
-                    .on_click(cx.listener(move |this, _ev, _win, cx| {
-                        this.workspace.open_or_focus_path(target.clone());
-                        this.persist_and_refresh(true, cx);
-                    }))
-                    .child(label)
-                    .into_any_element()
-            })
-            .collect();
+        let drive_chips: Vec<AnyElement> = if show_drives {
+            self.drives
+                .iter()
+                .enumerate()
+                .map(|(ix, drive)| {
+                    let label = display_name_for_path(drive);
+                    let target = drive.clone();
+                    chip_button(("drive-chip", ix), cx)
+                        .test_support()
+                        .on_click(cx.listener(move |this, _ev, _win, cx| {
+                            this.workspace.open_or_focus_path(target.clone());
+                            this.persist_and_refresh(true, cx);
+                        }))
+                        .child(label)
+                        .into_any_element()
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
 
         let theme = cx.theme();
         let sidebar_bg = theme.sidebar;
@@ -57,6 +72,8 @@ impl KuraApp {
         let muted_fg = theme.muted_foreground;
 
         div()
+            .id("sidebar-panel")
+            .test_support()
             .w(px(255.0))
             .h_full()
             .flex()
@@ -89,7 +106,8 @@ impl KuraApp {
                             .child(div().text_xs().text_color(muted_fg).child("Single Window")),
                     ),
             )
-            // Bookmarks & Tabs sections
+            // Upper/middle body: always kept flex_1 so Drives remains bottom-anchored even when
+            // Tabs (or both Bookmarks and Tabs) are minimized.
             .child(
                 div()
                     .flex_1()
@@ -100,94 +118,180 @@ impl KuraApp {
                     .flex()
                     .flex_col()
                     .gap_2()
-                    .child(
-                        div()
-                            .id("sidebar-bookmarks-heading")
-                            .aria_label("Bookmarks")
-                            .test_support()
-                            .px_2()
-                            .text_xs()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(muted_fg)
-                            .child("Bookmarks"),
-                    )
-                    .child(div().flex().flex_col().gap_0p5().children(
-                        if bookmark_items.is_empty() {
-                            vec![
-                                div()
-                                    .id("bookmarks-empty")
-                                    .test_support()
-                                    .px_2()
-                                    .py_1()
-                                    .text_xs()
-                                    .text_color(muted_fg)
-                                    .child("No bookmarks yet")
-                                    .into_any_element(),
-                            ]
-                        } else {
-                            bookmark_items
-                        },
-                    ))
-                    .child(div().my_1().h(px(1.0)).bg(sidebar_border))
-                    .child(
-                        div()
-                            .px_2()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .child(
-                                div()
-                                    .id("sidebar-tabs-heading")
-                                    .aria_label("Tabs")
-                                    .test_support()
-                                    .text_xs()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(muted_fg)
-                                    .child("Tabs"),
-                            )
-                            .child(
-                                chip_button("new-tab-btn", cx)
-                                    .test_support()
-                                    .on_click(cx.listener(move |this, _ev, _win, cx| {
-                                        this.workspace.open_new_tab(current_path.clone());
-                                        this.persist_and_refresh(true, cx);
-                                    }))
-                                    .child("+ Tab"),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_h_0()
-                            .overflow_hidden()
-                            .flex()
-                            .flex_col()
-                            .gap_0p5()
-                            .children(tab_items),
-                    ),
+                    .when(show_bookmarks, |d| {
+                        d.child(
+                            div()
+                                .id("sidebar-bookmarks-section")
+                                .test_support()
+                                .flex()
+                                .flex_col()
+                                .gap_1()
+                                .child(
+                                    div()
+                                        .px_2()
+                                        .flex()
+                                        .items_center()
+                                        .justify_between()
+                                        .child(
+                                            div()
+                                                .id("sidebar-bookmarks-heading")
+                                                .aria_label("Bookmarks")
+                                                .test_support()
+                                                .text_xs()
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .text_color(muted_fg)
+                                                .child("Bookmarks"),
+                                        )
+                                        .child(self.render_section_minimize_button(
+                                            "sidebar-bookmarks-minimize",
+                                            "Minimize Bookmarks",
+                                            SidebarSection::Bookmarks,
+                                            cx,
+                                        )),
+                                )
+                                .child(div().flex().flex_col().gap_0p5().children(
+                                    if bookmark_items.is_empty() {
+                                        vec![
+                                            div()
+                                                .id("bookmarks-empty")
+                                                .test_support()
+                                                .px_2()
+                                                .py_1()
+                                                .text_xs()
+                                                .text_color(muted_fg)
+                                                .child("No bookmarks yet")
+                                                .into_any_element(),
+                                        ]
+                                    } else {
+                                        bookmark_items
+                                    },
+                                )),
+                        )
+                    })
+                    .when(show_bookmarks && show_tabs, |d| {
+                        d.child(div().my_1().h(px(1.0)).bg(sidebar_border))
+                    })
+                    .when(show_tabs, |d| {
+                        d.child(
+                            div()
+                                .id("sidebar-tabs-section")
+                                .test_support()
+                                .flex_1()
+                                .min_h_0()
+                                .overflow_hidden()
+                                .flex()
+                                .flex_col()
+                                .gap_2()
+                                .child(
+                                    div()
+                                        .px_2()
+                                        .flex()
+                                        .items_center()
+                                        .justify_between()
+                                        .child(
+                                            div()
+                                                .id("sidebar-tabs-heading")
+                                                .aria_label("Tabs")
+                                                .test_support()
+                                                .text_xs()
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .text_color(muted_fg)
+                                                .child("Tabs"),
+                                        )
+                                        .child(
+                                            div()
+                                                .flex()
+                                                .items_center()
+                                                .gap_1()
+                                                .child(
+                                                    chip_button("new-tab-btn", cx)
+                                                        .test_support()
+                                                        .on_click(cx.listener(
+                                                            move |this, _ev, _win, cx| {
+                                                                this.workspace.open_new_tab(
+                                                                    current_path.clone(),
+                                                                );
+                                                                this.persist_and_refresh(true, cx);
+                                                            },
+                                                        ))
+                                                        .child("+ Tab"),
+                                                )
+                                                .child(self.render_section_minimize_button(
+                                                    "sidebar-tabs-minimize",
+                                                    "Minimize Tabs",
+                                                    SidebarSection::Tabs,
+                                                    cx,
+                                                )),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_h_0()
+                                        .overflow_hidden()
+                                        .flex()
+                                        .flex_col()
+                                        .gap_0p5()
+                                        .children(tab_items),
+                                ),
+                        )
+                    }),
             )
             // Drives quick-jump footer
-            .child(
-                div()
-                    .px_3()
-                    .py_2()
-                    .border_t_1()
-                    .border_color(sidebar_border)
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .child(
-                        div()
-                            .id("sidebar-drives-heading")
-                            .aria_label("Drives")
-                            .test_support()
-                            .text_xs()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(muted_fg)
-                            .child("Drives"),
-                    )
-                    .child(div().flex().flex_wrap().gap_1().children(drive_chips)),
-            )
+            .when(show_drives, |d| {
+                d.child(
+                    div()
+                        .id("sidebar-drives-section")
+                        .test_support()
+                        .px_3()
+                        .py_2()
+                        .border_t_1()
+                        .border_color(sidebar_border)
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .child(
+                                    div()
+                                        .id("sidebar-drives-heading")
+                                        .aria_label("Drives")
+                                        .test_support()
+                                        .text_xs()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(muted_fg)
+                                        .child("Drives"),
+                                )
+                                .child(self.render_section_minimize_button(
+                                    "sidebar-drives-minimize",
+                                    "Minimize Drives",
+                                    SidebarSection::Drives,
+                                    cx,
+                                )),
+                        )
+                        .child(div().flex().flex_wrap().gap_1().children(drive_chips)),
+                )
+            })
+    }
+
+    fn render_section_minimize_button(
+        &self,
+        id: &'static str,
+        aria_label: &'static str,
+        section: SidebarSection,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        ghost_action_button(id, cx)
+            .aria_label(aria_label)
+            .test_support()
+            .on_click(cx.listener(move |this, _ev, _win, cx| {
+                this.minimize_sidebar_section(section, cx);
+            }))
+            .child(SECTION_MINIMIZE_GLYPH)
+            .into_any_element()
     }
 
     fn render_sidebar_bookmark(

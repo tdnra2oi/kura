@@ -2,9 +2,13 @@ use super::file_list::FileTableDelegate;
 use gpui_kit::component::table::{TableEvent, TableState};
 use gpui_kit::component::{ActiveTheme as _, Theme, ThemeMode};
 use gpui_kit::prelude::*;
-use gpui_kit::{App, AppContext, Context, Entity, IntoElement, Render, Subscription, Window, div};
+use gpui_kit::{
+    App, AppContext, Context, Entity, IntoElement, Render, Subscription, TestSupportExt as _,
+    Window, div,
+};
 use kura_core::model::{FileEntry, available_drives, read_directory};
 use kura_core::session::{SessionData, load_session, save_session};
+use kura_core::sidebar::{SidebarSection, SidebarState};
 use kura_core::workspace::Workspace;
 use std::path::{Path, PathBuf};
 
@@ -14,6 +18,7 @@ type FileOpener = Box<dyn Fn(&Path) -> std::io::Result<()>>;
 /// Root GPUI view for Kura's single-window tabbed file explorer.
 pub struct KuraApp {
     pub(super) workspace: Workspace,
+    pub(super) sidebar: SidebarState,
     pub(super) file_table: Entity<TableState<FileTableDelegate>>,
     pub(super) drives: Vec<PathBuf>,
     session_saver: SessionSaver,
@@ -26,10 +31,12 @@ impl KuraApp {
     /// Initializes Kura by restoring the saved tab session and loading the active folder.
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let session = load_session();
+        let sidebar = session.sidebar.clone();
         let workspace = Workspace::from_session(session);
         let drives = available_drives();
         Self::init_with(
             workspace,
+            sidebar,
             drives,
             Box::new(save_session),
             Box::new(|path| open::that(path)),
@@ -58,7 +65,30 @@ impl KuraApp {
     ) -> Self {
         Self::init_with(
             workspace,
+            SidebarState::default(),
             Vec::new(),
+            session_saver,
+            file_opener,
+            window,
+            cx,
+        )
+    }
+
+    #[cfg(test)]
+    pub(super) fn new_for_test_with_session(
+        session: SessionData,
+        drives: Vec<PathBuf>,
+        session_saver: SessionSaver,
+        file_opener: FileOpener,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let sidebar = session.sidebar.clone();
+        let workspace = Workspace::from_session(session);
+        Self::init_with(
+            workspace,
+            sidebar,
+            drives,
             session_saver,
             file_opener,
             window,
@@ -96,7 +126,7 @@ impl KuraApp {
     }
 
     pub(super) fn persist_and_refresh(&mut self, reload_dir: bool, cx: &mut Context<Self>) {
-        if let Err(err) = (self.session_saver)(&self.workspace.to_session()) {
+        if let Err(err) = (self.session_saver)(&self.current_session()) {
             tracing::error!(error = %err, "Failed to save session");
         }
         if reload_dir {
@@ -105,13 +135,44 @@ impl KuraApp {
         cx.notify();
     }
 
+    pub(super) fn toggle_sidebar_section(
+        &mut self,
+        section: SidebarSection,
+        cx: &mut Context<Self>,
+    ) {
+        self.sidebar.toggle_section(section);
+        self.persist_and_refresh(false, cx);
+    }
+
+    pub(super) fn minimize_sidebar_section(
+        &mut self,
+        section: SidebarSection,
+        cx: &mut Context<Self>,
+    ) {
+        if self.sidebar.minimize_section(section) {
+            self.persist_and_refresh(false, cx);
+        }
+    }
+
+    pub(super) fn toggle_all_sidebar_sections(&mut self, cx: &mut Context<Self>) {
+        self.sidebar.toggle_all();
+        self.persist_and_refresh(false, cx);
+    }
+
     pub(super) fn open_folder_in_new_tab(&mut self, path: PathBuf, cx: &mut Context<Self>) {
         self.workspace.open_or_focus_path(path);
         self.persist_and_refresh(true, cx);
     }
 
+    fn current_session(&self) -> SessionData {
+        let mut session = self.workspace.to_session();
+        session.sidebar = self.sidebar.clone();
+        session
+    }
+
     fn init_with(
         workspace: Workspace,
+        sidebar: SidebarState,
         drives: Vec<PathBuf>,
         session_saver: SessionSaver,
         file_opener: FileOpener,
@@ -138,6 +199,7 @@ impl KuraApp {
 
         let mut app = Self {
             workspace,
+            sidebar,
             file_table,
             drives,
             session_saver,
@@ -223,9 +285,14 @@ impl Render for KuraApp {
             .flex()
             .bg(bg)
             .text_color(fg)
-            .child(self.render_sidebar(cx))
+            .child(self.render_icon_rail(cx))
+            .when(self.sidebar.is_any_visible(), |d| {
+                d.child(self.render_sidebar(cx))
+            })
             .child(
                 div()
+                    .id("main-content")
+                    .test_support()
                     .flex_1()
                     .min_w_0()
                     .h_full()

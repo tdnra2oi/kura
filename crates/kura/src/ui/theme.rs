@@ -1,6 +1,6 @@
 use gpui_kit::component::{ActiveTheme as _, Colorize as _};
 use gpui_kit::prelude::*;
-use gpui_kit::{App, Div, ElementId, Hsla, Stateful, div};
+use gpui_kit::{App, Div, ElementId, Hsla, Stateful, div, px};
 
 /// Standard chip-style button used for drive chips and "+ Tab".
 pub(super) fn chip_button(id: impl Into<ElementId>, cx: &App) -> Stateful<Div> {
@@ -96,6 +96,42 @@ pub(super) fn pill_action_button(
         .cursor_pointer()
         .text_xs()
         .text_color(text_color)
+}
+
+/// Square toggle button on the far-left vertical icon rail.
+///
+/// Consolidates active/inactive hover styling in a single `.hover(...)` call.
+pub(super) fn rail_icon_button(id: impl Into<ElementId>, active: bool, cx: &App) -> Stateful<Div> {
+    let theme = cx.theme();
+    let (bg, hover_bg, text_color, hover_fg) = if active {
+        (theme.list_active, theme.list_active, theme.blue, theme.blue)
+    } else {
+        (
+            theme.transparent,
+            theme.sidebar_accent,
+            theme.muted_foreground,
+            theme.sidebar_foreground,
+        )
+    };
+
+    div()
+        .id(id)
+        .w(px(28.0))
+        .h(px(28.0))
+        .rounded_md()
+        .flex()
+        .items_center()
+        .justify_center()
+        .bg(bg)
+        .hover(move |s| s.bg(hover_bg).text_color(hover_fg))
+        .cursor_pointer()
+        .text_sm()
+        .text_color(text_color)
+}
+
+/// Neutral action button on the icon rail (e.g. collapse-all / restore-all).
+pub(super) fn rail_action_button(id: impl Into<ElementId>, cx: &App) -> Stateful<Div> {
+    rail_icon_button(id, false, cx)
 }
 
 fn chip_hover_bg(cx: &App) -> Hsla {
