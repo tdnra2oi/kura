@@ -3,6 +3,7 @@ use serde::{Deserialize, Serialize};
 /// Independent sections hosted inside Kura's left sidebar panel.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum SidebarSection {
+    Workspaces,
     Bookmarks,
     Tabs,
     Drives,
@@ -10,12 +11,14 @@ pub enum SidebarSection {
 
 impl SidebarSection {
     /// All sidebar sections in top-to-bottom display order.
-    pub const ALL: [Self; 3] = [Self::Bookmarks, Self::Tabs, Self::Drives];
+    pub const ALL: [Self; 4] = [Self::Workspaces, Self::Bookmarks, Self::Tabs, Self::Drives];
 }
 
 /// Per-section visibility flags for Kura's left sidebar panel.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SidebarVisibility {
+    #[serde(default = "default_true")]
+    pub workspaces: bool,
     #[serde(default = "default_true")]
     pub bookmarks: bool,
     #[serde(default = "default_true")]
@@ -28,6 +31,7 @@ impl SidebarVisibility {
     /// Returns a visibility configuration with all sections hidden.
     pub const fn all_hidden() -> Self {
         Self {
+            workspaces: false,
             bookmarks: false,
             tabs: false,
             drives: false,
@@ -37,6 +41,7 @@ impl SidebarVisibility {
     /// Returns whether `section` is currently visible.
     pub const fn is_visible(&self, section: SidebarSection) -> bool {
         match section {
+            SidebarSection::Workspaces => self.workspaces,
             SidebarSection::Bookmarks => self.bookmarks,
             SidebarSection::Tabs => self.tabs,
             SidebarSection::Drives => self.drives,
@@ -45,12 +50,13 @@ impl SidebarVisibility {
 
     /// Returns `true` if at least one sidebar section is visible.
     pub const fn is_any_visible(&self) -> bool {
-        self.bookmarks || self.tabs || self.drives
+        self.workspaces || self.bookmarks || self.tabs || self.drives
     }
 
     /// Updates visibility for a single section.
     pub fn set_visible(&mut self, section: SidebarSection, visible: bool) {
         match section {
+            SidebarSection::Workspaces => self.workspaces = visible,
             SidebarSection::Bookmarks => self.bookmarks = visible,
             SidebarSection::Tabs => self.tabs = visible,
             SidebarSection::Drives => self.drives = visible,
@@ -61,6 +67,7 @@ impl SidebarVisibility {
 impl Default for SidebarVisibility {
     fn default() -> Self {
         Self {
+            workspaces: true,
             bookmarks: true,
             tabs: true,
             drives: true,
@@ -260,10 +267,12 @@ mod tests {
     #[test]
     fn hand_edited_all_false_restore_snapshot_falls_back_to_all_visible() {
         let json = r#"{
+            "workspaces": false,
             "bookmarks": false,
             "tabs": false,
             "drives": false,
             "restore_snapshot": {
+                "workspaces": false,
                 "bookmarks": false,
                 "tabs": false,
                 "drives": false
@@ -311,8 +320,44 @@ mod tests {
 
         let parsed: SidebarState =
             serde_json::from_str(r#"{"drives": false}"#).expect("parse partial sidebar json");
+        assert!(parsed.is_visible(SidebarSection::Workspaces));
         assert!(parsed.is_visible(SidebarSection::Bookmarks));
         assert!(parsed.is_visible(SidebarSection::Tabs));
         assert!(!parsed.is_visible(SidebarSection::Drives));
+    }
+
+    #[test]
+    fn legacy_sidebar_json_without_workspaces_defaults_workspaces_to_visible() {
+        let legacy = r#"{
+            "bookmarks": true,
+            "tabs": false,
+            "drives": true
+        }"#;
+        let parsed: SidebarState = serde_json::from_str(legacy).expect("parse legacy sidebar json");
+        assert!(parsed.is_visible(SidebarSection::Workspaces));
+        assert!(parsed.is_visible(SidebarSection::Bookmarks));
+        assert!(!parsed.is_visible(SidebarSection::Tabs));
+        assert!(parsed.is_visible(SidebarSection::Drives));
+
+        let legacy_collapsed = r#"{
+            "bookmarks": false,
+            "tabs": false,
+            "drives": false,
+            "restore_snapshot": {
+                "bookmarks": false,
+                "tabs": true,
+                "drives": false
+            }
+        }"#;
+        let mut parsed_collapsed: SidebarState =
+            serde_json::from_str(legacy_collapsed).expect("parse legacy collapsed sidebar json");
+        assert!(parsed_collapsed.is_visible(SidebarSection::Workspaces));
+        assert!(parsed_collapsed.is_any_visible());
+        assert_eq!(parsed_collapsed.restore_snapshot, None);
+
+        parsed_collapsed.minimize_section(SidebarSection::Workspaces);
+        assert!(!parsed_collapsed.is_any_visible());
+        parsed_collapsed.toggle_all();
+        assert_eq!(parsed_collapsed.visibility(), SidebarVisibility::default());
     }
 }

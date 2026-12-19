@@ -79,6 +79,7 @@ impl KuraApp {
 
 fn section_rail_glyph(section: SidebarSection) -> &'static str {
     match section {
+        SidebarSection::Workspaces => "W",
         SidebarSection::Bookmarks => "★",
         SidebarSection::Tabs => "T",
         SidebarSection::Drives => "D",
@@ -91,6 +92,7 @@ fn collapse_all_glyph(any_visible: bool) -> &'static str {
 
 fn section_rail_id(section: SidebarSection) -> &'static str {
     match section {
+        SidebarSection::Workspaces => "rail-toggle-workspaces",
         SidebarSection::Bookmarks => "rail-toggle-bookmarks",
         SidebarSection::Tabs => "rail-toggle-tabs",
         SidebarSection::Drives => "rail-toggle-drives",
@@ -99,6 +101,8 @@ fn section_rail_id(section: SidebarSection) -> &'static str {
 
 fn section_rail_aria_label(section: SidebarSection, visible: bool) -> &'static str {
     match (section, visible) {
+        (SidebarSection::Workspaces, true) => "Hide Workspaces",
+        (SidebarSection::Workspaces, false) => "Show Workspaces",
         (SidebarSection::Bookmarks, true) => "Hide Bookmarks",
         (SidebarSection::Bookmarks, false) => "Show Bookmarks",
         (SidebarSection::Tabs, true) => "Hide Tabs",
@@ -115,7 +119,9 @@ mod tests {
     use gpui_kit::TestAppContext;
     use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
     use kura_core::model::display_name_for_path;
-    use kura_core::session::{PersistedTab, SessionData};
+    use kura_core::session::{
+        DEFAULT_WORKSPACE_NAME, PersistedTab, PersistedWorkspace, SessionData,
+    };
     use kura_core::sidebar::{SidebarSection, SidebarState};
     use std::path::{Path, PathBuf};
 
@@ -123,12 +129,16 @@ mod tests {
 
     fn sample_session(dir: &Path) -> SessionData {
         SessionData {
-            bookmarks: vec![dir.to_path_buf()],
-            tabs: vec![PersistedTab {
-                title: display_name_for_path(dir),
-                current_path: dir.to_path_buf(),
+            workspaces: vec![PersistedWorkspace {
+                name: DEFAULT_WORKSPACE_NAME.to_string(),
+                bookmarks: vec![dir.to_path_buf()],
+                tabs: vec![PersistedTab {
+                    title: display_name_for_path(dir),
+                    current_path: dir.to_path_buf(),
+                }],
+                active_index: 0,
             }],
-            active_index: 0,
+            active_workspace_index: 0,
             sidebar: SidebarState::default(),
         }
     }
@@ -148,10 +158,33 @@ mod tests {
         vcx.update(|window, cx| {
             assert!(window.find("icon-rail").visible());
             assert!(window.find("sidebar-panel").visible());
+            assert!(window.find("sidebar-workspaces-heading").visible());
             assert!(window.find("sidebar-bookmarks-heading").visible());
             assert!(window.find("sidebar-tabs-heading").visible());
             assert!(window.find("sidebar-drives-heading").visible());
+            assert!(window.find_by_label("Hide Workspaces").visible());
             assert!(window.find_by_label("Hide Bookmarks").visible());
+
+            // Minimize Workspaces via section header `−`
+            window.click("sidebar-workspaces-minimize", cx);
+            window.render_frame(cx);
+            assert!(!app.read(cx).sidebar.is_visible(SidebarSection::Workspaces));
+            assert!(window.try_find("sidebar-workspaces-heading").is_none());
+            assert!(window.find_by_label("Show Workspaces").visible());
+            assert_eq!(saved_sessions.borrow().len(), 1);
+            assert!(
+                !saved_sessions.borrow()[0]
+                    .sidebar
+                    .is_visible(SidebarSection::Workspaces)
+            );
+
+            // Re-expand Workspaces via icon rail
+            window.click("rail-toggle-workspaces", cx);
+            window.render_frame(cx);
+            assert!(app.read(cx).sidebar.is_visible(SidebarSection::Workspaces));
+            assert!(window.find("sidebar-workspaces-heading").visible());
+            assert!(window.find_by_label("Hide Workspaces").visible());
+            assert_eq!(saved_sessions.borrow().len(), 2);
 
             // Minimize Bookmarks via section header `−`
             window.click("sidebar-bookmarks-minimize", cx);
@@ -162,9 +195,9 @@ mod tests {
             assert!(window.find("sidebar-tabs-heading").visible());
             assert!(window.find("sidebar-drives-heading").visible());
             assert!(window.find_by_label("Show Bookmarks").visible());
-            assert_eq!(saved_sessions.borrow().len(), 1);
+            assert_eq!(saved_sessions.borrow().len(), 3);
             assert!(
-                !saved_sessions.borrow()[0]
+                !saved_sessions.borrow()[2]
                     .sidebar
                     .is_visible(SidebarSection::Bookmarks)
             );
@@ -176,7 +209,7 @@ mod tests {
             assert!(app.read(cx).sidebar.is_visible(SidebarSection::Bookmarks));
             assert!(window.find("sidebar-bookmarks-heading").visible());
             assert!(window.find_by_label("Hide Bookmarks").visible());
-            assert_eq!(saved_sessions.borrow().len(), 2);
+            assert_eq!(saved_sessions.borrow().len(), 4);
 
             // Toggle Tabs off then back on via icon rail
             window.click("rail-toggle-tabs", cx);
@@ -198,7 +231,7 @@ mod tests {
             window.render_frame(cx);
             assert!(window.find("sidebar-drives-heading").visible());
 
-            assert_eq!(saved_sessions.borrow().len(), 6);
+            assert_eq!(saved_sessions.borrow().len(), 8);
             assert!(opened_files.borrow().is_empty());
         });
     }
@@ -297,7 +330,9 @@ mod tests {
             assert!(window.find("sidebar-tabs-heading").visible());
             assert!(window.try_find("sidebar-drives-heading").is_none());
 
-            // Manually minimize remaining sections one by one -> restore button expands all 3
+            // Manually minimize remaining sections one by one -> restore button expands all 4
+            window.click("sidebar-workspaces-minimize", cx);
+            window.render_frame(cx);
             window.click("sidebar-bookmarks-minimize", cx);
             window.render_frame(cx);
             window.click("sidebar-tabs-minimize", cx);
@@ -306,10 +341,11 @@ mod tests {
 
             window.click("rail-toggle-all", cx);
             window.render_frame(cx);
+            assert!(window.find("sidebar-workspaces-heading").visible());
             assert!(window.find("sidebar-bookmarks-heading").visible());
             assert!(window.find("sidebar-tabs-heading").visible());
             assert!(window.find("sidebar-drives-heading").visible());
-            assert_eq!(saved_sessions.borrow().len(), 6);
+            assert_eq!(saved_sessions.borrow().len(), 7);
             assert!(opened_files.borrow().is_empty());
         });
     }
@@ -347,10 +383,13 @@ mod tests {
                 "expected Drives to stay at bottom below spacer rather than floating up under Bookmarks (bookmarks_bottom={bookmarks_bottom}px, drives_top={drives_top}px)"
             );
 
-            // Also hide Bookmarks (only Drives visible) -> Drives must STILL stay pinned to bottom
+            // Also hide Workspaces and Bookmarks (only Drives visible) -> Drives must STILL stay pinned to bottom
+            window.click("sidebar-workspaces-minimize", cx);
+            window.render_frame(cx);
             window.click("sidebar-bookmarks-minimize", cx);
             window.render_frame(cx);
 
+            assert!(window.try_find("sidebar-workspaces-section").is_none());
             assert!(window.try_find("sidebar-bookmarks-section").is_none());
             assert!(window.try_find("sidebar-tabs-section").is_none());
             assert!(window.find("sidebar-drives-section").visible());
@@ -366,7 +405,7 @@ mod tests {
                 drives_only_top > 400.0,
                 "expected Drives-only footer near bottom of 760px window, got top={drives_only_top}px"
             );
-            assert_eq!(saved_sessions.borrow().len(), 2);
+            assert_eq!(saved_sessions.borrow().len(), 3);
             assert!(opened_files.borrow().is_empty());
         });
     }

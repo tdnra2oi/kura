@@ -4,6 +4,9 @@ use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
 
+/// Default display name assigned to the initial or migrated workspace.
+pub const DEFAULT_WORKSPACE_NAME: &str = "Default";
+
 /// Serializable snapshot of an individual tab.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct PersistedTab {
@@ -11,13 +14,21 @@ pub struct PersistedTab {
     pub current_path: PathBuf,
 }
 
-/// Serializable snapshot of the entire workspace session.
+/// Serializable snapshot of a single workspace.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(from = "RawSessionData")]
-pub struct SessionData {
+pub struct PersistedWorkspace {
+    pub name: String,
     pub bookmarks: Vec<PathBuf>,
     pub tabs: Vec<PersistedTab>,
     pub active_index: usize,
+}
+
+/// Serializable snapshot of the entire multi-workspace session.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(from = "RawSessionData")]
+pub struct SessionData {
+    pub workspaces: Vec<PersistedWorkspace>,
+    pub active_workspace_index: usize,
     #[serde(default)]
     pub sidebar: SidebarState,
 }
@@ -33,32 +44,18 @@ pub fn session_file_path() -> PathBuf {
     resolve_session_file_path(override_path.as_deref(), dirs::config_dir())
 }
 
+/// Returns the first existing OS standard folder (or platform root fallback).
+pub fn default_initial_path() -> PathBuf {
+    default_bookmark_paths()
+        .into_iter()
+        .next()
+        .unwrap_or_else(root_fallback_path)
+}
+
 /// Builds a useful default session on first launch with existing standard folders
-/// registered as bookmarks and a single initial tab.
+/// registered as bookmarks and a single initial tab inside the default workspace.
 pub fn default_session() -> SessionData {
-    let mut candidate_paths: Vec<PathBuf> = Vec::new();
-    for dir in [
-        dirs::home_dir(),
-        dirs::desktop_dir(),
-        dirs::download_dir(),
-        dirs::document_dir(),
-    ]
-    .into_iter()
-    .flatten()
-    {
-        if dir.exists() && !candidate_paths.iter().any(|p| paths_equal(p, &dir)) {
-            candidate_paths.push(dir);
-        }
-    }
-
-    if candidate_paths.is_empty() {
-        #[cfg(windows)]
-        let fallback = PathBuf::from("C:\\");
-        #[cfg(not(windows))]
-        let fallback = PathBuf::from("/");
-        candidate_paths.push(fallback);
-    }
-
+    let candidate_paths = default_bookmark_paths();
     let initial_path = candidate_paths[0].clone();
     let tabs = vec![PersistedTab {
         title: display_name_for_path(&initial_path),
@@ -66,9 +63,13 @@ pub fn default_session() -> SessionData {
     }];
 
     SessionData {
-        bookmarks: candidate_paths,
-        tabs,
-        active_index: 0,
+        workspaces: vec![PersistedWorkspace {
+            name: DEFAULT_WORKSPACE_NAME.to_string(),
+            bookmarks: candidate_paths,
+            tabs,
+            active_index: 0,
+        }],
+        active_workspace_index: 0,
         sidebar: SidebarState::default(),
     }
 }
@@ -94,10 +95,28 @@ struct RawPersistedTab {
 }
 
 #[derive(Deserialize)]
+struct RawPersistedWorkspace {
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    bookmarks: Vec<PathBuf>,
+    #[serde(default)]
+    tabs: Vec<PersistedTab>,
+    #[serde(default)]
+    active_index: usize,
+}
+
+#[derive(Deserialize)]
 struct RawSessionData {
     #[serde(default)]
+    workspaces: Option<Vec<RawPersistedWorkspace>>,
+    #[serde(default)]
+    active_workspace_index: usize,
+    #[serde(default)]
     bookmarks: Option<Vec<PathBuf>>,
+    #[serde(default)]
     tabs: Vec<RawPersistedTab>,
+    #[serde(default)]
     active_index: usize,
     #[serde(default)]
     sidebar: SidebarState,
@@ -105,45 +124,149 @@ struct RawSessionData {
 
 impl From<RawSessionData> for SessionData {
     fn from(raw: RawSessionData) -> Self {
-        let bookmarks = match raw.bookmarks {
-            Some(bookmarks) => deduplicate_paths(bookmarks),
-            None => {
-                let migrated = deduplicate_paths(raw.tabs.iter().filter_map(|tab| {
-                    if tab.pinned {
-                        Some(
-                            tab.home_path
-                                .clone()
-                                .unwrap_or_else(|| tab.current_path.clone()),
-                        )
-                    } else {
-                        None
+        let (workspaces, active_workspace_index) = match raw.workspaces {
+            Some(raw_workspaces) => {
+                let mut workspaces = Vec::with_capacity(raw_workspaces.len());
+                for (ix, ws) in raw_workspaces.into_iter().enumerate() {
+                    if ws.tabs.is_empty() {
+                        tracing::warn!(
+                            workspace_index = ix,
+                            workspace_name = %ws.name,
+                            "Skipping workspace with no tabs in session"
+                        );
+                        continue;
                     }
-                }));
-                if !migrated.is_empty() {
-                    tracing::info!(
-                        migrated_bookmarks = migrated.len(),
-                        "Migrated legacy pinned tabs to bookmarks"
-                    );
+                    let trimmed = ws.name.trim();
+                    let name = if trimmed.is_empty() {
+                        fallback_workspace_name(workspaces.len())
+                    } else {
+                        trimmed.to_string()
+                    };
+                    let active_index = if ws.active_index >= ws.tabs.len() {
+                        tracing::warn!(
+                            workspace_name = %name,
+                            active_index = ws.active_index,
+                            tab_count = ws.tabs.len(),
+                            "Clamping out-of-bounds active_index in workspace"
+                        );
+                        0
+                    } else {
+                        ws.active_index
+                    };
+                    workspaces.push(PersistedWorkspace {
+                        name,
+                        bookmarks: deduplicate_paths(ws.bookmarks),
+                        tabs: ws.tabs,
+                        active_index,
+                    });
                 }
-                migrated
+                (workspaces, raw.active_workspace_index)
+            }
+            None => {
+                if raw.tabs.is_empty() {
+                    (Vec::new(), 0)
+                } else {
+                    let bookmarks = match raw.bookmarks {
+                        Some(bookmarks) => {
+                            tracing::info!("Migrated single-workspace session to workspaces");
+                            deduplicate_paths(bookmarks)
+                        }
+                        None => {
+                            let migrated = deduplicate_paths(raw.tabs.iter().filter_map(|tab| {
+                                if tab.pinned {
+                                    Some(
+                                        tab.home_path
+                                            .clone()
+                                            .unwrap_or_else(|| tab.current_path.clone()),
+                                    )
+                                } else {
+                                    None
+                                }
+                            }));
+                            tracing::info!(
+                                migrated_bookmarks = migrated.len(),
+                                "Migrated legacy pinned-tab session to default workspace"
+                            );
+                            migrated
+                        }
+                    };
+                    let tabs: Vec<PersistedTab> = raw
+                        .tabs
+                        .into_iter()
+                        .map(|tab| PersistedTab {
+                            title: tab.title,
+                            current_path: tab.current_path,
+                        })
+                        .collect();
+                    let active_index = if raw.active_index >= tabs.len() {
+                        tracing::warn!(
+                            active_index = raw.active_index,
+                            tab_count = tabs.len(),
+                            "Clamping out-of-bounds active_index in migrated session"
+                        );
+                        0
+                    } else {
+                        raw.active_index
+                    };
+                    (
+                        vec![PersistedWorkspace {
+                            name: DEFAULT_WORKSPACE_NAME.to_string(),
+                            bookmarks,
+                            tabs,
+                            active_index,
+                        }],
+                        0,
+                    )
+                }
             }
         };
 
-        let tabs = raw
-            .tabs
-            .into_iter()
-            .map(|tab| PersistedTab {
-                title: tab.title,
-                current_path: tab.current_path,
-            })
-            .collect();
-
         Self {
-            bookmarks,
-            tabs,
-            active_index: raw.active_index,
+            workspaces,
+            active_workspace_index,
             sidebar: raw.sidebar,
         }
+    }
+}
+
+fn default_bookmark_paths() -> Vec<PathBuf> {
+    let mut candidate_paths: Vec<PathBuf> = Vec::new();
+    for dir in [
+        dirs::home_dir(),
+        dirs::desktop_dir(),
+        dirs::download_dir(),
+        dirs::document_dir(),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        if dir.exists() && !candidate_paths.iter().any(|p| paths_equal(p, &dir)) {
+            candidate_paths.push(dir);
+        }
+    }
+
+    if candidate_paths.is_empty() {
+        candidate_paths.push(root_fallback_path());
+    }
+    candidate_paths
+}
+
+fn root_fallback_path() -> PathBuf {
+    #[cfg(windows)]
+    {
+        PathBuf::from("C:\\")
+    }
+    #[cfg(not(windows))]
+    {
+        PathBuf::from("/")
+    }
+}
+
+fn fallback_workspace_name(index: usize) -> String {
+    if index == 0 {
+        DEFAULT_WORKSPACE_NAME.to_string()
+    } else {
+        format!("Workspace {}", index + 1)
     }
 }
 
@@ -184,25 +307,35 @@ fn load_session_from(path: &Path) -> SessionData {
     };
 
     match serde_json::from_str::<SessionData>(&contents) {
-        Ok(mut data) if !data.tabs.is_empty() => {
-            if data.active_index >= data.tabs.len() {
+        Ok(mut data) if !data.workspaces.is_empty() => {
+            if data.active_workspace_index >= data.workspaces.len() {
                 tracing::warn!(
-                    active_index = data.active_index,
-                    tab_count = data.tabs.len(),
-                    "Clamping out-of-bounds active_index in session"
+                    active_workspace_index = data.active_workspace_index,
+                    workspace_count = data.workspaces.len(),
+                    "Clamping out-of-bounds active_workspace_index in session"
                 );
-                data.active_index = 0;
+                data.active_workspace_index = 0;
+            }
+            for ws in &mut data.workspaces {
+                if ws.active_index >= ws.tabs.len() {
+                    tracing::warn!(
+                        workspace_name = %ws.name,
+                        active_index = ws.active_index,
+                        tab_count = ws.tabs.len(),
+                        "Clamping out-of-bounds active_index in workspace"
+                    );
+                    ws.active_index = 0;
+                }
             }
             tracing::debug!(
-                bookmark_count = data.bookmarks.len(),
-                tab_count = data.tabs.len(),
-                active_index = data.active_index,
+                workspace_count = data.workspaces.len(),
+                active_workspace_index = data.active_workspace_index,
                 "Loaded session"
             );
             data
         }
         Ok(_) => {
-            tracing::warn!("Session file contained no tabs; falling back to default session");
+            tracing::warn!("Session file contained no valid workspaces; falling back to default");
             default_session()
         }
         Err(err) => {
@@ -224,9 +357,11 @@ fn save_session_to(path: &Path, session: &SessionData) -> Result<(), String> {
     let json = serde_json::to_string_pretty(session)
         .map_err(|err| format!("Failed to serialize session: {}", err))?;
     fs::write(path, json).map_err(|err| format!("Failed to write session: {}", err))?;
+    let total_tabs: usize = session.workspaces.iter().map(|ws| ws.tabs.len()).sum();
     tracing::debug!(
-        bookmark_count = session.bookmarks.len(),
-        tab_count = session.tabs.len(),
+        workspace_count = session.workspaces.len(),
+        active_workspace_index = session.active_workspace_index,
+        total_tabs,
         "Saved session"
     );
     Ok(())
@@ -235,6 +370,7 @@ fn save_session_to(path: &Path, session: &SessionData) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::sidebar::{SidebarSection, SidebarVisibility};
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     static TEST_DIR_COUNTER: AtomicUsize = AtomicUsize::new(0);
@@ -266,16 +402,35 @@ mod tests {
         }
     }
 
+    fn single_ws_session(
+        bookmarks: Vec<PathBuf>,
+        tabs: Vec<PersistedTab>,
+        active_index: usize,
+        sidebar: SidebarState,
+    ) -> SessionData {
+        SessionData {
+            workspaces: vec![PersistedWorkspace {
+                name: DEFAULT_WORKSPACE_NAME.to_string(),
+                bookmarks,
+                tabs,
+                active_index,
+            }],
+            active_workspace_index: 0,
+            sidebar,
+        }
+    }
+
     #[test]
-    fn default_session_populates_bookmarks_and_single_initial_tab() {
+    fn default_session_populates_default_workspace_with_bookmarks_and_single_tab() {
         let session = default_session();
-        assert!(!session.bookmarks.is_empty());
-        assert_eq!(session.tabs.len(), 1);
-        assert_eq!(session.active_index, 0);
-        assert!(paths_equal(
-            &session.tabs[0].current_path,
-            &session.bookmarks[0]
-        ));
+        assert_eq!(session.workspaces.len(), 1);
+        assert_eq!(session.active_workspace_index, 0);
+        let ws = &session.workspaces[0];
+        assert_eq!(ws.name, DEFAULT_WORKSPACE_NAME);
+        assert!(!ws.bookmarks.is_empty());
+        assert_eq!(ws.tabs.len(), 1);
+        assert_eq!(ws.active_index, 0);
+        assert!(paths_equal(&ws.tabs[0].current_path, &ws.bookmarks[0]));
     }
 
     #[test]
@@ -312,30 +467,52 @@ mod tests {
     }
 
     #[test]
-    fn save_and_load_session_round_trip() {
-        let temp = TempTestDir::new("round_trip");
+    fn save_and_load_multi_workspace_session_round_trip() {
+        let temp = TempTestDir::new("multi_round_trip");
         let session_path = temp.path().join("nested").join("session.json");
         let expected = SessionData {
-            bookmarks: vec![
-                PathBuf::from("workspace/docs"),
-                PathBuf::from("workspace/assets"),
-            ],
-            tabs: vec![
-                PersistedTab {
-                    title: "docs".to_string(),
-                    current_path: PathBuf::from("workspace/docs"),
+            workspaces: vec![
+                PersistedWorkspace {
+                    name: "Dev".to_string(),
+                    bookmarks: vec![
+                        PathBuf::from("workspace/docs"),
+                        PathBuf::from("workspace/assets"),
+                    ],
+                    tabs: vec![
+                        PersistedTab {
+                            title: "docs".to_string(),
+                            current_path: PathBuf::from("workspace/docs"),
+                        },
+                        PersistedTab {
+                            title: "src".to_string(),
+                            current_path: PathBuf::from("workspace/src"),
+                        },
+                    ],
+                    active_index: 1,
                 },
-                PersistedTab {
-                    title: "src".to_string(),
-                    current_path: PathBuf::from("workspace/src"),
+                PersistedWorkspace {
+                    name: "経理・書類".to_string(),
+                    bookmarks: vec![PathBuf::from("finance/invoices")],
+                    tabs: vec![PersistedTab {
+                        title: "invoices".to_string(),
+                        current_path: PathBuf::from("finance/invoices"),
+                    }],
+                    active_index: 0,
                 },
             ],
-            active_index: 1,
-            sidebar: SidebarState::default(),
+            active_workspace_index: 1,
+            sidebar: SidebarState::new(SidebarVisibility {
+                workspaces: true,
+                bookmarks: false,
+                tabs: true,
+                drives: true,
+            }),
         };
 
         save_session_to(&session_path, &expected).expect("save_session_to should succeed");
         let raw_json = fs::read_to_string(&session_path).expect("failed to read saved json");
+        assert!(raw_json.contains("\"workspaces\""));
+        assert!(raw_json.contains("\"active_workspace_index\""));
         assert!(!raw_json.contains("pinned"));
         assert!(!raw_json.contains("home_path"));
 
@@ -347,24 +524,71 @@ mod tests {
     fn save_and_load_session_preserves_explicit_empty_bookmarks() {
         let temp = TempTestDir::new("empty_bookmarks");
         let session_path = temp.path().join("session.json");
-        let expected = SessionData {
-            bookmarks: Vec::new(),
-            tabs: vec![PersistedTab {
+        let expected = single_ws_session(
+            Vec::new(),
+            vec![PersistedTab {
                 title: "src".to_string(),
                 current_path: PathBuf::from("workspace/src"),
             }],
-            active_index: 0,
-            sidebar: SidebarState::default(),
-        };
+            0,
+            SidebarState::default(),
+        );
 
         save_session_to(&session_path, &expected).expect("save_session_to should succeed");
         let loaded = load_session_from(&session_path);
         assert_eq!(loaded, expected);
-        assert!(loaded.bookmarks.is_empty());
+        assert!(loaded.workspaces[0].bookmarks.is_empty());
     }
 
     #[test]
-    fn load_session_from_migrates_legacy_pinned_tabs_to_bookmarks() {
+    fn load_session_from_migrates_single_workspace_v1_json_to_default_workspace() {
+        let temp = TempTestDir::new("v1_migration");
+        let session_path = temp.path().join("session.json");
+        let v1_json = r#"{
+            "bookmarks": ["workspace/docs", "workspace/./docs/", "workspace/assets"],
+            "tabs": [
+                {
+                    "title": "docs",
+                    "current_path": "workspace/docs"
+                },
+                {
+                    "title": "assets",
+                    "current_path": "workspace/assets"
+                }
+            ],
+            "active_index": 1,
+            "sidebar": {
+                "bookmarks": true,
+                "tabs": false,
+                "drives": true
+            }
+        }"#;
+        fs::write(&session_path, v1_json).expect("failed to write v1 session");
+
+        let loaded = load_session_from(&session_path);
+        assert_eq!(loaded.workspaces.len(), 1);
+        assert_eq!(loaded.active_workspace_index, 0);
+
+        let ws = &loaded.workspaces[0];
+        assert_eq!(ws.name, DEFAULT_WORKSPACE_NAME);
+        assert_eq!(
+            ws.bookmarks,
+            vec![
+                PathBuf::from("workspace/docs"),
+                PathBuf::from("workspace/assets"),
+            ]
+        );
+        assert_eq!(ws.tabs.len(), 2);
+        assert_eq!(ws.active_index, 1);
+
+        assert!(loaded.sidebar.is_visible(SidebarSection::Workspaces));
+        assert!(loaded.sidebar.is_visible(SidebarSection::Bookmarks));
+        assert!(!loaded.sidebar.is_visible(SidebarSection::Tabs));
+        assert!(loaded.sidebar.is_visible(SidebarSection::Drives));
+    }
+
+    #[test]
+    fn load_session_from_migrates_legacy_pinned_tabs_to_default_workspace() {
         let temp = TempTestDir::new("legacy_migration");
         let session_path = temp.path().join("session.json");
         let legacy_json = r#"{
@@ -393,15 +617,19 @@ mod tests {
         fs::write(&session_path, legacy_json).expect("failed to write legacy session");
 
         let loaded = load_session_from(&session_path);
+        assert_eq!(loaded.workspaces.len(), 1);
+        assert_eq!(loaded.active_workspace_index, 0);
+        let ws = &loaded.workspaces[0];
+        assert_eq!(ws.name, DEFAULT_WORKSPACE_NAME);
         assert_eq!(
-            loaded.bookmarks,
+            ws.bookmarks,
             vec![
                 PathBuf::from("workspace/projects"),
                 PathBuf::from("workspace/docs"),
             ]
         );
         assert_eq!(
-            loaded.tabs,
+            ws.tabs,
             vec![
                 PersistedTab {
                     title: "src".to_string(),
@@ -417,7 +645,7 @@ mod tests {
                 },
             ]
         );
-        assert_eq!(loaded.active_index, 2);
+        assert_eq!(ws.active_index, 2);
         assert_eq!(loaded.sidebar, SidebarState::default());
     }
 
@@ -446,26 +674,33 @@ mod tests {
 
         let migrated = load_session_from(&legacy_path);
         assert_eq!(
-            migrated.bookmarks,
+            migrated.workspaces[0].bookmarks,
             vec![PathBuf::from("workspace/projects")]
         );
 
-        let explicit_path = temp.path().join("explicit.json");
-        let explicit_json = r#"{
-            "bookmarks": ["workspace/docs", "workspace/./docs/", "workspace/assets"],
-            "tabs": [
+        let multi_path = temp.path().join("multi.json");
+        let multi_json = r#"{
+            "workspaces": [
                 {
-                    "title": "docs",
-                    "current_path": "workspace/docs"
+                    "name": "  ",
+                    "bookmarks": ["workspace/docs", "workspace/./docs/", "workspace/assets"],
+                    "tabs": [
+                        {
+                            "title": "docs",
+                            "current_path": "workspace/docs"
+                        }
+                    ],
+                    "active_index": 0
                 }
             ],
-            "active_index": 0
+            "active_workspace_index": 0
         }"#;
-        fs::write(&explicit_path, explicit_json).expect("failed to write explicit json");
+        fs::write(&multi_path, multi_json).expect("failed to write multi json");
 
-        let loaded = load_session_from(&explicit_path);
+        let loaded = load_session_from(&multi_path);
+        assert_eq!(loaded.workspaces[0].name, DEFAULT_WORKSPACE_NAME);
         assert_eq!(
-            loaded.bookmarks,
+            loaded.workspaces[0].bookmarks,
             vec![
                 PathBuf::from("workspace/docs"),
                 PathBuf::from("workspace/assets"),
@@ -487,8 +722,48 @@ mod tests {
             }"#;
             fs::write(&win_path, win_json).expect("failed to write win case json");
             let win_loaded = load_session_from(&win_path);
-            assert_eq!(win_loaded.bookmarks, vec![PathBuf::from("workspace/Docs")]);
+            assert_eq!(
+                win_loaded.workspaces[0].bookmarks,
+                vec![PathBuf::from("workspace/Docs")]
+            );
         }
+    }
+
+    #[test]
+    fn load_session_from_skips_empty_tab_workspaces_and_sanitizes_blank_names() {
+        let temp = TempTestDir::new("skip_empty_ws");
+        let session_path = temp.path().join("session.json");
+        let json = r#"{
+            "workspaces": [
+                {
+                    "name": "Empty",
+                    "bookmarks": ["workspace/empty"],
+                    "tabs": [],
+                    "active_index": 0
+                },
+                {
+                    "name": "  ",
+                    "bookmarks": [],
+                    "tabs": [{ "title": "a", "current_path": "workspace/a" }],
+                    "active_index": 5
+                },
+                {
+                    "name": "",
+                    "bookmarks": [],
+                    "tabs": [{ "title": "b", "current_path": "workspace/b" }],
+                    "active_index": 0
+                }
+            ],
+            "active_workspace_index": 9
+        }"#;
+        fs::write(&session_path, json).expect("write session json");
+
+        let loaded = load_session_from(&session_path);
+        assert_eq!(loaded.workspaces.len(), 2);
+        assert_eq!(loaded.active_workspace_index, 0);
+        assert_eq!(loaded.workspaces[0].name, DEFAULT_WORKSPACE_NAME);
+        assert_eq!(loaded.workspaces[0].active_index, 0);
+        assert_eq!(loaded.workspaces[1].name, "Workspace 2");
     }
 
     #[test]
@@ -509,76 +784,84 @@ mod tests {
         fs::write(&session_path, legacy_json).expect("failed to write legacy json");
 
         let loaded = load_session_from(&session_path);
-        assert!(loaded.bookmarks.is_empty());
-        assert_eq!(loaded.tabs.len(), 1);
+        assert!(loaded.workspaces[0].bookmarks.is_empty());
+        assert_eq!(loaded.workspaces[0].tabs.len(), 1);
     }
 
     #[test]
-    fn load_session_from_clamps_out_of_bounds_active_index() {
+    fn load_session_from_clamps_out_of_bounds_active_indices() {
         let temp = TempTestDir::new("clamp_index");
         let session_path = temp.path().join("session.json");
         let session = SessionData {
-            bookmarks: vec![PathBuf::from("workspace/docs")],
-            tabs: vec![PersistedTab {
-                title: "docs".to_string(),
-                current_path: PathBuf::from("workspace/docs"),
+            workspaces: vec![PersistedWorkspace {
+                name: "Work".to_string(),
+                bookmarks: vec![PathBuf::from("workspace/docs")],
+                tabs: vec![PersistedTab {
+                    title: "docs".to_string(),
+                    current_path: PathBuf::from("workspace/docs"),
+                }],
+                active_index: 99,
             }],
-            active_index: 99,
+            active_workspace_index: 42,
             sidebar: SidebarState::default(),
         };
 
         save_session_to(&session_path, &session).expect("save_session_to should succeed");
         let loaded = load_session_from(&session_path);
-        assert_eq!(loaded.active_index, 0);
-        assert_eq!(loaded.tabs, session.tabs);
-        assert_eq!(loaded.bookmarks, session.bookmarks);
+        assert_eq!(loaded.active_workspace_index, 0);
+        assert_eq!(loaded.workspaces[0].active_index, 0);
+        assert_eq!(loaded.workspaces[0].tabs, session.workspaces[0].tabs);
+        assert_eq!(
+            loaded.workspaces[0].bookmarks,
+            session.workspaces[0].bookmarks
+        );
     }
 
     #[test]
-    fn load_session_from_falls_back_on_invalid_json() {
-        let temp = TempTestDir::new("invalid_json");
-        let session_path = temp.path().join("session.json");
-        fs::write(&session_path, "{ invalid json").expect("failed to write corrupt json");
+    fn load_session_from_falls_back_on_invalid_json_missing_file_and_empty_workspaces() {
+        let temp = TempTestDir::new("fallbacks");
 
-        let loaded = load_session_from(&session_path);
-        assert!(!loaded.tabs.is_empty());
-        assert!(loaded.active_index < loaded.tabs.len());
-    }
+        let invalid_path = temp.path().join("invalid.json");
+        fs::write(&invalid_path, "{ invalid json").expect("write invalid json");
+        let from_invalid = load_session_from(&invalid_path);
+        assert!(!from_invalid.workspaces.is_empty());
+        assert!(!from_invalid.workspaces[0].tabs.is_empty());
 
-    #[test]
-    fn load_session_from_falls_back_when_file_is_missing() {
-        let temp = TempTestDir::new("missing_file");
         let missing_path = temp.path().join("does_not_exist.json");
+        let from_missing = load_session_from(&missing_path);
+        assert!(!from_missing.workspaces.is_empty());
+        assert!(!from_missing.workspaces[0].tabs.is_empty());
 
-        let loaded = load_session_from(&missing_path);
-        assert!(!loaded.tabs.is_empty());
-        assert!(loaded.active_index < loaded.tabs.len());
-    }
+        let empty_ws_path = temp.path().join("empty_ws.json");
+        fs::write(
+            &empty_ws_path,
+            r#"{"workspaces":[],"active_workspace_index":0}"#,
+        )
+        .expect("write empty workspaces json");
+        let from_empty_ws = load_session_from(&empty_ws_path);
+        assert!(!from_empty_ws.workspaces.is_empty());
+        assert!(!from_empty_ws.workspaces[0].tabs.is_empty());
 
-    #[test]
-    fn load_session_from_falls_back_when_tabs_are_empty() {
-        let temp = TempTestDir::new("empty_tabs");
-        let session_path = temp.path().join("session.json");
-        fs::write(&session_path, r#"{"tabs":[],"active_index":0}"#)
-            .expect("failed to write empty tabs json");
-
-        let loaded = load_session_from(&session_path);
-        assert!(!loaded.tabs.is_empty());
-        assert!(loaded.active_index < loaded.tabs.len());
+        let empty_tabs_path = temp.path().join("empty_tabs.json");
+        fs::write(&empty_tabs_path, r#"{"tabs":[],"active_index":0}"#)
+            .expect("write empty tabs json");
+        let from_empty_tabs = load_session_from(&empty_tabs_path);
+        assert!(!from_empty_tabs.workspaces.is_empty());
+        assert!(!from_empty_tabs.workspaces[0].tabs.is_empty());
     }
 
     #[test]
     fn save_session_to_returns_err_when_target_is_a_directory() {
         let temp = TempTestDir::new("target_is_dir");
-        let session = SessionData {
-            bookmarks: vec![PathBuf::from("workspace/docs")],
-            tabs: vec![PersistedTab {
+        let session = single_ws_session(
+            vec![PathBuf::from("workspace/docs")],
+            vec![PersistedTab {
                 title: "docs".to_string(),
                 current_path: PathBuf::from("workspace/docs"),
             }],
-            active_index: 0,
-            sidebar: SidebarState::default(),
-        };
+            0,
+            SidebarState::default(),
+        );
 
         let result = save_session_to(temp.path(), &session);
         assert!(result.is_err());
@@ -586,26 +869,24 @@ mod tests {
 
     #[test]
     fn save_and_load_session_preserves_custom_and_collapsed_sidebar_state() {
-        use crate::sidebar::{SidebarSection, SidebarVisibility};
-
         let temp = TempTestDir::new("sidebar_round_trip");
         let session_path = temp.path().join("session.json");
 
-        // Partially minimized sidebar state
         let mut partial_sidebar = SidebarState::new(SidebarVisibility {
+            workspaces: true,
             bookmarks: false,
             tabs: true,
             drives: false,
         });
-        let expected_partial = SessionData {
-            bookmarks: vec![PathBuf::from("workspace/docs")],
-            tabs: vec![PersistedTab {
+        let expected_partial = single_ws_session(
+            vec![PathBuf::from("workspace/docs")],
+            vec![PersistedTab {
                 title: "docs".to_string(),
                 current_path: PathBuf::from("workspace/docs"),
             }],
-            active_index: 0,
-            sidebar: partial_sidebar.clone(),
-        };
+            0,
+            partial_sidebar.clone(),
+        );
 
         save_session_to(&session_path, &expected_partial).expect("save partial sidebar session");
         let raw_partial = fs::read_to_string(&session_path).expect("read partial sidebar json");
@@ -613,7 +894,6 @@ mod tests {
         let loaded_partial = load_session_from(&session_path);
         assert_eq!(loaded_partial, expected_partial);
 
-        // Collapse-all state preserves restore_snapshot across restart
         partial_sidebar.toggle_all();
         let expected_collapsed = SessionData {
             sidebar: partial_sidebar,
@@ -627,6 +907,11 @@ mod tests {
 
         loaded_collapsed.sidebar.toggle_all();
         assert!(
+            loaded_collapsed
+                .sidebar
+                .is_visible(SidebarSection::Workspaces)
+        );
+        assert!(
             !loaded_collapsed
                 .sidebar
                 .is_visible(SidebarSection::Bookmarks)
@@ -637,43 +922,56 @@ mod tests {
 
     #[test]
     fn load_session_from_defaults_missing_and_partial_sidebar_fields() {
-        use crate::sidebar::SidebarSection;
-
         let temp = TempTestDir::new("sidebar_compat");
 
-        // Existing session.json without "sidebar" key
         let no_sidebar_path = temp.path().join("no_sidebar.json");
         let no_sidebar_json = r#"{
-            "bookmarks": ["workspace/docs"],
-            "tabs": [
+            "workspaces": [
                 {
-                    "title": "docs",
-                    "current_path": "workspace/docs"
+                    "name": "Default",
+                    "bookmarks": ["workspace/docs"],
+                    "tabs": [
+                        {
+                            "title": "docs",
+                            "current_path": "workspace/docs"
+                        }
+                    ],
+                    "active_index": 0
                 }
             ],
-            "active_index": 0
+            "active_workspace_index": 0
         }"#;
         fs::write(&no_sidebar_path, no_sidebar_json).expect("write no-sidebar json");
         let loaded = load_session_from(&no_sidebar_path);
         assert_eq!(loaded.sidebar, SidebarState::default());
 
-        // Partial "sidebar" object defaults omitted keys to true
         let partial_path = temp.path().join("partial_sidebar.json");
         let partial_json = r#"{
-            "bookmarks": [],
-            "tabs": [
+            "workspaces": [
                 {
-                    "title": "docs",
-                    "current_path": "workspace/docs"
+                    "name": "Default",
+                    "bookmarks": [],
+                    "tabs": [
+                        {
+                            "title": "docs",
+                            "current_path": "workspace/docs"
+                        }
+                    ],
+                    "active_index": 0
                 }
             ],
-            "active_index": 0,
+            "active_workspace_index": 0,
             "sidebar": {
                 "drives": false
             }
         }"#;
         fs::write(&partial_path, partial_json).expect("write partial-sidebar json");
         let loaded_partial = load_session_from(&partial_path);
+        assert!(
+            loaded_partial
+                .sidebar
+                .is_visible(SidebarSection::Workspaces)
+        );
         assert!(loaded_partial.sidebar.is_visible(SidebarSection::Bookmarks));
         assert!(loaded_partial.sidebar.is_visible(SidebarSection::Tabs));
         assert!(!loaded_partial.sidebar.is_visible(SidebarSection::Drives));

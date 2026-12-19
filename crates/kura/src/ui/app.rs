@@ -1,4 +1,5 @@
 use super::file_list::FileTableDelegate;
+use super::workspaces::WorkspaceNameEditor;
 use gpui_kit::component::table::{TableEvent, TableState};
 use gpui_kit::component::{ActiveTheme as _, Theme, ThemeMode};
 use gpui_kit::prelude::*;
@@ -9,7 +10,7 @@ use gpui_kit::{
 use kura_core::model::{FileEntry, available_drives, read_directory};
 use kura_core::session::{SessionData, load_session, save_session};
 use kura_core::sidebar::{SidebarSection, SidebarState};
-use kura_core::workspace::Workspace;
+use kura_core::workspace::WorkspaceManager;
 use std::path::{Path, PathBuf};
 
 type SessionSaver = Box<dyn Fn(&SessionData) -> Result<(), String>>;
@@ -17,7 +18,8 @@ type FileOpener = Box<dyn Fn(&Path) -> std::io::Result<()>>;
 
 /// Root GPUI view for Kura's single-window tabbed file explorer.
 pub struct KuraApp {
-    pub(super) workspace: Workspace,
+    pub(super) workspaces: WorkspaceManager,
+    pub(super) workspace_editor: Option<WorkspaceNameEditor>,
     pub(super) sidebar: SidebarState,
     pub(super) file_table: Entity<TableState<FileTableDelegate>>,
     pub(super) drives: Vec<PathBuf>,
@@ -28,14 +30,14 @@ pub struct KuraApp {
 }
 
 impl KuraApp {
-    /// Initializes Kura by restoring the saved tab session and loading the active folder.
+    /// Initializes Kura by restoring the saved multi-workspace session and loading the active folder.
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let session = load_session();
         let sidebar = session.sidebar.clone();
-        let workspace = Workspace::from_session(session);
+        let workspaces = WorkspaceManager::from_session(session);
         let drives = available_drives();
         Self::init_with(
-            workspace,
+            workspaces,
             sidebar,
             drives,
             Box::new(save_session),
@@ -47,24 +49,24 @@ impl KuraApp {
 
     #[cfg(test)]
     pub(super) fn new_for_test(
-        workspace: Workspace,
+        workspaces: WorkspaceManager,
         file_opener: FileOpener,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        Self::new_for_test_with_saver(workspace, Box::new(|_| Ok(())), file_opener, window, cx)
+        Self::new_for_test_with_saver(workspaces, Box::new(|_| Ok(())), file_opener, window, cx)
     }
 
     #[cfg(test)]
     pub(super) fn new_for_test_with_saver(
-        workspace: Workspace,
+        workspaces: WorkspaceManager,
         session_saver: SessionSaver,
         file_opener: FileOpener,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
         Self::init_with(
-            workspace,
+            workspaces,
             SidebarState::default(),
             Vec::new(),
             session_saver,
@@ -84,9 +86,9 @@ impl KuraApp {
         cx: &mut Context<Self>,
     ) -> Self {
         let sidebar = session.sidebar.clone();
-        let workspace = Workspace::from_session(session);
+        let workspaces = WorkspaceManager::from_session(session);
         Self::init_with(
-            workspace,
+            workspaces,
             sidebar,
             drives,
             session_saver,
@@ -97,7 +99,7 @@ impl KuraApp {
     }
 
     pub(super) fn reload_active_directory(&mut self, cx: &mut Context<Self>) {
-        let (entries, error_message) = match self.workspace.active_tab() {
+        let (entries, error_message) = match self.workspaces.active_tab() {
             None => {
                 tracing::warn!("Attempted to reload directory with no active tab");
                 (Vec::new(), Some("No active tab".to_string()))
@@ -141,6 +143,9 @@ impl KuraApp {
         cx: &mut Context<Self>,
     ) {
         self.sidebar.toggle_section(section);
+        if !self.sidebar.is_visible(SidebarSection::Workspaces) {
+            self.commit_workspace_rename_value(cx);
+        }
         self.persist_and_refresh(false, cx);
     }
 
@@ -150,28 +155,34 @@ impl KuraApp {
         cx: &mut Context<Self>,
     ) {
         if self.sidebar.minimize_section(section) {
+            if !self.sidebar.is_visible(SidebarSection::Workspaces) {
+                self.commit_workspace_rename_value(cx);
+            }
             self.persist_and_refresh(false, cx);
         }
     }
 
     pub(super) fn toggle_all_sidebar_sections(&mut self, cx: &mut Context<Self>) {
         self.sidebar.toggle_all();
+        if !self.sidebar.is_visible(SidebarSection::Workspaces) {
+            self.commit_workspace_rename_value(cx);
+        }
         self.persist_and_refresh(false, cx);
     }
 
     pub(super) fn open_folder_in_new_tab(&mut self, path: PathBuf, cx: &mut Context<Self>) {
-        self.workspace.open_or_focus_path(path);
+        self.workspaces.open_or_focus_path(path);
         self.persist_and_refresh(true, cx);
     }
 
     fn current_session(&self) -> SessionData {
-        let mut session = self.workspace.to_session();
+        let mut session = self.workspaces.to_session();
         session.sidebar = self.sidebar.clone();
         session
     }
 
     fn init_with(
-        workspace: Workspace,
+        workspaces: WorkspaceManager,
         sidebar: SidebarState,
         drives: Vec<PathBuf>,
         session_saver: SessionSaver,
@@ -198,7 +209,8 @@ impl KuraApp {
         let file_table_subscription = cx.subscribe(&file_table, Self::on_file_table_event);
 
         let mut app = Self {
-            workspace,
+            workspaces,
+            workspace_editor: None,
             sidebar,
             file_table,
             drives,
@@ -208,10 +220,11 @@ impl KuraApp {
             _file_table_subscription: file_table_subscription,
         };
         tracing::debug!(
-            bookmark_count = app.workspace.bookmarks().len(),
-            tab_count = app.workspace.tab_count(),
+            workspace_count = app.workspaces.workspace_count(),
+            bookmark_count = app.workspaces.bookmarks().len(),
+            tab_count = app.workspaces.tab_count(),
             drive_count = app.drives.len(),
-            "Workspace initialized"
+            "Workspaces initialized"
         );
         app.reload_active_directory(cx);
         app
@@ -233,7 +246,7 @@ impl KuraApp {
 
     fn activate_entry(&mut self, entry: FileEntry, cx: &mut Context<Self>) {
         if entry.is_dir {
-            if self.workspace.navigate_active(entry.path) {
+            if self.workspaces.navigate_active(entry.path) {
                 self.persist_and_refresh(true, cx);
             }
         } else if let Err(err) = (self.file_opener)(&entry.path) {
@@ -252,7 +265,7 @@ impl KuraApp {
     fn render_status_bar(&self, cx: &App) -> impl IntoElement + use<> {
         let theme = cx.theme();
         let active_path = self
-            .workspace
+            .workspaces
             .active_tab()
             .map(|t| t.current_path.display().to_string())
             .unwrap_or_default();
