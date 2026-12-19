@@ -111,27 +111,23 @@ impl KuraApp {
                             .text_color(muted_fg)
                             .child("Bookmarks"),
                     )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap_1()
-                            .children(if bookmark_items.is_empty() {
-                                vec![
-                                    div()
-                                        .id("bookmarks-empty")
-                                        .test_support()
-                                        .px_2()
-                                        .py_1()
-                                        .text_xs()
-                                        .text_color(muted_fg)
-                                        .child("No bookmarks yet")
-                                        .into_any_element(),
-                                ]
-                            } else {
-                                bookmark_items
-                            }),
-                    )
+                    .child(div().flex().flex_col().gap_0p5().children(
+                        if bookmark_items.is_empty() {
+                            vec![
+                                div()
+                                    .id("bookmarks-empty")
+                                    .test_support()
+                                    .px_2()
+                                    .py_1()
+                                    .text_xs()
+                                    .text_color(muted_fg)
+                                    .child("No bookmarks yet")
+                                    .into_any_element(),
+                            ]
+                        } else {
+                            bookmark_items
+                        },
+                    ))
                     .child(div().my_1().h(px(1.0)).bg(sidebar_border))
                     .child(
                         div()
@@ -166,7 +162,7 @@ impl KuraApp {
                             .overflow_hidden()
                             .flex()
                             .flex_col()
-                            .gap_1()
+                            .gap_0p5()
                             .children(tab_items),
                     ),
             )
@@ -202,7 +198,7 @@ impl KuraApp {
     ) -> AnyElement {
         let target = path.to_path_buf();
         let remove_target = target.clone();
-        let title_text = format!("★ {}", display_name_for_path(path));
+        let title_text = display_name_for_path(path);
 
         let theme = cx.theme();
         let hover_bg = theme.sidebar_accent;
@@ -210,9 +206,10 @@ impl KuraApp {
 
         div()
             .id(("bookmark-item", ix))
+            .aria_label(title_text.clone())
             .test_support()
             .px_2()
-            .py_1p5()
+            .py_0p5()
             .rounded_md()
             .bg(theme.transparent)
             .hover(move |s| s.bg(hover_bg))
@@ -270,7 +267,7 @@ impl KuraApp {
             .id(("tab-item", tab_id.0))
             .test_support()
             .px_2()
-            .py_1p5()
+            .py_0p5()
             .rounded_md()
             .bg(bg)
             .hover(move |s| s.bg(hover_bg))
@@ -498,6 +495,43 @@ mod tests {
                 dir_a.path()
             ));
             assert_eq!(saved_sessions.borrow().len(), 1);
+            assert!(opened_files.borrow().is_empty());
+        });
+    }
+
+    #[gpui_kit::test]
+    fn sidebar_bookmarks_use_plain_names_and_compact_row_density(cx: &mut TestAppContext) {
+        let dir_a = TempFixtureDir::new("dense_a");
+        let dir_b = TempFixtureDir::new("dense_b");
+        let bookmark_name = kura_core::model::display_name_for_path(dir_b.path());
+
+        let ws = workspace_from_paths(&[dir_b.path()], &[dir_a.path()]);
+        let (app, saved_sessions, opened_files, mut vcx) = open_test_app_with_workspace(cx, ws);
+
+        let tab_a_id = vcx.update(|_window, cx| app.read(cx).workspace.tabs()[0].id);
+
+        vcx.update(|window, _cx| {
+            // Bookmark label is plain display name without leading star prefix
+            let prefixed_name = format!("★ {bookmark_name}");
+            assert!(window.find_by_label(bookmark_name.as_str()).visible());
+            assert!(window.try_find_by_label(prefixed_name.as_str()).is_none());
+
+            // Both bookmark row (with `×`) and single-tab row (without `×`) stay compact (24-28px)
+            let bookmark_h = f32::from(window.find(("bookmark-item", 0usize)).bounds().size.height);
+            let tab_h = f32::from(window.find(("tab-item", tab_a_id.0)).bounds().size.height);
+            assert!(
+                (24.0..=28.0).contains(&bookmark_h),
+                "expected compact bookmark row height in 24..=28px, got {bookmark_h}px"
+            );
+            assert!(
+                (24.0..=28.0).contains(&tab_h),
+                "expected compact tab row height in 24..=28px, got {tab_h}px"
+            );
+            assert!(
+                (bookmark_h - tab_h).abs() <= 0.5,
+                "close button should not inflate row height: bookmark={bookmark_h}px vs tab={tab_h}px"
+            );
+            assert!(saved_sessions.borrow().is_empty());
             assert!(opened_files.borrow().is_empty());
         });
     }

@@ -68,7 +68,7 @@ pub(super) fn ghost_action_button(id: impl Into<ElementId>, cx: &App) -> Statefu
     div()
         .id(id)
         .px_1p5()
-        .py_0p5()
+        .py_0()
         .rounded_sm()
         .hover(move |s| s.bg(hover_bg).text_color(hover_fg))
         .cursor_pointer()
