@@ -1,5 +1,6 @@
 use crate::model::{Tab, TabId, display_name_for_path, normalize_path, paths_equal};
 use crate::session::{PersistedTab, SessionData, default_session};
+use crate::sidebar::SidebarState;
 use std::path::{Component, Path, PathBuf};
 
 /// Manages bookmarked folders and open tabs inside Kura's single window.
@@ -87,6 +88,7 @@ impl Workspace {
             bookmarks: self.bookmarks.clone(),
             tabs,
             active_index,
+            sidebar: SidebarState::default(),
         }
     }
 
@@ -334,6 +336,7 @@ mod tests {
                 },
             ],
             active_index: 0,
+            sidebar: SidebarState::default(),
         }
     }
 
@@ -433,6 +436,7 @@ mod tests {
                 current_path: PathBuf::from("projects"),
             }],
             active_index: 0,
+            sidebar: SidebarState::default(),
         });
 
         assert_eq!(
@@ -496,6 +500,7 @@ mod tests {
                 },
             ],
             active_index: 0,
+            sidebar: SidebarState::default(),
         });
 
         assert_eq!(
@@ -526,6 +531,7 @@ mod tests {
                     current_path: PathBuf::from("projects/Kura/.."),
                 }],
                 active_index: 0,
+                sidebar: SidebarState::default(),
             });
             assert_eq!(win_ws.bookmarks(), &[PathBuf::from(r"projects\Kura")]);
         }
@@ -564,6 +570,7 @@ mod tests {
                 current_path: PathBuf::from("projects/kura/.."),
             }],
             active_index: 0,
+            sidebar: SidebarState::default(),
         });
 
         let expected_kura = PathBuf::from("projects").join("kura");
@@ -606,6 +613,7 @@ mod tests {
                 current_path: PathBuf::from("projects/kura/src/.."),
             }],
             active_index: 0,
+            sidebar: SidebarState::default(),
         });
 
         assert_eq!(

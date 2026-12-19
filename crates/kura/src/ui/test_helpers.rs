@@ -3,6 +3,7 @@ use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{Entity, Pixels, Size, TestAppContext, VisualTestContext, px, size};
 use kura_core::model::display_name_for_path;
 use kura_core::session::{PersistedTab, SessionData};
+use kura_core::sidebar::SidebarState;
 use kura_core::workspace::Workspace;
 use std::cell::RefCell;
 use std::fs;
@@ -55,6 +56,7 @@ pub(super) fn workspace_from_paths(bookmarks: &[&Path], tabs: &[&Path]) -> Works
         bookmarks,
         tabs,
         active_index: 0,
+        sidebar: SidebarState::default(),
     })
 }
 
@@ -121,6 +123,46 @@ pub(super) fn open_test_app_with_workspace(
                 saved_sessions_for_closure
                     .borrow_mut()
                     .push(session.clone());
+                Ok(())
+            }),
+            Box::new(move |path| {
+                opened_files_for_closure
+                    .borrow_mut()
+                    .push(path.to_path_buf());
+                Ok(())
+            }),
+            window,
+            cx,
+        )
+    });
+    let view = window.root(cx).expect("missing KuraApp root view");
+    let mut visual_cx = VisualTestContext::from_window(window.into(), cx);
+    visual_cx.update(|window, cx| window.render_frame(cx));
+    (view, saved_sessions, opened_files, visual_cx)
+}
+
+pub(super) fn open_test_app_with_session(
+    cx: &mut TestAppContext,
+    session: SessionData,
+    drives: Vec<PathBuf>,
+) -> (
+    Entity<KuraApp>,
+    SavedSessions,
+    OpenedFiles,
+    VisualTestContext,
+) {
+    cx.update(gpui_kit::init);
+    let saved_sessions: Rc<RefCell<Vec<SessionData>>> = Rc::new(RefCell::new(Vec::new()));
+    let saved_sessions_for_closure = Rc::clone(&saved_sessions);
+    let opened_files: Rc<RefCell<Vec<PathBuf>>> = Rc::new(RefCell::new(Vec::new()));
+    let opened_files_for_closure = Rc::clone(&opened_files);
+
+    let window = cx.open_window(size(px(1180.0), px(760.0)), move |window, cx| {
+        KuraApp::new_for_test_with_session(
+            session,
+            drives,
+            Box::new(move |saved| {
+                saved_sessions_for_closure.borrow_mut().push(saved.clone());
                 Ok(())
             }),
             Box::new(move |path| {
