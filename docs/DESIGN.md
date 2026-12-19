@@ -14,13 +14,15 @@ flowchart LR
         App["ui/app.rs (KuraApp: 状態・ルート描画・ステータスバー)"]
         IconRail["ui/icon_rail.rs (左端アイコンレール・個別／一括開閉)"]
         WorkspacesUI["ui/workspaces.rs (Workspaces セクション・インライン名前変更)"]
-        Sidebar["ui/sidebar.rs (サイドバー共通ヘッダー・ブックマーク・タブ・ドライブ)"]
+        Sidebar["ui/sidebar.rs (サイドバー共通ヘッダー・ブックマーク・ドライブ)"]
+        TabBar["ui/tab_bar.rs (横タブバー・スクロール追従・全タブ一覧メニュー)"]
         Toolbar["ui/toolbar.rs (ナビゲーション・パンくず・ブックマーク・更新)"]
         FileList["ui/file_list.rs (ファイル一覧・DataTable / FileTableDelegate)"]
         Theme["ui/theme.rs (ActiveTheme 連携・共通ボタン)"]
         App --> IconRail
         App --> WorkspacesUI
         App --> Sidebar
+        App --> TabBar
         App --> Toolbar
         App --> FileList
         App --> Theme
@@ -30,6 +32,7 @@ flowchart LR
         Sidebar --> IconRail
         Sidebar --> WorkspacesUI
         Sidebar --> Theme
+        TabBar --> Theme
         Toolbar --> Theme
         FileList --> Theme
     end
@@ -72,11 +75,12 @@ flowchart LR
 | `src/main.rs` | ログ初期化の保持・`gpui-kit` の初期化（アセット登録・`gpui_kit::init`・OS 外観同期）と `Root` ラッパー付きメインウィンドウの生成 |
 | `src/logging.rs` | `tracing` subscriber 初期化（日次ファイル出力＋デバッグ時コンソール併用）、`WorkerGuard` 管理、`std::panic::set_hook` による未捕捉パニック記録 |
 | `src/ui.rs` | `crate::ui` モジュール定義 |
-| `src/ui/app.rs` | `KuraApp` の状態管理（`WorkspaceManager`・`WorkspaceNameEditor`・`SidebarState`）・OS 外観変更の追従・`TableEvent` 購読とファイル起動・セッション永続化連携・ステータスバー描画・ルート `Render` 実装 |
+| `src/ui/app.rs` | `KuraApp` の状態管理（`WorkspaceManager`・`WorkspaceNameEditor`・`SidebarState`・`tab_bar_scroll`）・OS 外観変更の追従・`TableEvent` 購読とファイル起動・セッション永続化連携・ステータスバー描画・ルート `Render` 実装（横タブバー → ツールバー → ファイル一覧 → ステータスバー） |
 | `src/ui/icon_rail.rs` | ウィンドウ左端の縦アイコンレール（各セクションの個別トグル・一括最小化／復元）と暫定アイコン記号の描画・入力処理 |
 | `src/ui/workspaces.rs` | `Workspaces` セクション（切替・`+ New`・削除・行ダブルクリック／編集ボタン）および一時編集状態 `WorkspaceNameEditor`（`gpui-kit` `Input` によるインライン名前変更）の描画・入力処理 |
-| `src/ui/sidebar.rs` | 左サイドバー（`Workspaces` / `Bookmarks` / `Tabs` / `Drives`）の各セクション表示制御・共通パネルヘッダーバー・最小化ボタンおよびブックマーク行・タブ行・共有ドライブチップの描画・入力処理 |
-| `src/ui/toolbar.rs` | 履歴ナビゲーション・パンくず・現在フォルダのブックマーク切替・更新ボタンの描画・入力処理 |
+| `src/ui/sidebar.rs` | 左サイドバー（`Workspaces` / `Bookmarks` / `Drives`）の各セクション表示制御・共通パネルヘッダーバー・最小化ボタンおよびブックマーク行・共有ドライブチップの描画・入力処理 |
+| `src/ui/tab_bar.rs` | メイン領域最上部の横タブバー（`gpui_kit::base::{Tabs, Tab}` + `ScrollableMask::vertical_wheel` によるタブ切替・閉じる・`+ Tab`・均等縮小／横スクロール・アクティブタブ自動追従・`▾` 全タブ一覧メニュー）の描画・入力処理 |
+| `src/ui/toolbar.rs` | 履歴ナビゲーション・パンくず・現在フォルダのブックマーク切替・更新ボタンの描画・入力処理（アクティブタブと同一サーフェスで接続） |
 | `src/ui/file_list.rs` | `FileTableDelegate` 実装と `gpui-kit` `DataTable`（`TableState`）による 4 列ファイル一覧・空／エラー表示・行内 `+Tab` アクションの描画 |
 | `src/ui/theme.rs` | `ActiveTheme`（`cx.theme()`）と連携する 3 段階サーフェス配色・共通ボタンスタイル用ヘルパー関数 |
 
@@ -86,7 +90,7 @@ flowchart LR
 | :--- | :--- |
 | `src/lib.rs` | `kura-core` ライブラリクレートの公開モジュール定義 |
 | `src/workspace.rs` | 複数 Workspace 管理（`WorkspaceManager`：一意な `WorkspaceId` / `TabId` 採番、作成・名前変更・削除・最後の 1 Workspace 保護、アクティブ切替）および個別 `Workspace` のブックマーク／タブ／履歴管理と単体テスト |
-| `src/sidebar.rs` | サイドバー各セクション（`SidebarSection`：`Workspaces` / `Bookmarks` / `Tabs` / `Drives`）の表示状態および一括最小化／復元スナップショット管理（`SidebarState`）と単体テスト |
+| `src/sidebar.rs` | サイドバー各セクション（`SidebarSection`：`Workspaces` / `Bookmarks` / `Drives`）の表示状態および一括最小化／復元スナップショット管理（`SidebarState`）と単体テスト |
 | `src/session.rs` | 複数 Workspace セッション（`workspaces` / `active_workspace_index` / `sidebar`）の JSON シリアライズ／デシリアライズ、単一 Workspace 形式および旧形式（`pinned` / `home_path` や `sidebar.workspaces` 欠落）からのマイグレーション、初回起動時・破損時のフォールバック生成 |
 | `src/model.rs` | ドメイン型（`WorkspaceId`, `TabId`, `Tab`, `FileEntry`）、Windows ドライブ検出、ディレクトリ読込・ソート、パンくず生成、パス正規化・比較 |
 
@@ -103,7 +107,7 @@ flowchart LR
   * すべてのタブを通常タブとして統一し、各 Workspace の最後の 1 タブのみ閉じられない。
 * **永続化境界**:
   * 複数 Workspace 構成・アクティブ選択・サイドバー表示状態（`workspaces`, `active_workspace_index`, `sidebar`）は `%APPDATA%\kura\session.json` へ保存し、履歴スタック（`back_stack`, `forward_stack`）およびランタイム ID は揮発データとして保存しない。
-  * 単一 Workspace 形式（`bookmarks` / `tabs` / `active_index`）および旧形式（`pinned` / `home_path`）の `session.json` を読み込む際は、`Default` Workspace へ安全にマイグレーションしつつ、欠落した `sidebar.workspaces` は `true` として復元する（`pinned: true` タブの `home_path` または `current_path` を `bookmarks` へ移行し、開いていたタブは通常タブとして復元する）。
+  * 単一 Workspace 形式（`bookmarks` / `tabs` / `active_index`）および旧形式（`pinned` / `home_path`）の `session.json` を読み込む際は、`Default` Workspace へ安全にマイグレーションしつつ、欠落した `sidebar.workspaces` は `true` として復元する（`pinned: true` タブの `home_path` または `current_path` を `bookmarks` へ移行し、開いていたタブは通常タブとして復元する）。旧形式に含まれる `sidebar.tabs` および `sidebar.restore_snapshot.tabs` キーはデシリアライズ時に無視し、再保存時には出力しない。
   * セッションファイル欠損・JSON 破損・有効 Workspace 欠落時は存在する標準フォルダを初期ブックマークおよび初期タブ（先頭 1 タブ）として持つ `Default` Workspace を生成して安全に起動する。
 * **描画パフォーマンス**: ファイル一覧は `gpui-kit`（`gpui-component`）の仮想スクロール対応 `DataTable`（`TableState<FileTableDelegate>`・`Size::Small` 行高 `30px` 固定）を用い、可視範囲の行・列のみを描画する。
 * **ログ基盤と運用方針**:

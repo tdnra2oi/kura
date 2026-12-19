@@ -3,7 +3,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::{App, Div, ElementId, Hsla, Stateful, div, px};
 
 /// Three-tier background surface colors derived from `ActiveTheme`, plus the
-/// sidebar section header band sitting between `sidebar` and `icon_rail`.
+/// sidebar section header / tab-bar band and the active-tab / toolbar surface.
 ///
 /// Light mode steps darker outward from the primary file-list canvas; dark mode
 /// steps lighter outward so all three panes remain clearly distinct (including
@@ -12,6 +12,8 @@ use gpui_kit::{App, Div, ElementId, Hsla, Stateful, div, px};
 pub(super) struct SurfaceColors {
     pub(super) icon_rail: Hsla,
     pub(super) sidebar_section_header: Hsla,
+    pub(super) tab_bar: Hsla,
+    pub(super) tab_active: Hsla,
     pub(super) sidebar: Hsla,
     pub(super) file_list: Hsla,
 }
@@ -176,7 +178,57 @@ pub(super) fn section_header_icon_button(id: impl Into<ElementId>, cx: &App) -> 
         .text_color(theme.muted_foreground)
 }
 
-/// Compact chip action button inside a sidebar panel header bar (e.g. `+ Tab`).
+/// Compact close button (`×`) embedded inside a horizontal tab item.
+///
+/// Uses a single `.hover(...)` call to satisfy GPUI's hover-style invariant while
+/// maintaining visible contrast on both active and hovered inactive tabs.
+pub(super) fn tab_close_button(
+    id: impl Into<ElementId>,
+    is_active: bool,
+    cx: &App,
+) -> Stateful<Div> {
+    let theme = cx.theme();
+    let surfaces = surface_colors_for_theme(theme);
+    let base_bg = if is_active {
+        surfaces.tab_active
+    } else {
+        tab_hover_bg_for_theme(theme, surfaces.tab_bar)
+    };
+    let hover_bg = if theme.is_dark() {
+        base_bg.lighten(0.5)
+    } else {
+        base_bg.darken(0.1)
+    };
+    let text_color = if is_active {
+        theme.muted_foreground
+    } else {
+        theme.muted_foreground.opacity(0.85)
+    };
+    let hover_fg = theme.foreground;
+
+    div()
+        .id(id)
+        .w(px(18.0))
+        .h(px(18.0))
+        .rounded_sm()
+        .flex()
+        .items_center()
+        .justify_center()
+        .flex_shrink_0()
+        .hover(move |s| s.bg(hover_bg).text_color(hover_fg))
+        .cursor_pointer()
+        .text_xs()
+        .text_color(text_color)
+}
+
+/// Hover background for inactive horizontal tabs sitting on the tab-bar band.
+pub(super) fn tab_hover_bg(cx: &App) -> Hsla {
+    let theme = cx.theme();
+    let surfaces = surface_colors_for_theme(theme);
+    tab_hover_bg_for_theme(theme, surfaces.tab_bar)
+}
+
+/// Compact chip action button inside a sidebar panel header bar or tab bar (e.g. `+ New`, `+ Tab`).
 pub(super) fn section_header_action_button(id: impl Into<ElementId>, cx: &App) -> Stateful<Div> {
     let theme = cx.theme();
     let hover_bg = chip_hover_bg(cx);
@@ -199,6 +251,7 @@ pub(super) fn section_header_action_button(id: impl Into<ElementId>, cx: &App) -
 fn surface_colors_for_theme(theme: &Theme) -> SurfaceColors {
     let file_list = theme.table;
     let sidebar = theme.tab_bar;
+    let tab_active = theme.title_bar;
     let (sidebar_section_header, icon_rail) = if theme.is_dark() {
         (sidebar.lighten(0.25), sidebar.lighten(0.35))
     } else {
@@ -208,8 +261,18 @@ fn surface_colors_for_theme(theme: &Theme) -> SurfaceColors {
     SurfaceColors {
         icon_rail,
         sidebar_section_header,
+        tab_bar: sidebar_section_header,
+        tab_active,
         sidebar,
         file_list,
+    }
+}
+
+fn tab_hover_bg_for_theme(theme: &Theme, tab_bar_bg: Hsla) -> Hsla {
+    if theme.is_dark() {
+        tab_bar_bg.lighten(0.35)
+    } else {
+        tab_bar_bg.darken(0.05)
     }
 }
 
@@ -248,7 +311,9 @@ fn chip_hover_bg(cx: &App) -> Hsla {
 
 #[cfg(test)]
 mod tests {
-    use super::{rail_active_bg, rail_hover_bg, section_header_hover_bg, surface_colors};
+    use super::{
+        rail_active_bg, rail_hover_bg, section_header_hover_bg, surface_colors, tab_hover_bg,
+    };
     use gpui_kit::TestAppContext;
     use gpui_kit::component::{ActiveTheme as _, Theme, ThemeMode};
 
@@ -327,6 +392,27 @@ mod tests {
             assert_ne!(rail_active, surfaces.icon_rail);
             assert!(rail_active.a > 0.0);
 
+            assert_eq!(surfaces.tab_bar, surfaces.sidebar_section_header);
+            assert_eq!(surfaces.tab_active, theme.title_bar);
+            assert!(
+                surfaces.tab_active.l > surfaces.tab_bar.l,
+                "light mode expected tab_active ({}) brighter than tab_bar ({})",
+                surfaces.tab_active.l,
+                surfaces.tab_bar.l
+            );
+            assert!(
+                (surfaces.tab_active.l - surfaces.tab_bar.l) >= 0.03,
+                "light mode tab_active/tab_bar delta too small: {}",
+                surfaces.tab_active.l - surfaces.tab_bar.l
+            );
+            let inactive_tab_hover = tab_hover_bg(cx);
+            assert_ne!(inactive_tab_hover, surfaces.tab_bar);
+            assert!(
+                (surfaces.tab_bar.l - inactive_tab_hover.l) >= 0.03,
+                "light mode tab hover delta too small: {}",
+                surfaces.tab_bar.l - inactive_tab_hover.l
+            );
+
             assert_ne!(surfaces.sidebar, theme.secondary);
             assert_ne!(surfaces.sidebar, theme.sidebar_border);
         });
@@ -394,6 +480,27 @@ mod tests {
             let rail_active = rail_active_bg(theme);
             assert_ne!(rail_active, surfaces.icon_rail);
             assert!(rail_active.a > 0.0);
+
+            assert_eq!(surfaces.tab_bar, surfaces.sidebar_section_header);
+            assert_eq!(surfaces.tab_active, theme.title_bar);
+            assert!(
+                surfaces.tab_active.l < surfaces.tab_bar.l,
+                "dark mode expected tab_active ({}) darker than tab_bar ({})",
+                surfaces.tab_active.l,
+                surfaces.tab_bar.l
+            );
+            assert!(
+                (surfaces.tab_bar.l - surfaces.tab_active.l) >= 0.02,
+                "dark mode tab_bar/tab_active delta too small: {}",
+                surfaces.tab_bar.l - surfaces.tab_active.l
+            );
+            let inactive_tab_hover = tab_hover_bg(cx);
+            assert_ne!(inactive_tab_hover, surfaces.tab_bar);
+            assert!(
+                (inactive_tab_hover.l - surfaces.tab_bar.l) >= 0.03,
+                "dark mode tab hover delta too small: {}",
+                inactive_tab_hover.l - surfaces.tab_bar.l
+            );
 
             assert_ne!(surfaces.sidebar, theme.secondary);
             assert_ne!(surfaces.sidebar, theme.sidebar_border);

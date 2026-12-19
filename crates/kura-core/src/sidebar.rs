@@ -5,13 +5,12 @@ use serde::{Deserialize, Serialize};
 pub enum SidebarSection {
     Workspaces,
     Bookmarks,
-    Tabs,
     Drives,
 }
 
 impl SidebarSection {
     /// All sidebar sections in top-to-bottom display order.
-    pub const ALL: [Self; 4] = [Self::Workspaces, Self::Bookmarks, Self::Tabs, Self::Drives];
+    pub const ALL: [Self; 3] = [Self::Workspaces, Self::Bookmarks, Self::Drives];
 }
 
 /// Per-section visibility flags for Kura's left sidebar panel.
@@ -22,8 +21,6 @@ pub struct SidebarVisibility {
     #[serde(default = "default_true")]
     pub bookmarks: bool,
     #[serde(default = "default_true")]
-    pub tabs: bool,
-    #[serde(default = "default_true")]
     pub drives: bool,
 }
 
@@ -33,7 +30,6 @@ impl SidebarVisibility {
         Self {
             workspaces: false,
             bookmarks: false,
-            tabs: false,
             drives: false,
         }
     }
@@ -43,14 +39,13 @@ impl SidebarVisibility {
         match section {
             SidebarSection::Workspaces => self.workspaces,
             SidebarSection::Bookmarks => self.bookmarks,
-            SidebarSection::Tabs => self.tabs,
             SidebarSection::Drives => self.drives,
         }
     }
 
     /// Returns `true` if at least one sidebar section is visible.
     pub const fn is_any_visible(&self) -> bool {
-        self.workspaces || self.bookmarks || self.tabs || self.drives
+        self.workspaces || self.bookmarks || self.drives
     }
 
     /// Updates visibility for a single section.
@@ -58,7 +53,6 @@ impl SidebarVisibility {
         match section {
             SidebarSection::Workspaces => self.workspaces = visible,
             SidebarSection::Bookmarks => self.bookmarks = visible,
-            SidebarSection::Tabs => self.tabs = visible,
             SidebarSection::Drives => self.drives = visible,
         }
     }
@@ -69,7 +63,6 @@ impl Default for SidebarVisibility {
         Self {
             workspaces: true,
             bookmarks: true,
-            tabs: true,
             drives: true,
         }
     }
@@ -197,17 +190,17 @@ mod tests {
         assert!(state.minimize_section(SidebarSection::Bookmarks));
         assert!(!state.minimize_section(SidebarSection::Bookmarks));
         assert!(!state.is_visible(SidebarSection::Bookmarks));
-        assert!(state.is_visible(SidebarSection::Tabs));
+        assert!(state.is_visible(SidebarSection::Workspaces));
         assert!(state.is_visible(SidebarSection::Drives));
         assert!(state.is_any_visible());
 
         state.toggle_section(SidebarSection::Drives);
         assert!(!state.is_visible(SidebarSection::Drives));
-        assert!(state.is_visible(SidebarSection::Tabs));
+        assert!(state.is_visible(SidebarSection::Workspaces));
 
         state.toggle_section(SidebarSection::Bookmarks);
         assert!(state.is_visible(SidebarSection::Bookmarks));
-        assert!(state.is_visible(SidebarSection::Tabs));
+        assert!(state.is_visible(SidebarSection::Workspaces));
         assert!(!state.is_visible(SidebarSection::Drives));
     }
 
@@ -223,8 +216,8 @@ mod tests {
 
         state.toggle_all();
         assert_eq!(state.visibility(), before_collapse);
+        assert!(state.is_visible(SidebarSection::Workspaces));
         assert!(state.is_visible(SidebarSection::Bookmarks));
-        assert!(state.is_visible(SidebarSection::Tabs));
         assert!(!state.is_visible(SidebarSection::Drives));
     }
 
@@ -245,22 +238,22 @@ mod tests {
         let mut state = SidebarState::default();
         state.minimize_section(SidebarSection::Drives);
 
-        // Collapse all: remembers (Bookmarks, Tabs)
+        // Collapse all: remembers (Workspaces, Bookmarks)
         state.toggle_all();
         assert!(!state.is_any_visible());
 
-        // Manually open only Tabs: clears stale (Bookmarks, Tabs) snapshot
-        state.toggle_section(SidebarSection::Tabs);
+        // Manually open only Workspaces: clears stale (Workspaces, Bookmarks) snapshot
+        state.toggle_section(SidebarSection::Workspaces);
+        assert!(state.is_visible(SidebarSection::Workspaces));
         assert!(!state.is_visible(SidebarSection::Bookmarks));
-        assert!(state.is_visible(SidebarSection::Tabs));
         assert!(!state.is_visible(SidebarSection::Drives));
 
-        // Collapse all and restore again: restores only Tabs
+        // Collapse all and restore again: restores only Workspaces
         state.toggle_all();
         assert!(!state.is_any_visible());
         state.toggle_all();
+        assert!(state.is_visible(SidebarSection::Workspaces));
         assert!(!state.is_visible(SidebarSection::Bookmarks));
-        assert!(state.is_visible(SidebarSection::Tabs));
         assert!(!state.is_visible(SidebarSection::Drives));
     }
 
@@ -269,12 +262,10 @@ mod tests {
         let json = r#"{
             "workspaces": false,
             "bookmarks": false,
-            "tabs": false,
             "drives": false,
             "restore_snapshot": {
                 "workspaces": false,
                 "bookmarks": false,
-                "tabs": false,
                 "drives": false
             }
         }"#;
@@ -300,11 +291,9 @@ mod tests {
         // Stale snapshot in hand-edited JSON while visible is dropped on load
         let with_stale = r#"{
             "bookmarks": true,
-            "tabs": true,
             "drives": false,
             "restore_snapshot": {
                 "bookmarks": true,
-                "tabs": false,
                 "drives": false
             }
         }"#;
@@ -322,7 +311,6 @@ mod tests {
             serde_json::from_str(r#"{"drives": false}"#).expect("parse partial sidebar json");
         assert!(parsed.is_visible(SidebarSection::Workspaces));
         assert!(parsed.is_visible(SidebarSection::Bookmarks));
-        assert!(parsed.is_visible(SidebarSection::Tabs));
         assert!(!parsed.is_visible(SidebarSection::Drives));
     }
 
@@ -336,8 +324,10 @@ mod tests {
         let parsed: SidebarState = serde_json::from_str(legacy).expect("parse legacy sidebar json");
         assert!(parsed.is_visible(SidebarSection::Workspaces));
         assert!(parsed.is_visible(SidebarSection::Bookmarks));
-        assert!(!parsed.is_visible(SidebarSection::Tabs));
         assert!(parsed.is_visible(SidebarSection::Drives));
+
+        let serialized = serde_json::to_string(&parsed).expect("serialize migrated sidebar");
+        assert!(!serialized.contains("tabs"));
 
         let legacy_collapsed = r#"{
             "bookmarks": false,
@@ -359,5 +349,66 @@ mod tests {
         assert!(!parsed_collapsed.is_any_visible());
         parsed_collapsed.toggle_all();
         assert_eq!(parsed_collapsed.visibility(), SidebarVisibility::default());
+    }
+
+    #[test]
+    fn legacy_sidebar_json_with_tabs_ignores_tabs_and_clears_tabs_only_snapshot() {
+        let legacy_partial = r#"{
+            "workspaces": true,
+            "bookmarks": false,
+            "tabs": true,
+            "drives": false
+        }"#;
+        let parsed: SidebarState =
+            serde_json::from_str(legacy_partial).expect("parse legacy partial sidebar json");
+        assert!(parsed.is_visible(SidebarSection::Workspaces));
+        assert!(!parsed.is_visible(SidebarSection::Bookmarks));
+        assert!(!parsed.is_visible(SidebarSection::Drives));
+
+        let reserialized = serde_json::to_string(&parsed).expect("serialize sidebar state");
+        assert!(!reserialized.contains("tabs"));
+
+        // Collapsed state whose snapshot only had legacy `tabs: true` falls back to default on toggle_all.
+        let legacy_tabs_only_snapshot = r#"{
+            "workspaces": false,
+            "bookmarks": false,
+            "tabs": false,
+            "drives": false,
+            "restore_snapshot": {
+                "workspaces": false,
+                "bookmarks": false,
+                "tabs": true,
+                "drives": false
+            }
+        }"#;
+        let mut collapsed: SidebarState = serde_json::from_str(legacy_tabs_only_snapshot)
+            .expect("parse legacy tabs-only snapshot");
+        assert!(!collapsed.is_any_visible());
+        assert_eq!(collapsed.restore_snapshot, None);
+        collapsed.toggle_all();
+        assert_eq!(collapsed.visibility(), SidebarVisibility::default());
+
+        // Collapsed state whose snapshot still has a valid section preserves that subset without `tabs`.
+        let legacy_mixed_snapshot = r#"{
+            "workspaces": false,
+            "bookmarks": false,
+            "tabs": false,
+            "drives": false,
+            "restore_snapshot": {
+                "workspaces": false,
+                "bookmarks": true,
+                "tabs": true,
+                "drives": false
+            }
+        }"#;
+        let mut mixed: SidebarState =
+            serde_json::from_str(legacy_mixed_snapshot).expect("parse legacy mixed snapshot");
+        assert!(!mixed.is_any_visible());
+        let mixed_json = serde_json::to_string(&mixed).expect("serialize mixed snapshot");
+        assert!(!mixed_json.contains("tabs"));
+        mixed.toggle_all();
+        assert!(!mixed.is_visible(SidebarSection::Workspaces));
+        assert!(mixed.is_visible(SidebarSection::Bookmarks));
+        assert!(!mixed.is_visible(SidebarSection::Drives));
     }
 }

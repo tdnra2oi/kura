@@ -7,9 +7,10 @@ Designed to avoid scattered file explorer windows and organize folders by work c
 ## Features
 
 - Multiple `Workspaces` to organize and switch independent sets of `Bookmarks` and `Tabs` per task (create with `+ New`, inline rename, and delete with last-workspace protection)
-- Left vertical sidebar separated into `Workspaces`, `Bookmarks` (fixed folder shortcuts), `Tabs` (state-preserving browsing tabs), and shared `Drives`
-- Far-left vertical icon rail to minimize `Workspaces`, `Bookmarks`, `Tabs`, and `Drives` individually or collapse the entire sidebar for full-width browsing
-- Toolbar `Bookmark` / `Bookmarked` toggle for the active folder, tab close (`×`) with last-tab protection, explicit `+ Tab`, and duplicate tab prevention (focusing an already-open folder instead of spawning another tab)
+- Horizontal tab bar at the top of the main area (directly above the toolbar) with tab switching, close (`×`) with last-tab protection, explicit `+ Tab`, duplicate tab prevention (focusing an already-open folder instead of spawning another tab), shrink-to-fit / horizontal scroll overflow, and an all-tabs dropdown menu (`▾`)
+- Left vertical sidebar separated into `Workspaces`, `Bookmarks` (fixed folder shortcuts), and shared `Drives`
+- Far-left vertical icon rail to minimize `Workspaces`, `Bookmarks`, and `Drives` individually or collapse the entire sidebar for full-width browsing while keeping the horizontal tab bar accessible
+- Toolbar `Bookmark` / `Bookmarked` toggle for the active folder
 - Automatic multi-workspace session save and restore across restarts (including sidebar visibility state)
 - Virtualized 4-column file list (`Type`, `Name`, `Modified`, `Size`) with double-click folder navigation and opening files in the OS default app
 - Back / Forward / Up history, clickable breadcrumbs, manual refresh, and quick drive switching

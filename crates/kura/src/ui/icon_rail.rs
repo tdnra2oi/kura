@@ -81,7 +81,6 @@ fn section_rail_glyph(section: SidebarSection) -> &'static str {
     match section {
         SidebarSection::Workspaces => "W",
         SidebarSection::Bookmarks => "★",
-        SidebarSection::Tabs => "T",
         SidebarSection::Drives => "D",
     }
 }
@@ -94,7 +93,6 @@ fn section_rail_id(section: SidebarSection) -> &'static str {
     match section {
         SidebarSection::Workspaces => "rail-toggle-workspaces",
         SidebarSection::Bookmarks => "rail-toggle-bookmarks",
-        SidebarSection::Tabs => "rail-toggle-tabs",
         SidebarSection::Drives => "rail-toggle-drives",
     }
 }
@@ -105,8 +103,6 @@ fn section_rail_aria_label(section: SidebarSection, visible: bool) -> &'static s
         (SidebarSection::Workspaces, false) => "Show Workspaces",
         (SidebarSection::Bookmarks, true) => "Hide Bookmarks",
         (SidebarSection::Bookmarks, false) => "Show Bookmarks",
-        (SidebarSection::Tabs, true) => "Hide Tabs",
-        (SidebarSection::Tabs, false) => "Show Tabs",
         (SidebarSection::Drives, true) => "Hide Drives",
         (SidebarSection::Drives, false) => "Show Drives",
     }
@@ -160,8 +156,9 @@ mod tests {
             assert!(window.find("sidebar-panel").visible());
             assert!(window.find("sidebar-workspaces-heading").visible());
             assert!(window.find("sidebar-bookmarks-heading").visible());
-            assert!(window.find("sidebar-tabs-heading").visible());
             assert!(window.find("sidebar-drives-heading").visible());
+            assert!(window.try_find("rail-toggle-tabs").is_none());
+            assert!(window.try_find("sidebar-tabs-heading").is_none());
             assert!(window.find_by_label("Hide Workspaces").visible());
             assert!(window.find_by_label("Hide Bookmarks").visible());
 
@@ -192,7 +189,7 @@ mod tests {
 
             assert!(!app.read(cx).sidebar.is_visible(SidebarSection::Bookmarks));
             assert!(window.try_find("sidebar-bookmarks-heading").is_none());
-            assert!(window.find("sidebar-tabs-heading").visible());
+            assert!(window.find("sidebar-workspaces-heading").visible());
             assert!(window.find("sidebar-drives-heading").visible());
             assert!(window.find_by_label("Show Bookmarks").visible());
             assert_eq!(saved_sessions.borrow().len(), 3);
@@ -211,17 +208,6 @@ mod tests {
             assert!(window.find_by_label("Hide Bookmarks").visible());
             assert_eq!(saved_sessions.borrow().len(), 4);
 
-            // Toggle Tabs off then back on via icon rail
-            window.click("rail-toggle-tabs", cx);
-            window.render_frame(cx);
-            assert!(window.try_find("sidebar-tabs-heading").is_none());
-            assert!(window.find("sidebar-bookmarks-heading").visible());
-            assert!(window.find("sidebar-drives-heading").visible());
-
-            window.click("rail-toggle-tabs", cx);
-            window.render_frame(cx);
-            assert!(window.find("sidebar-tabs-heading").visible());
-
             // Minimize Drives via header `−` then re-expand via icon rail
             window.click("sidebar-drives-minimize", cx);
             window.render_frame(cx);
@@ -231,7 +217,7 @@ mod tests {
             window.render_frame(cx);
             assert!(window.find("sidebar-drives-heading").visible());
 
-            assert_eq!(saved_sessions.borrow().len(), 8);
+            assert_eq!(saved_sessions.borrow().len(), 6);
             assert!(opened_files.borrow().is_empty());
         });
     }
@@ -258,12 +244,13 @@ mod tests {
                 "expected sidebar width ~{SIDEBAR_PANEL_WIDTH}px, got {sidebar_w}px"
             );
 
-            // Collapse all via rail bottom button -> sidebar disappears and main content gains full sidebar width
+            // Collapse all via rail bottom button -> sidebar disappears and main content + tab-bar gain full width
             window.click("rail-toggle-all", cx);
             window.render_frame(cx);
 
             assert!(window.find("icon-rail").visible());
             assert!(window.try_find("sidebar-panel").is_none());
+            assert!(window.find("tab-bar").visible());
             assert!(window.find_by_label("Restore sidebar sections").visible());
 
             let main_w_collapsed = f32::from(window.find("main-content").bounds().size.width);
@@ -274,12 +261,12 @@ mod tests {
             );
 
             // Re-expanding a single section from all-minimized restores sidebar panel with only that section
-            window.click("rail-toggle-tabs", cx);
+            window.click("rail-toggle-bookmarks", cx);
             window.render_frame(cx);
 
             assert!(window.find("sidebar-panel").visible());
-            assert!(window.try_find("sidebar-bookmarks-heading").is_none());
-            assert!(window.find("sidebar-tabs-heading").visible());
+            assert!(window.try_find("sidebar-workspaces-heading").is_none());
+            assert!(window.find("sidebar-bookmarks-heading").visible());
             assert!(window.try_find("sidebar-drives-heading").is_none());
             let main_w_after_single = f32::from(window.find("main-content").bounds().size.width);
             assert!(
@@ -288,10 +275,11 @@ mod tests {
             );
 
             // Minimizing the final remaining section individually also hides sidebar-panel
-            window.click("sidebar-tabs-minimize", cx);
+            window.click("sidebar-bookmarks-minimize", cx);
             window.render_frame(cx);
 
             assert!(window.try_find("sidebar-panel").is_none());
+            assert!(window.find("tab-bar").visible());
             let main_w_after_manual_all =
                 f32::from(window.find("main-content").bounds().size.width);
             assert!(
@@ -312,7 +300,7 @@ mod tests {
             open_test_app_with_session(cx, sample_session(dir.path()), sample_drives());
 
         vcx.update(|window, cx| {
-            // Hide Drives so active subset is (Bookmarks, Tabs)
+            // Hide Drives so active subset is (Workspaces, Bookmarks)
             window.click("sidebar-drives-minimize", cx);
             window.render_frame(cx);
             assert!(window.try_find("sidebar-drives-heading").is_none());
@@ -322,20 +310,18 @@ mod tests {
             window.render_frame(cx);
             assert!(window.try_find("sidebar-panel").is_none());
 
-            // Restore all -> Bookmarks and Tabs return, Drives stays hidden
+            // Restore all -> Workspaces and Bookmarks return, Drives stays hidden
             window.click("rail-toggle-all", cx);
             window.render_frame(cx);
             assert!(window.find("sidebar-panel").visible());
+            assert!(window.find("sidebar-workspaces-heading").visible());
             assert!(window.find("sidebar-bookmarks-heading").visible());
-            assert!(window.find("sidebar-tabs-heading").visible());
             assert!(window.try_find("sidebar-drives-heading").is_none());
 
-            // Manually minimize remaining sections one by one -> restore button expands all 4
+            // Manually minimize remaining sections one by one -> restore button expands all 3
             window.click("sidebar-workspaces-minimize", cx);
             window.render_frame(cx);
             window.click("sidebar-bookmarks-minimize", cx);
-            window.render_frame(cx);
-            window.click("sidebar-tabs-minimize", cx);
             window.render_frame(cx);
             assert!(window.try_find("sidebar-panel").is_none());
 
@@ -343,28 +329,21 @@ mod tests {
             window.render_frame(cx);
             assert!(window.find("sidebar-workspaces-heading").visible());
             assert!(window.find("sidebar-bookmarks-heading").visible());
-            assert!(window.find("sidebar-tabs-heading").visible());
             assert!(window.find("sidebar-drives-heading").visible());
-            assert_eq!(saved_sessions.borrow().len(), 7);
+            assert_eq!(saved_sessions.borrow().len(), 6);
             assert!(opened_files.borrow().is_empty());
         });
     }
 
     #[gpui_kit::test]
-    fn drives_stays_bottom_anchored_when_tabs_or_bookmarks_and_tabs_are_hidden(
-        cx: &mut TestAppContext,
-    ) {
+    fn drives_stays_bottom_anchored_when_upper_sections_are_hidden(cx: &mut TestAppContext) {
         let dir = TempFixtureDir::new("rail_drives_bottom");
         let (_app, saved_sessions, opened_files, mut vcx) =
             open_test_app_with_session(cx, sample_session(dir.path()), sample_drives());
 
         vcx.update(|window, cx| {
-            // Hide Tabs only (Bookmarks + Drives visible)
-            window.click("sidebar-tabs-minimize", cx);
-            window.render_frame(cx);
-
+            // Workspaces + Bookmarks + Drives visible
             assert!(window.find("sidebar-bookmarks-section").visible());
-            assert!(window.try_find("sidebar-tabs-section").is_none());
             assert!(window.find("sidebar-drives-section").visible());
 
             let panel_bottom = f32::from(window.find("sidebar-panel").bounds().bottom());
@@ -383,7 +362,7 @@ mod tests {
                 "expected Drives to stay at bottom below spacer rather than floating up under Bookmarks (bookmarks_bottom={bookmarks_bottom}px, drives_top={drives_top}px)"
             );
 
-            // Also hide Workspaces and Bookmarks (only Drives visible) -> Drives must STILL stay pinned to bottom
+            // Hide Workspaces and Bookmarks (only Drives visible) -> Drives must STILL stay pinned to bottom
             window.click("sidebar-workspaces-minimize", cx);
             window.render_frame(cx);
             window.click("sidebar-bookmarks-minimize", cx);
@@ -391,7 +370,6 @@ mod tests {
 
             assert!(window.try_find("sidebar-workspaces-section").is_none());
             assert!(window.try_find("sidebar-bookmarks-section").is_none());
-            assert!(window.try_find("sidebar-tabs-section").is_none());
             assert!(window.find("sidebar-drives-section").visible());
 
             let drives_only_bounds = window.find("sidebar-drives-section").bounds();
@@ -405,7 +383,7 @@ mod tests {
                 drives_only_top > 400.0,
                 "expected Drives-only footer near bottom of 760px window, got top={drives_only_top}px"
             );
-            assert_eq!(saved_sessions.borrow().len(), 3);
+            assert_eq!(saved_sessions.borrow().len(), 2);
             assert!(opened_files.borrow().is_empty());
         });
     }
@@ -418,7 +396,7 @@ mod tests {
         let (_app1, saved_sessions_1, opened_files_1, mut vcx1) =
             open_test_app_with_session(cx, sample_session(dir.path()), sample_drives());
 
-        // Session 1: hide Bookmarks and Drives, leaving only Tabs
+        // Session 1: hide Bookmarks and Drives, leaving only Workspaces
         vcx1.update(|window, cx| {
             window.click("sidebar-bookmarks-minimize", cx);
             window.render_frame(cx);
@@ -432,7 +410,7 @@ mod tests {
             .expect("partial session saved")
             .clone();
 
-        // Also capture an all-minimized session (with snapshot of Tabs-only)
+        // Also capture an all-minimized session (with snapshot of Workspaces-only)
         vcx1.update(|window, cx| {
             window.click("rail-toggle-all", cx);
             window.render_frame(cx);
@@ -443,19 +421,19 @@ mod tests {
             .expect("collapsed session saved")
             .clone();
 
-        // Restart 1: partial state restores Tabs only
+        // Restart 1: partial state restores Workspaces only
         let (_app2, saved_sessions_2, opened_files_2, mut vcx2) =
             open_test_app_with_session(cx, saved_partial, sample_drives());
         vcx2.update(|window, _cx| {
             assert!(window.find("sidebar-panel").visible());
+            assert!(window.find("sidebar-workspaces-heading").visible());
             assert!(window.try_find("sidebar-bookmarks-heading").is_none());
-            assert!(window.find("sidebar-tabs-heading").visible());
             assert!(window.try_find("sidebar-drives-heading").is_none());
             assert!(saved_sessions_2.borrow().is_empty());
             assert!(opened_files_2.borrow().is_empty());
         });
 
-        // Restart 2: all-minimized state restores hidden sidebar and expands Tabs-only on restore click
+        // Restart 2: all-minimized state restores hidden sidebar and expands Workspaces-only on restore click
         let (_app3, saved_sessions_3, opened_files_3, mut vcx3) =
             open_test_app_with_session(cx, saved_collapsed, sample_drives());
         vcx3.update(|window, cx| {
@@ -471,8 +449,8 @@ mod tests {
             window.render_frame(cx);
 
             assert!(window.find("sidebar-panel").visible());
+            assert!(window.find("sidebar-workspaces-heading").visible());
             assert!(window.try_find("sidebar-bookmarks-heading").is_none());
-            assert!(window.find("sidebar-tabs-heading").visible());
             assert!(window.try_find("sidebar-drives-heading").is_none());
             assert_eq!(saved_sessions_3.borrow().len(), 1);
             assert!(opened_files_3.borrow().is_empty());
