@@ -1,5 +1,6 @@
 pub mod app;
 mod file_list;
+mod folder_tree;
 mod icon_rail;
 mod sidebar;
 mod tab_bar;

@@ -14,7 +14,8 @@ flowchart LR
         App["ui/app.rs (KuraApp: 状態・ルート描画・ステータスバー)"]
         IconRail["ui/icon_rail.rs (左端アイコンレール・個別／一括開閉)"]
         WorkspacesUI["ui/workspaces.rs (Workspaces セクション・インライン名前変更)"]
-        Sidebar["ui/sidebar.rs (サイドバー共通ヘッダー・ブックマーク・ドライブ)"]
+        Sidebar["ui/sidebar.rs (サイドバー共通ヘッダー・ブックマーク・Folders・ドライブ)"]
+        FolderTreeUI["ui/folder_tree.rs (FolderTreePanel: 仮想スクロール対応フォルダツリー)"]
         TabBar["ui/tab_bar.rs (横タブバー・スクロール追従・全タブ一覧メニュー)"]
         Toolbar["ui/toolbar.rs (ナビゲーション・パンくず・ブックマーク・更新)"]
         FileList["ui/file_list.rs (ファイル一覧・DataTable / FileTableDelegate)"]
@@ -22,6 +23,7 @@ flowchart LR
         App --> IconRail
         App --> WorkspacesUI
         App --> Sidebar
+        App --> FolderTreeUI
         App --> TabBar
         App --> Toolbar
         App --> FileList
@@ -31,7 +33,9 @@ flowchart LR
         WorkspacesUI --> Theme
         Sidebar --> IconRail
         Sidebar --> WorkspacesUI
+        Sidebar --> FolderTreeUI
         Sidebar --> Theme
+        FolderTreeUI --> Theme
         TabBar --> Theme
         Toolbar --> Theme
         FileList --> Theme
@@ -40,10 +44,12 @@ flowchart LR
     subgraph Core["ロジック・データ層 (crates/kura-core/src/ · GPUI 非依存)"]
         WS["workspace.rs (Workspace / WorkspaceManager: 複数作業・ブックマーク・タブ・履歴)"]
         SidebarCore["sidebar.rs (SidebarSection / SidebarState: 開閉・復元状態)"]
+        FolderTreeCore["folder_tree.rs (FolderTree: 遅延読込・祖先自動展開・リフレッシュ)"]
         Session["session.rs (JSON 保存・復元・移行)"]
         Model["model.rs (WorkspaceId / TabId / Tab / FileEntry / フォルダ読込)"]
         WS --> Session
         WS --> Model
+        FolderTreeCore --> Model
         Session --> SidebarCore
         Session --> Model
     end
@@ -59,11 +65,13 @@ flowchart LR
     Logging --> Logs
     App --> WS
     App --> SidebarCore
+    FolderTreeUI --> FolderTreeCore
     App --> Session
     App --> Model
     App --> FS
     Session --> JSON
     Model --> FS
+    FolderTreeCore --> FS
 ```
 
 ### モジュール責務
@@ -75,10 +83,11 @@ flowchart LR
 | `src/main.rs` | ログ初期化の保持・`gpui-kit` の初期化（アセット登録・`gpui_kit::init`・OS 外観同期）と `Root` ラッパー付きメインウィンドウの生成 |
 | `src/logging.rs` | `tracing` subscriber 初期化（日次ファイル出力＋デバッグ時コンソール併用）、`WorkerGuard` 管理、`std::panic::set_hook` による未捕捉パニック記録 |
 | `src/ui.rs` | `crate::ui` モジュール定義 |
-| `src/ui/app.rs` | `KuraApp` の状態管理（`WorkspaceManager`・`WorkspaceNameEditor`・`SidebarState`・`tab_bar_scroll`）・OS 外観変更の追従・`TableEvent` 購読とファイル起動・セッション永続化連携・ステータスバー描画・ルート `Render` 実装（横タブバー → ツールバー → ファイル一覧 → ステータスバー） |
+| `src/ui/app.rs` | `KuraApp` の状態管理（`WorkspaceManager`・`WorkspaceNameEditor`・`SidebarState`・`tab_bar_scroll`・`folder_tree`）・OS 外観変更の追従・`TableEvent` / `FolderTreeEvent` 購読とファイル起動・セッション永続化連携・ステータスバー描画・ルート `Render` 実装（横タブバー → ツールバー → ファイル一覧 → ステータスバー） |
 | `src/ui/icon_rail.rs` | ウィンドウ左端の縦アイコンレール（各セクションの個別トグル・一括最小化／復元）と暫定アイコン記号の描画・入力処理 |
 | `src/ui/workspaces.rs` | `Workspaces` セクション（切替・`+ New`・削除・行ダブルクリック／編集ボタン）および一時編集状態 `WorkspaceNameEditor`（`gpui-kit` `Input` によるインライン名前変更）の描画・入力処理 |
-| `src/ui/sidebar.rs` | 左サイドバー（`Workspaces` / `Bookmarks` / `Drives`）の各セクション表示制御・共通パネルヘッダーバー・最小化ボタンおよびブックマーク行・共有ドライブチップの描画・入力処理 |
+| `src/ui/sidebar.rs` | 左サイドバー（`Workspaces` / `Bookmarks` / `Folders` / `Drives`）の各セクション表示制御・共通パネルヘッダーバー・最小化ボタンおよびブックマーク行・共有ドライブチップの描画・入力処理 |
+| `src/ui/folder_tree.rs` | `Folders` セクション専用 View `Entity<FolderTreePanel>`（`gpui_kit::base::Tree` + `TreeState` + `ScrollableElement::vertical_scrollbar` による仮想スクロール・展開矢印とフォルダ名クリックの分離・アクティブタブ自動追従） |
 | `src/ui/tab_bar.rs` | メイン領域最上部の横タブバー（`gpui_kit::base::{Tabs, Tab}` + `ScrollableMask::vertical_wheel` によるタブ切替・閉じる・`+ Tab`・均等縮小／横スクロール・アクティブタブ自動追従・`▾` 全タブ一覧メニュー）の描画・入力処理 |
 | `src/ui/toolbar.rs` | 履歴ナビゲーション・パンくず・現在フォルダのブックマーク切替・更新ボタンの描画・入力処理（アクティブタブと同一サーフェスで接続） |
 | `src/ui/file_list.rs` | `FileTableDelegate` 実装と `gpui-kit` `DataTable`（`TableState`）による 4 列ファイル一覧・空／エラー表示・行内 `+Tab` アクションの描画 |
@@ -90,8 +99,9 @@ flowchart LR
 | :--- | :--- |
 | `src/lib.rs` | `kura-core` ライブラリクレートの公開モジュール定義 |
 | `src/workspace.rs` | 複数 Workspace 管理（`WorkspaceManager`：一意な `WorkspaceId` / `TabId` 採番、作成・名前変更・削除・最後の 1 Workspace 保護、アクティブ切替）および個別 `Workspace` のブックマーク／タブ／履歴管理と単体テスト |
-| `src/sidebar.rs` | サイドバー各セクション（`SidebarSection`：`Workspaces` / `Bookmarks` / `Drives`）の表示状態および一括最小化／復元スナップショット管理（`SidebarState`）と単体テスト |
-| `src/session.rs` | 複数 Workspace セッション（`workspaces` / `active_workspace_index` / `sidebar`）の JSON シリアライズ／デシリアライズ、単一 Workspace 形式および旧形式（`pinned` / `home_path` や `sidebar.workspaces` 欠落）からのマイグレーション、初回起動時・破損時のフォールバック生成 |
+| `src/sidebar.rs` | サイドバー各セクション（`SidebarSection`：`Workspaces` / `Bookmarks` / `Folders` / `Drives`）の表示状態および一括最小化／復元スナップショット管理（`SidebarState`）と単体テスト |
+| `src/folder_tree.rs` | フォルダツリー状態管理（`FolderTree` / `FolderNode` / `VisibleFolderNode`：ドライブ一覧ルート構築、純粋オンデマンド遅延読込、アクセス拒否スキップ、祖先自動展開 `reveal_path`、展開ノード再読込）と単体テスト |
+| `src/session.rs` | 複数 Workspace セッション（`workspaces` / `active_workspace_index` / `sidebar`）の JSON シリアライズ／デシリアライズ、単一 Workspace 形式および旧形式（`pinned` / `home_path` や `sidebar.workspaces`・`sidebar.folders` 欠落）からのマイグレーション、初回起動時・破損時のフォールバック生成 |
 | `src/model.rs` | ドメイン型（`WorkspaceId`, `TabId`, `Tab`, `FileEntry`）、Windows ドライブ検出、ディレクトリ読込・ソート、パンくず生成、パス正規化・比較 |
 
 ---
@@ -101,15 +111,15 @@ flowchart LR
 * **依存方向の制限**: `crates/kura-core/`（`kura-core` クレート）は `gpui` / `gpui-kit` に依存せず、`kura` → `kura-core` の単方向依存のみを Cargo Workspace のクレート境界で強制する（GUI なしで高速にテスト可能にするため）。
 * **コア不変条件**:
   * `WorkspaceManager` は常に 1 つ以上の `Workspace` を保持し、最後の 1 Workspace は削除できない。`WorkspaceId` と `TabId` は全 Workspace を通じて一意に採番し、Workspace 切替時も非アクティブ Workspace のタブ現在地・履歴スタック・ブックマークを保持する。
-  * `Drives` は全 Workspace 共通のリソースとして扱い、クリック時は現在アクティブな Workspace に対して `open_or_focus_path` を実行する。
+  * `Drives` および `Folders` ツリーは全 Workspace 共通のリソースとして扱い、`Drives` クリック時は現在アクティブな Workspace に対して `open_or_focus_path` を、`Folders` 行クリック時はアクティブタブに対して `navigate_active` を実行する。`Folders` セクション最小化中は自動 `reveal` を抑制し、再展開時に現在のアクティブパスへ即座に同期する。
   * 各 Workspace 内で `Bookmarks`（固定フォルダショートカット）と `Tabs`（作業状態を保持するタブ）を独立管理し、ブックマーク削除は開いているタブを閉じない。
   * 同一パスは既存タブへフォーカス移動し、明示的な `+ Tab` 操作以外で重複タブを作らない（ブックマーククリック時も現在タブを上書きせず、既存タブへフォーカスまたは新規タブを作成する）。
   * すべてのタブを通常タブとして統一し、各 Workspace の最後の 1 タブのみ閉じられない。
 * **永続化境界**:
   * 複数 Workspace 構成・アクティブ選択・サイドバー表示状態（`workspaces`, `active_workspace_index`, `sidebar`）は `%APPDATA%\kura\session.json` へ保存し、履歴スタック（`back_stack`, `forward_stack`）およびランタイム ID は揮発データとして保存しない。
-  * 単一 Workspace 形式（`bookmarks` / `tabs` / `active_index`）および旧形式（`pinned` / `home_path`）の `session.json` を読み込む際は、`Default` Workspace へ安全にマイグレーションしつつ、欠落した `sidebar.workspaces` は `true` として復元する（`pinned: true` タブの `home_path` または `current_path` を `bookmarks` へ移行し、開いていたタブは通常タブとして復元する）。旧形式に含まれる `sidebar.tabs` および `sidebar.restore_snapshot.tabs` キーはデシリアライズ時に無視し、再保存時には出力しない。
+  * 単一 Workspace 形式（`bookmarks` / `tabs` / `active_index`）および旧形式（`pinned` / `home_path`）の `session.json` を読み込む際は、`Default` Workspace へ安全にマイグレーションしつつ、欠落した `sidebar.workspaces` および `sidebar.folders` は `true` として復元する（`pinned: true` タブの `home_path` または `current_path` を `bookmarks` へ移行し、開いていたタブは通常タブとして復元する）。旧形式に含まれる `sidebar.tabs` および `sidebar.restore_snapshot.tabs` キーはデシリアライズ時に無視し、再保存時には出力しない。
   * セッションファイル欠損・JSON 破損・有効 Workspace 欠落時は存在する標準フォルダを初期ブックマークおよび初期タブ（先頭 1 タブ）として持つ `Default` Workspace を生成して安全に起動する。
-* **描画パフォーマンス**: ファイル一覧は `gpui-kit`（`gpui-component`）の仮想スクロール対応 `DataTable`（`TableState<FileTableDelegate>`・`Size::Small` 行高 `30px` 固定）を用い、可視範囲の行・列のみを描画する。
+* **描画パフォーマンス**: ファイル一覧は `gpui-kit`（`gpui-component`）の仮想スクロール対応 `DataTable`（`TableState<FileTableDelegate>`・`Size::Small` 行高 `30px` 固定）を用い、左サイドバーの `Folders` ツリーは `gpui_kit::base::Tree` + `TreeState`（`uniform_list` 仮想スクロール・行高 `26px` 固定・`ScrollableElement::vertical_scrollbar`）と純粋オンデマンド遅延読み込み（1 階層先読みなし）を組み合わせて可視範囲のみを描画する。
 * **ログ基盤と運用方針**:
   * **保存先とローテーション**: `%LOCALAPPDATA%\kura\logs\kura.YYYY-MM-DD.log`（UTC 日付による日次ローテーション、最大 14 ファイル保持、`KURA_LOG_DIR` で上書き可）へ `non_blocking` で出力し、デバッグビルドでは `stderr` 出力も併用する。`WorkerGuard` は `main` 終了まで保持し、ディレクトリ作成や初期化に失敗してもアプリ起動を妨げず安全にフォールバックする。
   * **フィルタとタイムスタンプ**: 既定 `EnvFilter` は `warn,kura=info,kura_core=info`（`RUST_LOG` で上書き可）とし、`tracing-log` ブリッジ経由で GPUI 等依存クレートの `log` 出力も集約する。タイムスタンプはローカル時刻（ミリ秒・タイムゾーンオフセット付き ISO 8601）を使用する。

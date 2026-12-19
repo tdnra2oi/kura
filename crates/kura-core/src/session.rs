@@ -504,6 +504,7 @@ mod tests {
             sidebar: SidebarState::new(SidebarVisibility {
                 workspaces: true,
                 bookmarks: false,
+                folders: true,
                 drives: true,
             }),
         };
@@ -582,6 +583,7 @@ mod tests {
 
         assert!(loaded.sidebar.is_visible(SidebarSection::Workspaces));
         assert!(loaded.sidebar.is_visible(SidebarSection::Bookmarks));
+        assert!(loaded.sidebar.is_visible(SidebarSection::Folders));
         assert!(loaded.sidebar.is_visible(SidebarSection::Drives));
 
         save_session_to(&session_path, &loaded).expect("re-save migrated v1 session");
@@ -880,6 +882,7 @@ mod tests {
         let mut partial_sidebar = SidebarState::new(SidebarVisibility {
             workspaces: true,
             bookmarks: false,
+            folders: true,
             drives: false,
         });
         let expected_partial = single_ws_session(
@@ -920,6 +923,7 @@ mod tests {
                 .sidebar
                 .is_visible(SidebarSection::Bookmarks)
         );
+        assert!(loaded_collapsed.sidebar.is_visible(SidebarSection::Folders));
         assert!(!loaded_collapsed.sidebar.is_visible(SidebarSection::Drives));
     }
 
@@ -976,6 +980,7 @@ mod tests {
                 .is_visible(SidebarSection::Workspaces)
         );
         assert!(loaded_partial.sidebar.is_visible(SidebarSection::Bookmarks));
+        assert!(loaded_partial.sidebar.is_visible(SidebarSection::Folders));
         assert!(!loaded_partial.sidebar.is_visible(SidebarSection::Drives));
     }
 
@@ -1010,6 +1015,7 @@ mod tests {
         let loaded = load_session_from(&session_path);
         assert!(loaded.sidebar.is_visible(SidebarSection::Workspaces));
         assert!(!loaded.sidebar.is_visible(SidebarSection::Bookmarks));
+        assert!(loaded.sidebar.is_visible(SidebarSection::Folders));
         assert!(loaded.sidebar.is_visible(SidebarSection::Drives));
 
         save_session_to(&session_path, &loaded).expect("re-save session");
