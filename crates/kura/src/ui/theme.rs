@@ -2,7 +2,8 @@ use gpui_kit::component::{ActiveTheme as _, Colorize as _, Theme};
 use gpui_kit::prelude::*;
 use gpui_kit::{App, Div, ElementId, Hsla, Stateful, div, px};
 
-/// Three-tier background surface colors derived from `ActiveTheme`.
+/// Three-tier background surface colors derived from `ActiveTheme`, plus the
+/// sidebar section header band sitting between `sidebar` and `icon_rail`.
 ///
 /// Light mode steps darker outward from the primary file-list canvas; dark mode
 /// steps lighter outward so all three panes remain clearly distinct (including
@@ -10,6 +11,7 @@ use gpui_kit::{App, Div, ElementId, Hsla, Stateful, div, px};
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(super) struct SurfaceColors {
     pub(super) icon_rail: Hsla,
+    pub(super) sidebar_section_header: Hsla,
     pub(super) sidebar: Hsla,
     pub(super) file_list: Hsla,
 }
@@ -153,19 +155,69 @@ pub(super) fn rail_action_button(id: impl Into<ElementId>, cx: &App) -> Stateful
     rail_icon_button(id, false, cx)
 }
 
+/// Square ghost icon button inside a sidebar panel header bar (e.g. minimize `−`).
+pub(super) fn section_header_icon_button(id: impl Into<ElementId>, cx: &App) -> Stateful<Div> {
+    let theme = cx.theme();
+    let surfaces = surface_colors_for_theme(theme);
+    let hover_bg = section_header_hover_bg(theme, surfaces.sidebar_section_header);
+    let hover_fg = theme.sidebar_foreground;
+
+    div()
+        .id(id)
+        .w(px(22.0))
+        .h(px(22.0))
+        .rounded_sm()
+        .flex()
+        .items_center()
+        .justify_center()
+        .hover(move |s| s.bg(hover_bg).text_color(hover_fg))
+        .cursor_pointer()
+        .text_xs()
+        .text_color(theme.muted_foreground)
+}
+
+/// Compact chip action button inside a sidebar panel header bar (e.g. `+ Tab`).
+pub(super) fn section_header_action_button(id: impl Into<ElementId>, cx: &App) -> Stateful<Div> {
+    let theme = cx.theme();
+    let hover_bg = chip_hover_bg(cx);
+
+    div()
+        .id(id)
+        .h(px(22.0))
+        .px_1p5()
+        .rounded_sm()
+        .flex()
+        .items_center()
+        .justify_center()
+        .bg(theme.secondary)
+        .hover(move |s| s.bg(hover_bg))
+        .cursor_pointer()
+        .text_xs()
+        .text_color(theme.secondary_foreground)
+}
+
 fn surface_colors_for_theme(theme: &Theme) -> SurfaceColors {
     let file_list = theme.table;
     let sidebar = theme.tab_bar;
-    let icon_rail = if theme.is_dark() {
-        sidebar.lighten(0.35)
+    let (sidebar_section_header, icon_rail) = if theme.is_dark() {
+        (sidebar.lighten(0.25), sidebar.lighten(0.35))
     } else {
-        sidebar.darken(0.04)
+        (sidebar.darken(0.03), sidebar.darken(0.04))
     };
 
     SurfaceColors {
         icon_rail,
+        sidebar_section_header,
         sidebar,
         file_list,
+    }
+}
+
+fn section_header_hover_bg(theme: &Theme, header_bg: Hsla) -> Hsla {
+    if theme.is_dark() {
+        header_bg.lighten(0.45)
+    } else {
+        header_bg.darken(0.08)
     }
 }
 
@@ -196,7 +248,7 @@ fn chip_hover_bg(cx: &App) -> Hsla {
 
 #[cfg(test)]
 mod tests {
-    use super::{rail_active_bg, rail_hover_bg, surface_colors};
+    use super::{rail_active_bg, rail_hover_bg, section_header_hover_bg, surface_colors};
     use gpui_kit::TestAppContext;
     use gpui_kit::component::{ActiveTheme as _, Theme, ThemeMode};
 
@@ -206,7 +258,7 @@ mod tests {
     ) {
         cx.update(gpui_kit::init);
 
-        // Light mode: file_list > sidebar > icon_rail
+        // Light mode: file_list > sidebar > sidebar_section_header > icon_rail
         cx.update(|cx| {
             Theme::change(ThemeMode::Light, None, cx);
             let theme = cx.theme();
@@ -224,9 +276,15 @@ mod tests {
                 surfaces.sidebar.l
             );
             assert!(
-                surfaces.sidebar.l > surfaces.icon_rail.l,
-                "light mode expected sidebar ({}) brighter than icon_rail ({})",
+                surfaces.sidebar.l > surfaces.sidebar_section_header.l,
+                "light mode expected sidebar ({}) brighter than sidebar_section_header ({})",
                 surfaces.sidebar.l,
+                surfaces.sidebar_section_header.l
+            );
+            assert!(
+                surfaces.sidebar_section_header.l > surfaces.icon_rail.l,
+                "light mode expected sidebar_section_header ({}) brighter than icon_rail ({})",
+                surfaces.sidebar_section_header.l,
                 surfaces.icon_rail.l
             );
             assert!(
@@ -235,9 +293,26 @@ mod tests {
                 surfaces.file_list.l - surfaces.sidebar.l
             );
             assert!(
+                (surfaces.sidebar.l - surfaces.sidebar_section_header.l) >= 0.02,
+                "light mode sidebar/section_header delta too small: {}",
+                surfaces.sidebar.l - surfaces.sidebar_section_header.l
+            );
+            assert!(
+                (surfaces.sidebar_section_header.l - surfaces.icon_rail.l) >= 0.005,
+                "light mode section_header/icon_rail delta too small: {}",
+                surfaces.sidebar_section_header.l - surfaces.icon_rail.l
+            );
+            assert!(
                 (surfaces.sidebar.l - surfaces.icon_rail.l) >= 0.03,
                 "light mode sidebar/icon_rail delta too small: {}",
                 surfaces.sidebar.l - surfaces.icon_rail.l
+            );
+
+            let header_hover = section_header_hover_bg(theme, surfaces.sidebar_section_header);
+            assert!(
+                (surfaces.sidebar_section_header.l - header_hover.l) >= 0.04,
+                "light mode section header hover delta too small: {}",
+                surfaces.sidebar_section_header.l - header_hover.l
             );
 
             let rail_hover = rail_hover_bg(theme, surfaces.icon_rail);
@@ -256,7 +331,7 @@ mod tests {
             assert_ne!(surfaces.sidebar, theme.sidebar_border);
         });
 
-        // Dark mode: file_list < sidebar < icon_rail
+        // Dark mode: file_list < sidebar < sidebar_section_header < icon_rail
         cx.update(|cx| {
             Theme::change(ThemeMode::Dark, None, cx);
             let theme = cx.theme();
@@ -274,9 +349,15 @@ mod tests {
                 surfaces.sidebar.l
             );
             assert!(
-                surfaces.sidebar.l < surfaces.icon_rail.l,
-                "dark mode expected sidebar ({}) darker than icon_rail ({})",
+                surfaces.sidebar.l < surfaces.sidebar_section_header.l,
+                "dark mode expected sidebar ({}) darker than sidebar_section_header ({})",
                 surfaces.sidebar.l,
+                surfaces.sidebar_section_header.l
+            );
+            assert!(
+                surfaces.sidebar_section_header.l < surfaces.icon_rail.l,
+                "dark mode expected sidebar_section_header ({}) darker than icon_rail ({})",
+                surfaces.sidebar_section_header.l,
                 surfaces.icon_rail.l
             );
             assert!(
@@ -285,9 +366,21 @@ mod tests {
                 surfaces.sidebar.l - surfaces.file_list.l
             );
             assert!(
+                (surfaces.sidebar_section_header.l - surfaces.sidebar.l) >= 0.02,
+                "dark mode section_header/sidebar delta too small: {}",
+                surfaces.sidebar_section_header.l - surfaces.sidebar.l
+            );
+            assert!(
                 (surfaces.icon_rail.l - surfaces.sidebar.l) >= 0.03,
                 "dark mode icon_rail/sidebar delta too small: {}",
                 surfaces.icon_rail.l - surfaces.sidebar.l
+            );
+
+            let header_hover = section_header_hover_bg(theme, surfaces.sidebar_section_header);
+            assert!(
+                (header_hover.l - surfaces.sidebar_section_header.l) >= 0.04,
+                "dark mode section header hover delta too small: {}",
+                header_hover.l - surfaces.sidebar_section_header.l
             );
 
             let rail_hover = rail_hover_bg(theme, surfaces.icon_rail);

@@ -69,7 +69,7 @@ flowchart LR
 | `src/ui.rs` | `crate::ui` モジュール定義 |
 | `src/ui/app.rs` | `KuraApp` の状態管理（`Workspace`・`SidebarState`）・OS 外観変更の追従・`TableEvent` 購読とファイル起動・セッション永続化連携・ステータスバー描画・ルート `Render` 実装 |
 | `src/ui/icon_rail.rs` | ウィンドウ左端の縦アイコンレール（各セクションの個別トグル・一括最小化／復元）と暫定アイコン記号の描画・入力処理 |
-| `src/ui/sidebar.rs` | 左サイドバー（`Bookmarks` / `Tabs` / `Drives`）の各セクション表示制御・ヘッダー最小化ボタンおよびブックマーク行・タブ行の描画・入力処理 |
+| `src/ui/sidebar.rs` | 左サイドバー（`Bookmarks` / `Tabs` / `Drives`）の各セクション表示制御・パネルヘッダーバー・最小化ボタンおよびブックマーク行・タブ行の描画・入力処理 |
 | `src/ui/toolbar.rs` | 履歴ナビゲーション・パンくず・現在フォルダのブックマーク切替・更新ボタンの描画・入力処理 |
 | `src/ui/file_list.rs` | `FileTableDelegate` 実装と `gpui-kit` `DataTable`（`TableState`）による 4 列ファイル一覧・空／エラー表示・行内 `+Tab` アクションの描画 |
 | `src/ui/theme.rs` | `ActiveTheme`（`cx.theme()`）と連携する 3 段階サーフェス配色・共通ボタンスタイル用ヘルパー関数 |
