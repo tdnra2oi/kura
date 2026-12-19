@@ -1,5 +1,5 @@
 use super::app::KuraApp;
-use super::theme::{rail_action_button, rail_icon_button};
+use super::theme::{rail_action_button, rail_icon_button, surface_colors};
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, Context, IntoElement, TestSupportExt as _, div, px};
@@ -25,7 +25,7 @@ impl KuraApp {
         };
 
         let theme = cx.theme();
-        let rail_bg = theme.sidebar;
+        let rail_bg = surface_colors(cx).icon_rail;
         let rail_border = theme.sidebar_border;
 
         div()
@@ -437,6 +437,41 @@ mod tests {
             assert!(window.try_find("sidebar-drives-heading").is_none());
             assert_eq!(saved_sessions_3.borrow().len(), 1);
             assert!(opened_files_3.borrow().is_empty());
+        });
+    }
+
+    #[gpui_kit::test]
+    fn renders_panes_in_light_and_dark_themes_including_collapsed_sidebar(cx: &mut TestAppContext) {
+        use gpui_kit::component::{Theme, ThemeMode};
+
+        let dir = TempFixtureDir::new("rail_theme_modes");
+        let (_app, saved_sessions, opened_files, mut vcx) =
+            open_test_app_with_session(cx, sample_session(dir.path()), sample_drives());
+
+        vcx.update(|window, cx| {
+            // Light mode
+            Theme::change(ThemeMode::Light, Some(window), cx);
+            window.render_frame(cx);
+            assert!(window.find("icon-rail").visible());
+            assert!(window.find("sidebar-panel").visible());
+            assert!(window.find("main-content").visible());
+
+            // Dark mode with sidebar expanded
+            Theme::change(ThemeMode::Dark, Some(window), cx);
+            window.render_frame(cx);
+            assert!(window.find("icon-rail").visible());
+            assert!(window.find("sidebar-panel").visible());
+            assert!(window.find("main-content").visible());
+
+            // Dark mode with sidebar collapsed (icon rail adjacent to file list)
+            window.click("rail-toggle-all", cx);
+            window.render_frame(cx);
+            assert!(window.find("icon-rail").visible());
+            assert!(window.try_find("sidebar-panel").is_none());
+            assert!(window.find("main-content").visible());
+
+            assert_eq!(saved_sessions.borrow().len(), 1);
+            assert!(opened_files.borrow().is_empty());
         });
     }
 }

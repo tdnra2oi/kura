@@ -1,5 +1,5 @@
 use super::app::KuraApp;
-use super::theme::pill_action_button;
+use super::theme::{pill_action_button, surface_colors};
 use gpui_kit::component::table::{Column, DataTable, TableDelegate, TableState};
 use gpui_kit::component::{ActiveTheme as _, Sizable as _};
 use gpui_kit::prelude::*;
@@ -356,13 +356,18 @@ impl TableDelegate for FileTableDelegate {
 }
 
 impl KuraApp {
-    pub(super) fn render_file_area(&self) -> impl IntoElement + use<> {
-        div().flex_1().min_h_0().overflow_hidden().child(
-            DataTable::new(&self.file_table)
-                .small()
-                .bordered(false)
-                .accessibility_label("Files"),
-        )
+    pub(super) fn render_file_area(&self, cx: &App) -> impl IntoElement + use<> {
+        div()
+            .flex_1()
+            .min_h_0()
+            .overflow_hidden()
+            .bg(surface_colors(cx).file_list)
+            .child(
+                DataTable::new(&self.file_table)
+                    .small()
+                    .bordered(false)
+                    .accessibility_label("Files"),
+            )
     }
 }
 

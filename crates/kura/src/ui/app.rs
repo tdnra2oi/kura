@@ -299,7 +299,7 @@ impl Render for KuraApp {
                     .flex()
                     .flex_col()
                     .child(self.render_toolbar(cx))
-                    .child(self.render_file_area())
+                    .child(self.render_file_area(cx))
                     .child(self.render_status_bar(cx)),
             )
     }
