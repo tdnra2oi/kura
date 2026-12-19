@@ -1,6 +1,9 @@
 use super::app::KuraApp;
 use super::icon_rail::SECTION_MINIMIZE_GLYPH;
-use super::theme::{chip_button, ghost_action_button, surface_colors};
+use super::theme::{
+    chip_button, ghost_action_button, section_header_action_button, section_header_icon_button,
+    surface_colors,
+};
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::prelude::*;
 use gpui_kit::{
@@ -9,6 +12,19 @@ use gpui_kit::{
 use kura_core::model::{Tab, display_name_for_path};
 use kura_core::sidebar::SidebarSection;
 use std::path::{Path, PathBuf};
+
+const SECTION_HEADER_HEIGHT: f32 = 30.0;
+
+struct SectionHeaderConfig {
+    bar_id: &'static str,
+    heading_id: &'static str,
+    title: &'static str,
+    minimize_id: &'static str,
+    minimize_aria_label: &'static str,
+    section: SidebarSection,
+    show_top_border: bool,
+    extra_action: Option<AnyElement>,
+}
 
 impl KuraApp {
     pub(super) fn render_sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -67,7 +83,6 @@ impl KuraApp {
 
         let theme = cx.theme();
         let sidebar_bg = surface_colors(cx).sidebar;
-        let sidebar_fg = theme.sidebar_foreground;
         let sidebar_border = theme.sidebar_border;
         let muted_fg = theme.muted_foreground;
 
@@ -81,31 +96,6 @@ impl KuraApp {
             .bg(sidebar_bg)
             .border_r_1()
             .border_color(sidebar_border)
-            // Sidebar header
-            .child(
-                div()
-                    .px_3()
-                    .py_3()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .border_b_1()
-                    .border_color(sidebar_border)
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .child(
-                                div()
-                                    .text_sm()
-                                    .font_weight(FontWeight::BOLD)
-                                    .text_color(sidebar_fg)
-                                    .child("Kura"),
-                            )
-                            .child(div().text_xs().text_color(muted_fg).child("Single Window")),
-                    ),
-            )
             // Upper/middle body: always kept flex_1 so Drives remains bottom-anchored even when
             // Tabs (or both Bookmarks and Tabs) are minimized.
             .child(
@@ -113,11 +103,8 @@ impl KuraApp {
                     .flex_1()
                     .min_h_0()
                     .overflow_hidden()
-                    .px_2()
-                    .py_2()
                     .flex()
                     .flex_col()
-                    .gap_2()
                     .when(show_bookmarks, |d| {
                         d.child(
                             div()
@@ -125,31 +112,20 @@ impl KuraApp {
                                 .test_support()
                                 .flex()
                                 .flex_col()
-                                .gap_1()
-                                .child(
-                                    div()
-                                        .px_2()
-                                        .flex()
-                                        .items_center()
-                                        .justify_between()
-                                        .child(
-                                            div()
-                                                .id("sidebar-bookmarks-heading")
-                                                .aria_label("Bookmarks")
-                                                .test_support()
-                                                .text_xs()
-                                                .font_weight(FontWeight::SEMIBOLD)
-                                                .text_color(muted_fg)
-                                                .child("Bookmarks"),
-                                        )
-                                        .child(self.render_section_minimize_button(
-                                            "sidebar-bookmarks-minimize",
-                                            "Minimize Bookmarks",
-                                            SidebarSection::Bookmarks,
-                                            cx,
-                                        )),
-                                )
-                                .child(div().flex().flex_col().gap_0p5().children(
+                                .child(self.render_section_header(
+                                    SectionHeaderConfig {
+                                        bar_id: "sidebar-bookmarks-header",
+                                        heading_id: "sidebar-bookmarks-heading",
+                                        title: "Bookmarks",
+                                        minimize_id: "sidebar-bookmarks-minimize",
+                                        minimize_aria_label: "Minimize Bookmarks",
+                                        section: SidebarSection::Bookmarks,
+                                        show_top_border: false,
+                                        extra_action: None,
+                                    },
+                                    cx,
+                                ))
+                                .child(div().px_2().py_1p5().flex().flex_col().gap_0p5().children(
                                     if bookmark_items.is_empty() {
                                         vec![
                                             div()
@@ -168,10 +144,16 @@ impl KuraApp {
                                 )),
                         )
                     })
-                    .when(show_bookmarks && show_tabs, |d| {
-                        d.child(div().my_1().h(px(1.0)).bg(sidebar_border))
-                    })
                     .when(show_tabs, |d| {
+                        let new_tab_btn = section_header_action_button("new-tab-btn", cx)
+                            .test_support()
+                            .on_click(cx.listener(move |this, _ev, _win, cx| {
+                                this.workspace.open_new_tab(current_path.clone());
+                                this.persist_and_refresh(true, cx);
+                            }))
+                            .child("+ Tab")
+                            .into_any_element();
+
                         d.child(
                             div()
                                 .id("sidebar-tabs-section")
@@ -181,54 +163,26 @@ impl KuraApp {
                                 .overflow_hidden()
                                 .flex()
                                 .flex_col()
-                                .gap_2()
-                                .child(
-                                    div()
-                                        .px_2()
-                                        .flex()
-                                        .items_center()
-                                        .justify_between()
-                                        .child(
-                                            div()
-                                                .id("sidebar-tabs-heading")
-                                                .aria_label("Tabs")
-                                                .test_support()
-                                                .text_xs()
-                                                .font_weight(FontWeight::SEMIBOLD)
-                                                .text_color(muted_fg)
-                                                .child("Tabs"),
-                                        )
-                                        .child(
-                                            div()
-                                                .flex()
-                                                .items_center()
-                                                .gap_1()
-                                                .child(
-                                                    chip_button("new-tab-btn", cx)
-                                                        .test_support()
-                                                        .on_click(cx.listener(
-                                                            move |this, _ev, _win, cx| {
-                                                                this.workspace.open_new_tab(
-                                                                    current_path.clone(),
-                                                                );
-                                                                this.persist_and_refresh(true, cx);
-                                                            },
-                                                        ))
-                                                        .child("+ Tab"),
-                                                )
-                                                .child(self.render_section_minimize_button(
-                                                    "sidebar-tabs-minimize",
-                                                    "Minimize Tabs",
-                                                    SidebarSection::Tabs,
-                                                    cx,
-                                                )),
-                                        ),
-                                )
+                                .child(self.render_section_header(
+                                    SectionHeaderConfig {
+                                        bar_id: "sidebar-tabs-header",
+                                        heading_id: "sidebar-tabs-heading",
+                                        title: "Tabs",
+                                        minimize_id: "sidebar-tabs-minimize",
+                                        minimize_aria_label: "Minimize Tabs",
+                                        section: SidebarSection::Tabs,
+                                        show_top_border: show_bookmarks,
+                                        extra_action: Some(new_tab_btn),
+                                    },
+                                    cx,
+                                ))
                                 .child(
                                     div()
                                         .flex_1()
                                         .min_h_0()
                                         .overflow_hidden()
+                                        .px_2()
+                                        .py_1p5()
                                         .flex()
                                         .flex_col()
                                         .gap_0p5()
@@ -243,38 +197,85 @@ impl KuraApp {
                     div()
                         .id("sidebar-drives-section")
                         .test_support()
-                        .px_3()
-                        .py_2()
-                        .border_t_1()
-                        .border_color(sidebar_border)
                         .flex()
                         .flex_col()
-                        .gap_2()
+                        .child(self.render_section_header(
+                            SectionHeaderConfig {
+                                bar_id: "sidebar-drives-header",
+                                heading_id: "sidebar-drives-heading",
+                                title: "Drives",
+                                minimize_id: "sidebar-drives-minimize",
+                                minimize_aria_label: "Minimize Drives",
+                                section: SidebarSection::Drives,
+                                show_top_border: true,
+                                extra_action: None,
+                            },
+                            cx,
+                        ))
                         .child(
                             div()
+                                .px_3()
+                                .py_2()
                                 .flex()
-                                .items_center()
-                                .justify_between()
-                                .child(
-                                    div()
-                                        .id("sidebar-drives-heading")
-                                        .aria_label("Drives")
-                                        .test_support()
-                                        .text_xs()
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(muted_fg)
-                                        .child("Drives"),
-                                )
-                                .child(self.render_section_minimize_button(
-                                    "sidebar-drives-minimize",
-                                    "Minimize Drives",
-                                    SidebarSection::Drives,
-                                    cx,
-                                )),
-                        )
-                        .child(div().flex().flex_wrap().gap_1().children(drive_chips)),
+                                .flex_wrap()
+                                .gap_1()
+                                .children(drive_chips),
+                        ),
                 )
             })
+    }
+
+    fn render_section_header(
+        &self,
+        config: SectionHeaderConfig,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = cx.theme();
+        let header_bg = surface_colors(cx).sidebar_section_header;
+        let border_color = theme.sidebar_border;
+        let title_fg = theme.sidebar_foreground;
+
+        div()
+            .id(config.bar_id)
+            .test_support()
+            .w_full()
+            .h(px(SECTION_HEADER_HEIGHT))
+            .px_3()
+            .bg(header_bg)
+            .when(config.show_top_border, |d| d.border_t_1())
+            .border_b_1()
+            .border_color(border_color)
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap_2()
+            .child(
+                div()
+                    .id(config.heading_id)
+                    .aria_label(config.title)
+                    .test_support()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_sm()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(title_fg)
+                    .child(config.title),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .when_some(config.extra_action, |d, action| d.child(action))
+                    .child(self.render_section_minimize_button(
+                        config.minimize_id,
+                        config.minimize_aria_label,
+                        config.section,
+                        cx,
+                    )),
+            )
+            .into_any_element()
     }
 
     fn render_section_minimize_button(
@@ -284,7 +285,7 @@ impl KuraApp {
         section: SidebarSection,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        ghost_action_button(id, cx)
+        section_header_icon_button(id, cx)
             .aria_label(aria_label)
             .test_support()
             .on_click(cx.listener(move |this, _ev, _win, cx| {
@@ -418,13 +419,19 @@ impl KuraApp {
 
 #[cfg(test)]
 mod tests {
+    use super::SECTION_HEADER_HEIGHT;
     use crate::ui::test_helpers::{
-        TempFixtureDir, open_test_app_with_workspace, workspace_from_paths,
+        TempFixtureDir, open_test_app_with_session, open_test_app_with_workspace,
+        workspace_from_paths,
     };
     use gpui_kit::TestAppContext;
+    use gpui_kit::component::{Theme, ThemeMode};
     use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
-    use kura_core::model::paths_equal;
+    use kura_core::model::{display_name_for_path, paths_equal};
+    use kura_core::session::{PersistedTab, SessionData};
+    use kura_core::sidebar::SidebarState;
     use std::fs;
+    use std::path::PathBuf;
 
     #[gpui_kit::test]
     fn bookmark_click_opens_new_tab_or_focuses_existing_without_overwriting_active_tab(
@@ -636,6 +643,143 @@ mod tests {
                 "close button should not inflate row height: bookmark={bookmark_h}px vs tab={tab_h}px"
             );
             assert!(saved_sessions.borrow().is_empty());
+            assert!(opened_files.borrow().is_empty());
+        });
+    }
+
+    #[gpui_kit::test]
+    fn section_headers_start_at_sidebar_top_and_align_uniformly_in_light_and_dark_themes(
+        cx: &mut TestAppContext,
+    ) {
+        let dir = TempFixtureDir::new("header_bars");
+        let session = SessionData {
+            bookmarks: vec![dir.path().to_path_buf()],
+            tabs: vec![PersistedTab {
+                title: display_name_for_path(dir.path()),
+                current_path: dir.path().to_path_buf(),
+            }],
+            active_index: 0,
+            sidebar: SidebarState::default(),
+        };
+        let drives = vec![PathBuf::from("drives/c"), PathBuf::from("drives/d")];
+        let (_app, saved_sessions, opened_files, mut vcx) =
+            open_test_app_with_session(cx, session, drives);
+
+        vcx.update(|window, cx| {
+            for mode in [ThemeMode::Light, ThemeMode::Dark] {
+                Theme::change(mode, Some(window), cx);
+                window.render_frame(cx);
+
+                let panel_bounds = window.find("sidebar-panel").bounds();
+                let panel_top = f32::from(panel_bounds.top());
+                let panel_inner_w = f32::from(panel_bounds.size.width) - 1.0;
+
+                let bm_header = window.find("sidebar-bookmarks-header").bounds();
+                let tabs_header = window.find("sidebar-tabs-header").bounds();
+                let drives_header = window.find("sidebar-drives-header").bounds();
+
+                // First visible section starts flush at the sidebar top (no duplicate app header).
+                assert!(
+                    (f32::from(bm_header.top()) - panel_top).abs() <= 1.0,
+                    "expected Bookmarks header flush with sidebar top ({panel_top}px), got {}px",
+                    f32::from(bm_header.top())
+                );
+
+                // All three header bars span full sidebar inner width and share identical height.
+                for (name, bounds) in [
+                    ("Bookmarks", bm_header),
+                    ("Tabs", tabs_header),
+                    ("Drives", drives_header),
+                ] {
+                    let w = f32::from(bounds.size.width);
+                    let h = f32::from(bounds.size.height);
+                    assert!(
+                        (w - panel_inner_w).abs() <= 1.5,
+                        "expected {name} header width ~{panel_inner_w}px, got {w}px"
+                    );
+                    assert!(
+                        (h - SECTION_HEADER_HEIGHT).abs() <= 0.5,
+                        "expected {name} header height ~{SECTION_HEADER_HEIGHT}px, got {h}px"
+                    );
+                }
+
+                // Heading left edges and minimize button right edges align across all sections.
+                let bm_heading_left =
+                    f32::from(window.find("sidebar-bookmarks-heading").bounds().left());
+                let tabs_heading_left =
+                    f32::from(window.find("sidebar-tabs-heading").bounds().left());
+                let drives_heading_left =
+                    f32::from(window.find("sidebar-drives-heading").bounds().left());
+                assert!(
+                    (bm_heading_left - tabs_heading_left).abs() <= 0.5,
+                    "heading left mismatch: Bookmarks={bm_heading_left}px vs Tabs={tabs_heading_left}px"
+                );
+                assert!(
+                    (bm_heading_left - drives_heading_left).abs() <= 0.5,
+                    "heading left mismatch: Bookmarks={bm_heading_left}px vs Drives={drives_heading_left}px"
+                );
+
+                let bm_min_right =
+                    f32::from(window.find("sidebar-bookmarks-minimize").bounds().right());
+                let tabs_min_bounds = window.find("sidebar-tabs-minimize").bounds();
+                let tabs_min_right = f32::from(tabs_min_bounds.right());
+                let drives_min_right =
+                    f32::from(window.find("sidebar-drives-minimize").bounds().right());
+                assert!(
+                    (bm_min_right - tabs_min_right).abs() <= 0.5,
+                    "minimize right mismatch: Bookmarks={bm_min_right}px vs Tabs={tabs_min_right}px"
+                );
+                assert!(
+                    (bm_min_right - drives_min_right).abs() <= 0.5,
+                    "minimize right mismatch: Bookmarks={bm_min_right}px vs Drives={drives_min_right}px"
+                );
+
+                // `+ Tab` and Tabs `−` buttons share height and vertical center without overlap.
+                let new_tab_bounds = window.find("new-tab-btn").bounds();
+                let new_tab_h = f32::from(new_tab_bounds.size.height);
+                let tabs_min_h = f32::from(tabs_min_bounds.size.height);
+                assert!(
+                    (new_tab_h - 22.0).abs() <= 0.5,
+                    "expected + Tab height ~22.0px, got {new_tab_h}px"
+                );
+                assert!(
+                    (tabs_min_h - 22.0).abs() <= 0.5,
+                    "expected Tabs minimize height ~22.0px, got {tabs_min_h}px"
+                );
+                let new_tab_cy = f32::from(new_tab_bounds.center().y);
+                let tabs_min_cy = f32::from(tabs_min_bounds.center().y);
+                assert!(
+                    (new_tab_cy - tabs_min_cy).abs() <= 0.5,
+                    "expected + Tab and Tabs minimize vertical centers to match: {new_tab_cy}px vs {tabs_min_cy}px"
+                );
+                assert!(
+                    f32::from(new_tab_bounds.right()) < f32::from(tabs_min_bounds.left()),
+                    "expected + Tab to sit left of Tabs minimize button"
+                );
+            }
+
+            // Minimizing Bookmarks moves Tabs header flush to the sidebar top.
+            let panel_top = f32::from(window.find("sidebar-panel").bounds().top());
+            window.click("sidebar-bookmarks-minimize", cx);
+            window.render_frame(cx);
+            let tabs_top_after_hide =
+                f32::from(window.find("sidebar-tabs-header").bounds().top());
+            assert!(
+                (tabs_top_after_hide - panel_top).abs() <= 1.0,
+                "expected Tabs header flush with sidebar top ({panel_top}px) after minimizing Bookmarks, got {tabs_top_after_hide}px"
+            );
+
+            // Restoring Bookmarks brings it back to the top.
+            window.click("rail-toggle-bookmarks", cx);
+            window.render_frame(cx);
+            let bm_top_after_restore =
+                f32::from(window.find("sidebar-bookmarks-header").bounds().top());
+            assert!(
+                (bm_top_after_restore - panel_top).abs() <= 1.0,
+                "expected Bookmarks header flush with sidebar top ({panel_top}px) after restore, got {bm_top_after_restore}px"
+            );
+
+            assert_eq!(saved_sessions.borrow().len(), 2);
             assert!(opened_files.borrow().is_empty());
         });
     }
