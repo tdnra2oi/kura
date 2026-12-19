@@ -28,15 +28,18 @@ pub struct FileEntry {
     pub modified: Option<SystemTime>,
 }
 
-/// Returns a concise display name for a path, handling drive roots such as `C:\`.
+/// Returns a concise display name for a path after lexical normalization,
+/// handling drive roots such as `C:\`.
 pub fn display_name_for_path(path: &Path) -> String {
-    if let Some(name) = path.file_name().and_then(|s| s.to_str())
-        && !name.is_empty()
-    {
-        return name.to_string();
+    let normalized = normalize_path(path);
+    if let Some(name) = normalized.file_name() {
+        let name = name.to_string_lossy();
+        if !name.is_empty() {
+            return name.into_owned();
+        }
     }
 
-    let raw = path.to_string_lossy();
+    let raw = normalized.to_string_lossy();
     let trimmed = raw.trim_end_matches(['\\', '/']);
     if trimmed.is_empty() {
         raw.into_owned()
@@ -719,7 +722,10 @@ mod tests {
     fn display_name_for_path_handles_regular_trailing_and_root_paths() {
         assert_eq!(display_name_for_path(Path::new("projects/kura")), "kura");
         assert_eq!(display_name_for_path(Path::new("projects/kura/")), "kura");
-        assert_eq!(display_name_for_path(Path::new("/")), "/");
+        assert_eq!(
+            display_name_for_path(Path::new("/")),
+            std::path::MAIN_SEPARATOR_STR
+        );
         assert_eq!(display_name_for_path(Path::new(".")), ".");
         assert_eq!(display_name_for_path(Path::new("..")), "..");
         assert_eq!(display_name_for_path(Path::new("")), "");
@@ -731,6 +737,85 @@ mod tests {
             assert_eq!(
                 display_name_for_path(Path::new(r"\\server\share")),
                 r"\\server\share"
+            );
+        }
+    }
+
+    #[test]
+    fn display_name_for_path_normalizes_unnormalized_paths() {
+        assert_eq!(
+            display_name_for_path(Path::new("projects/kura/..")),
+            "projects"
+        );
+        assert_eq!(
+            display_name_for_path(Path::new("projects/./kura/../docs/")),
+            "docs"
+        );
+        assert_eq!(display_name_for_path(Path::new("./a")), "a");
+        assert_eq!(display_name_for_path(Path::new("./.")), ".");
+        assert_eq!(display_name_for_path(Path::new("a/..")), ".");
+        assert_eq!(display_name_for_path(Path::new("a/b/../..")), ".");
+        assert_eq!(display_name_for_path(Path::new("../.")), "..");
+        assert_eq!(display_name_for_path(Path::new("a/../..")), "..");
+        assert_eq!(
+            display_name_for_path(Path::new("../../")),
+            PathBuf::from("..").join("..").to_string_lossy()
+        );
+        assert_eq!(display_name_for_path(Path::new("../../a")), "a");
+        assert_eq!(
+            display_name_for_path(Path::new("/..")),
+            std::path::MAIN_SEPARATOR_STR
+        );
+        assert_eq!(
+            display_name_for_path(Path::new("///")),
+            std::path::MAIN_SEPARATOR_STR
+        );
+        assert_eq!(display_name_for_path(Path::new("/../a")), "a");
+
+        #[cfg(windows)]
+        {
+            use std::ffi::OsString;
+            use std::os::windows::ffi::OsStringExt;
+
+            assert_eq!(display_name_for_path(Path::new(r"C:\projects\..")), "C:");
+            assert_eq!(display_name_for_path(Path::new(r"C:\..")), "C:");
+            assert_eq!(display_name_for_path(Path::new(r"C:\\\")), "C:");
+            assert_eq!(display_name_for_path(Path::new(r"C:\.")), "C:");
+            assert_eq!(display_name_for_path(Path::new(r"C:a\..")), "C:");
+            assert_eq!(display_name_for_path(Path::new(r"C:\..\a")), "a");
+            assert_eq!(
+                display_name_for_path(Path::new(r"\\server\share\docs\..")),
+                r"\\server\share"
+            );
+            assert_eq!(
+                display_name_for_path(Path::new(r"\\server\share\..\docs")),
+                "docs"
+            );
+
+            let non_utf8_leaf = OsString::from_wide(&[b'a' as u16, 0xD800]);
+            let non_utf8_path = PathBuf::from("projects").join(non_utf8_leaf);
+            assert_eq!(display_name_for_path(&non_utf8_path), "a\u{FFFD}");
+        }
+
+        // Invariant: display_name_for_path(p) always matches display_name_for_path(&normalize_path(p)).
+        let samples = [
+            "",
+            ".",
+            "./.",
+            "..",
+            "../..",
+            "../../a",
+            "projects/kura/..",
+            "projects/./kura/../docs/",
+            "/../projects/kura/",
+            "/..",
+        ];
+        for sample in samples {
+            let path = Path::new(sample);
+            assert_eq!(
+                display_name_for_path(path),
+                display_name_for_path(&normalize_path(path)),
+                "display_name_for_path mismatch for '{sample}'"
             );
         }
     }
