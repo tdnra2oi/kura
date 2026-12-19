@@ -27,6 +27,7 @@ impl KuraApp {
     pub(super) fn render_sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let show_workspaces = self.sidebar.is_visible(SidebarSection::Workspaces);
         let show_bookmarks = self.sidebar.is_visible(SidebarSection::Bookmarks);
+        let show_folders = self.sidebar.is_visible(SidebarSection::Folders);
         let show_drives = self.sidebar.is_visible(SidebarSection::Drives);
 
         let bookmark_items: Vec<AnyElement> = if show_bookmarks {
@@ -125,6 +126,37 @@ impl KuraApp {
                                         bookmark_items
                                     },
                                 )),
+                        )
+                    })
+                    .when(show_folders, |d| {
+                        d.child(
+                            div()
+                                .id("sidebar-folders-section")
+                                .test_support()
+                                .flex_1()
+                                .min_h_0()
+                                .flex()
+                                .flex_col()
+                                .child(self.render_section_header(
+                                    SectionHeaderConfig {
+                                        bar_id: "sidebar-folders-header",
+                                        heading_id: "sidebar-folders-heading",
+                                        title: "Folders",
+                                        minimize_id: "sidebar-folders-minimize",
+                                        minimize_aria_label: "Minimize Folders",
+                                        section: SidebarSection::Folders,
+                                        show_top_border: show_workspaces || show_bookmarks,
+                                        extra_action: None,
+                                    },
+                                    cx,
+                                ))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_h_0()
+                                        .overflow_hidden()
+                                        .child(self.folder_tree.clone()),
+                                ),
                         )
                     }),
             )
@@ -428,14 +460,15 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn sidebar_omits_tabs_section_and_keeps_three_sections(cx: &mut TestAppContext) {
-        let dir_a = TempFixtureDir::new("sb_three_a");
+    fn sidebar_omits_tabs_section_and_keeps_four_sections(cx: &mut TestAppContext) {
+        let dir_a = TempFixtureDir::new("sb_four_a");
         let ws = workspace_from_paths(&[dir_a.path()], &[dir_a.path()]);
         let (_app, saved_sessions, opened_files, mut vcx) = open_test_app_with_workspace(cx, ws);
 
         vcx.update(|window, _cx| {
             assert!(window.find_by_label("Workspaces").visible());
             assert!(window.find_by_label("Bookmarks").visible());
+            assert!(window.find_by_label("Folders").visible());
             assert!(window.find_by_label("Drives").visible());
             assert!(window.try_find("sidebar-tabs-section").is_none());
             assert!(window.try_find("sidebar-tabs-header").is_none());
@@ -506,6 +539,7 @@ mod tests {
 
                 let ws_header = window.find("sidebar-workspaces-header").bounds();
                 let bm_header = window.find("sidebar-bookmarks-header").bounds();
+                let folders_header = window.find("sidebar-folders-header").bounds();
                 let drives_header = window.find("sidebar-drives-header").bounds();
 
                 // First visible section (Workspaces) starts flush at the sidebar top.
@@ -515,10 +549,11 @@ mod tests {
                     f32::from(ws_header.top())
                 );
 
-                // All three header bars span full sidebar inner width and share identical height.
+                // All four header bars span full sidebar inner width and share identical height.
                 for (name, bounds) in [
                     ("Workspaces", ws_header),
                     ("Bookmarks", bm_header),
+                    ("Folders", folders_header),
                     ("Drives", drives_header),
                 ] {
                     let w = f32::from(bounds.size.width);
@@ -538,10 +573,13 @@ mod tests {
                     f32::from(window.find("sidebar-workspaces-heading").bounds().left());
                 let bm_heading_left =
                     f32::from(window.find("sidebar-bookmarks-heading").bounds().left());
+                let folders_heading_left =
+                    f32::from(window.find("sidebar-folders-heading").bounds().left());
                 let drives_heading_left =
                     f32::from(window.find("sidebar-drives-heading").bounds().left());
                 for (name, left) in [
                     ("Bookmarks", bm_heading_left),
+                    ("Folders", folders_heading_left),
                     ("Drives", drives_heading_left),
                 ] {
                     assert!(
@@ -554,9 +592,15 @@ mod tests {
                 let ws_min_right = f32::from(ws_min_bounds.right());
                 let bm_min_right =
                     f32::from(window.find("sidebar-bookmarks-minimize").bounds().right());
+                let folders_min_right =
+                    f32::from(window.find("sidebar-folders-minimize").bounds().right());
                 let drives_min_right =
                     f32::from(window.find("sidebar-drives-minimize").bounds().right());
-                for (name, right) in [("Bookmarks", bm_min_right), ("Drives", drives_min_right)] {
+                for (name, right) in [
+                    ("Bookmarks", bm_min_right),
+                    ("Folders", folders_min_right),
+                    ("Drives", drives_min_right),
+                ] {
                     assert!(
                         (ws_min_right - right).abs() <= 0.5,
                         "minimize right mismatch: Workspaces={ws_min_right}px vs {name}={right}px"

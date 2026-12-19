@@ -756,6 +756,7 @@ mod tests {
             sidebar: SidebarState::new(SidebarVisibility {
                 workspaces: true,
                 bookmarks: true,
+                folders: true,
                 drives: false,
             }),
         };

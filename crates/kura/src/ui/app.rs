@@ -1,4 +1,5 @@
 use super::file_list::FileTableDelegate;
+use super::folder_tree::{FolderTreeEvent, FolderTreePanel};
 use super::workspaces::WorkspaceNameEditor;
 use gpui_kit::component::table::{TableEvent, TableState};
 use gpui_kit::component::{ActiveTheme as _, Theme, ThemeMode};
@@ -23,11 +24,13 @@ pub struct KuraApp {
     pub(super) sidebar: SidebarState,
     pub(super) tab_bar_scroll: ScrollHandle,
     pub(super) file_table: Entity<TableState<FileTableDelegate>>,
+    pub(super) folder_tree: Entity<FolderTreePanel>,
     pub(super) drives: Vec<PathBuf>,
     session_saver: SessionSaver,
     file_opener: FileOpener,
     _appearance_subscription: Subscription,
     _file_table_subscription: Subscription,
+    _folder_tree_subscription: Subscription,
 }
 
 impl KuraApp {
@@ -100,6 +103,27 @@ impl KuraApp {
     }
 
     pub(super) fn reload_active_directory(&mut self, cx: &mut Context<Self>) {
+        self.reload_active_file_table(cx);
+        if self.sidebar.is_visible(SidebarSection::Folders) {
+            self.sync_folder_tree_to_active_tab(cx);
+        }
+    }
+
+    pub(super) fn refresh_active_directory(&mut self, cx: &mut Context<Self>) {
+        self.reload_active_file_table(cx);
+        if self.sidebar.is_visible(SidebarSection::Folders) {
+            let active_path = self
+                .workspaces
+                .active_tab()
+                .map(|tab| tab.current_path.clone());
+            self.folder_tree.update(cx, |tree, cx| {
+                tree.refresh(active_path.as_deref(), cx);
+            });
+        }
+        cx.notify();
+    }
+
+    fn reload_active_file_table(&mut self, cx: &mut Context<Self>) {
         let (entries, error_message) = match self.workspaces.active_tab() {
             None => {
                 tracing::warn!("Attempted to reload directory with no active tab");
@@ -148,6 +172,9 @@ impl KuraApp {
         if !self.sidebar.is_visible(SidebarSection::Workspaces) {
             self.commit_workspace_rename_value(cx);
         }
+        if section == SidebarSection::Folders && self.sidebar.is_visible(SidebarSection::Folders) {
+            self.sync_folder_tree_to_active_tab(cx);
+        }
         self.persist_and_refresh(false, cx);
     }
 
@@ -168,6 +195,9 @@ impl KuraApp {
         self.sidebar.toggle_all();
         if !self.sidebar.is_visible(SidebarSection::Workspaces) {
             self.commit_workspace_rename_value(cx);
+        }
+        if self.sidebar.is_visible(SidebarSection::Folders) {
+            self.sync_folder_tree_to_active_tab(cx);
         }
         self.persist_and_refresh(false, cx);
     }
@@ -210,17 +240,23 @@ impl KuraApp {
         });
         let file_table_subscription = cx.subscribe(&file_table, Self::on_file_table_event);
 
+        let tree_roots = drives.clone();
+        let folder_tree = cx.new(|cx| FolderTreePanel::new(tree_roots, cx));
+        let folder_tree_subscription = cx.subscribe(&folder_tree, Self::on_folder_tree_event);
+
         let mut app = Self {
             workspaces,
             workspace_editor: None,
             sidebar,
             tab_bar_scroll: ScrollHandle::new(),
             file_table,
+            folder_tree,
             drives,
             session_saver,
             file_opener,
             _appearance_subscription: appearance_subscription,
             _file_table_subscription: file_table_subscription,
+            _folder_tree_subscription: folder_tree_subscription,
         };
         tracing::debug!(
             workspace_count = app.workspaces.workspace_count(),
@@ -231,6 +267,28 @@ impl KuraApp {
         );
         app.reload_active_directory(cx);
         app
+    }
+
+    fn sync_folder_tree_to_active_tab(&mut self, cx: &mut Context<Self>) {
+        let active_path = self
+            .workspaces
+            .active_tab()
+            .map(|tab| tab.current_path.clone());
+        self.folder_tree.update(cx, |tree, cx| {
+            tree.reveal_active_path(active_path.as_deref(), cx);
+        });
+    }
+
+    fn on_folder_tree_event(
+        &mut self,
+        _tree: Entity<FolderTreePanel>,
+        event: &FolderTreeEvent,
+        cx: &mut Context<Self>,
+    ) {
+        let FolderTreeEvent::Navigate(path) = event;
+        if self.workspaces.navigate_active(path.clone()) {
+            self.persist_and_refresh(true, cx);
+        }
     }
 
     fn on_file_table_event(

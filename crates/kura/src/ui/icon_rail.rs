@@ -81,6 +81,7 @@ fn section_rail_glyph(section: SidebarSection) -> &'static str {
     match section {
         SidebarSection::Workspaces => "W",
         SidebarSection::Bookmarks => "★",
+        SidebarSection::Folders => "F",
         SidebarSection::Drives => "D",
     }
 }
@@ -93,6 +94,7 @@ fn section_rail_id(section: SidebarSection) -> &'static str {
     match section {
         SidebarSection::Workspaces => "rail-toggle-workspaces",
         SidebarSection::Bookmarks => "rail-toggle-bookmarks",
+        SidebarSection::Folders => "rail-toggle-folders",
         SidebarSection::Drives => "rail-toggle-drives",
     }
 }
@@ -103,6 +105,8 @@ fn section_rail_aria_label(section: SidebarSection, visible: bool) -> &'static s
         (SidebarSection::Workspaces, false) => "Show Workspaces",
         (SidebarSection::Bookmarks, true) => "Hide Bookmarks",
         (SidebarSection::Bookmarks, false) => "Show Bookmarks",
+        (SidebarSection::Folders, true) => "Hide Folders",
+        (SidebarSection::Folders, false) => "Show Folders",
         (SidebarSection::Drives, true) => "Hide Drives",
         (SidebarSection::Drives, false) => "Show Drives",
     }
@@ -156,11 +160,13 @@ mod tests {
             assert!(window.find("sidebar-panel").visible());
             assert!(window.find("sidebar-workspaces-heading").visible());
             assert!(window.find("sidebar-bookmarks-heading").visible());
+            assert!(window.find("sidebar-folders-heading").visible());
             assert!(window.find("sidebar-drives-heading").visible());
             assert!(window.try_find("rail-toggle-tabs").is_none());
             assert!(window.try_find("sidebar-tabs-heading").is_none());
             assert!(window.find_by_label("Hide Workspaces").visible());
             assert!(window.find_by_label("Hide Bookmarks").visible());
+            assert!(window.find_by_label("Hide Folders").visible());
 
             // Minimize Workspaces via section header `−`
             window.click("sidebar-workspaces-minimize", cx);
@@ -208,6 +214,19 @@ mod tests {
             assert!(window.find_by_label("Hide Bookmarks").visible());
             assert_eq!(saved_sessions.borrow().len(), 4);
 
+            // Minimize Folders via header `−` then re-expand via icon rail
+            window.click("sidebar-folders-minimize", cx);
+            window.render_frame(cx);
+            assert!(!app.read(cx).sidebar.is_visible(SidebarSection::Folders));
+            assert!(window.try_find("sidebar-folders-heading").is_none());
+            assert!(window.find_by_label("Show Folders").visible());
+
+            window.click("rail-toggle-folders", cx);
+            window.render_frame(cx);
+            assert!(app.read(cx).sidebar.is_visible(SidebarSection::Folders));
+            assert!(window.find("sidebar-folders-heading").visible());
+            assert!(window.find_by_label("Hide Folders").visible());
+
             // Minimize Drives via header `−` then re-expand via icon rail
             window.click("sidebar-drives-minimize", cx);
             window.render_frame(cx);
@@ -217,7 +236,7 @@ mod tests {
             window.render_frame(cx);
             assert!(window.find("sidebar-drives-heading").visible());
 
-            assert_eq!(saved_sessions.borrow().len(), 6);
+            assert_eq!(saved_sessions.borrow().len(), 8);
             assert!(opened_files.borrow().is_empty());
         });
     }
@@ -267,6 +286,7 @@ mod tests {
             assert!(window.find("sidebar-panel").visible());
             assert!(window.try_find("sidebar-workspaces-heading").is_none());
             assert!(window.find("sidebar-bookmarks-heading").visible());
+            assert!(window.try_find("sidebar-folders-heading").is_none());
             assert!(window.try_find("sidebar-drives-heading").is_none());
             let main_w_after_single = f32::from(window.find("main-content").bounds().size.width);
             assert!(
@@ -300,7 +320,7 @@ mod tests {
             open_test_app_with_session(cx, sample_session(dir.path()), sample_drives());
 
         vcx.update(|window, cx| {
-            // Hide Drives so active subset is (Workspaces, Bookmarks)
+            // Hide Drives so active subset is (Workspaces, Bookmarks, Folders)
             window.click("sidebar-drives-minimize", cx);
             window.render_frame(cx);
             assert!(window.try_find("sidebar-drives-heading").is_none());
@@ -310,18 +330,21 @@ mod tests {
             window.render_frame(cx);
             assert!(window.try_find("sidebar-panel").is_none());
 
-            // Restore all -> Workspaces and Bookmarks return, Drives stays hidden
+            // Restore all -> Workspaces, Bookmarks, and Folders return, Drives stays hidden
             window.click("rail-toggle-all", cx);
             window.render_frame(cx);
             assert!(window.find("sidebar-panel").visible());
             assert!(window.find("sidebar-workspaces-heading").visible());
             assert!(window.find("sidebar-bookmarks-heading").visible());
+            assert!(window.find("sidebar-folders-heading").visible());
             assert!(window.try_find("sidebar-drives-heading").is_none());
 
-            // Manually minimize remaining sections one by one -> restore button expands all 3
+            // Manually minimize remaining sections one by one -> restore button expands all 4
             window.click("sidebar-workspaces-minimize", cx);
             window.render_frame(cx);
             window.click("sidebar-bookmarks-minimize", cx);
+            window.render_frame(cx);
+            window.click("sidebar-folders-minimize", cx);
             window.render_frame(cx);
             assert!(window.try_find("sidebar-panel").is_none());
 
@@ -329,8 +352,9 @@ mod tests {
             window.render_frame(cx);
             assert!(window.find("sidebar-workspaces-heading").visible());
             assert!(window.find("sidebar-bookmarks-heading").visible());
+            assert!(window.find("sidebar-folders-heading").visible());
             assert!(window.find("sidebar-drives-heading").visible());
-            assert_eq!(saved_sessions.borrow().len(), 6);
+            assert_eq!(saved_sessions.borrow().len(), 7);
             assert!(opened_files.borrow().is_empty());
         });
     }
@@ -362,14 +386,17 @@ mod tests {
                 "expected Drives to stay at bottom below spacer rather than floating up under Bookmarks (bookmarks_bottom={bookmarks_bottom}px, drives_top={drives_top}px)"
             );
 
-            // Hide Workspaces and Bookmarks (only Drives visible) -> Drives must STILL stay pinned to bottom
+            // Hide Workspaces, Bookmarks, and Folders (only Drives visible) -> Drives must STILL stay pinned to bottom
             window.click("sidebar-workspaces-minimize", cx);
             window.render_frame(cx);
             window.click("sidebar-bookmarks-minimize", cx);
             window.render_frame(cx);
+            window.click("sidebar-folders-minimize", cx);
+            window.render_frame(cx);
 
             assert!(window.try_find("sidebar-workspaces-section").is_none());
             assert!(window.try_find("sidebar-bookmarks-section").is_none());
+            assert!(window.try_find("sidebar-folders-section").is_none());
             assert!(window.find("sidebar-drives-section").visible());
 
             let drives_only_bounds = window.find("sidebar-drives-section").bounds();
@@ -383,7 +410,7 @@ mod tests {
                 drives_only_top > 400.0,
                 "expected Drives-only footer near bottom of 760px window, got top={drives_only_top}px"
             );
-            assert_eq!(saved_sessions.borrow().len(), 2);
+            assert_eq!(saved_sessions.borrow().len(), 3);
             assert!(opened_files.borrow().is_empty());
         });
     }
@@ -396,9 +423,11 @@ mod tests {
         let (_app1, saved_sessions_1, opened_files_1, mut vcx1) =
             open_test_app_with_session(cx, sample_session(dir.path()), sample_drives());
 
-        // Session 1: hide Bookmarks and Drives, leaving only Workspaces
+        // Session 1: hide Bookmarks, Folders, and Drives, leaving only Workspaces
         vcx1.update(|window, cx| {
             window.click("sidebar-bookmarks-minimize", cx);
+            window.render_frame(cx);
+            window.click("sidebar-folders-minimize", cx);
             window.render_frame(cx);
             window.click("sidebar-drives-minimize", cx);
             window.render_frame(cx);
@@ -428,6 +457,7 @@ mod tests {
             assert!(window.find("sidebar-panel").visible());
             assert!(window.find("sidebar-workspaces-heading").visible());
             assert!(window.try_find("sidebar-bookmarks-heading").is_none());
+            assert!(window.try_find("sidebar-folders-heading").is_none());
             assert!(window.try_find("sidebar-drives-heading").is_none());
             assert!(saved_sessions_2.borrow().is_empty());
             assert!(opened_files_2.borrow().is_empty());
@@ -451,6 +481,7 @@ mod tests {
             assert!(window.find("sidebar-panel").visible());
             assert!(window.find("sidebar-workspaces-heading").visible());
             assert!(window.try_find("sidebar-bookmarks-heading").is_none());
+            assert!(window.try_find("sidebar-folders-heading").is_none());
             assert!(window.try_find("sidebar-drives-heading").is_none());
             assert_eq!(saved_sessions_3.borrow().len(), 1);
             assert!(opened_files_3.borrow().is_empty());

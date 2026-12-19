@@ -5,12 +5,18 @@ use serde::{Deserialize, Serialize};
 pub enum SidebarSection {
     Workspaces,
     Bookmarks,
+    Folders,
     Drives,
 }
 
 impl SidebarSection {
     /// All sidebar sections in top-to-bottom display order.
-    pub const ALL: [Self; 3] = [Self::Workspaces, Self::Bookmarks, Self::Drives];
+    pub const ALL: [Self; 4] = [
+        Self::Workspaces,
+        Self::Bookmarks,
+        Self::Folders,
+        Self::Drives,
+    ];
 }
 
 /// Per-section visibility flags for Kura's left sidebar panel.
@@ -21,6 +27,8 @@ pub struct SidebarVisibility {
     #[serde(default = "default_true")]
     pub bookmarks: bool,
     #[serde(default = "default_true")]
+    pub folders: bool,
+    #[serde(default = "default_true")]
     pub drives: bool,
 }
 
@@ -30,6 +38,7 @@ impl SidebarVisibility {
         Self {
             workspaces: false,
             bookmarks: false,
+            folders: false,
             drives: false,
         }
     }
@@ -39,13 +48,14 @@ impl SidebarVisibility {
         match section {
             SidebarSection::Workspaces => self.workspaces,
             SidebarSection::Bookmarks => self.bookmarks,
+            SidebarSection::Folders => self.folders,
             SidebarSection::Drives => self.drives,
         }
     }
 
     /// Returns `true` if at least one sidebar section is visible.
     pub const fn is_any_visible(&self) -> bool {
-        self.workspaces || self.bookmarks || self.drives
+        self.workspaces || self.bookmarks || self.folders || self.drives
     }
 
     /// Updates visibility for a single section.
@@ -53,6 +63,7 @@ impl SidebarVisibility {
         match section {
             SidebarSection::Workspaces => self.workspaces = visible,
             SidebarSection::Bookmarks => self.bookmarks = visible,
+            SidebarSection::Folders => self.folders = visible,
             SidebarSection::Drives => self.drives = visible,
         }
     }
@@ -63,6 +74,7 @@ impl Default for SidebarVisibility {
         Self {
             workspaces: true,
             bookmarks: true,
+            folders: true,
             drives: true,
         }
     }
@@ -262,10 +274,12 @@ mod tests {
         let json = r#"{
             "workspaces": false,
             "bookmarks": false,
+            "folders": false,
             "drives": false,
             "restore_snapshot": {
                 "workspaces": false,
                 "bookmarks": false,
+                "folders": false,
                 "drives": false
             }
         }"#;
@@ -311,7 +325,38 @@ mod tests {
             serde_json::from_str(r#"{"drives": false}"#).expect("parse partial sidebar json");
         assert!(parsed.is_visible(SidebarSection::Workspaces));
         assert!(parsed.is_visible(SidebarSection::Bookmarks));
+        assert!(parsed.is_visible(SidebarSection::Folders));
         assert!(!parsed.is_visible(SidebarSection::Drives));
+    }
+
+    #[test]
+    fn legacy_sidebar_json_without_folders_defaults_folders_to_visible() {
+        let legacy = r#"{
+            "workspaces": true,
+            "bookmarks": false,
+            "drives": true
+        }"#;
+        let parsed: SidebarState = serde_json::from_str(legacy).expect("parse legacy sidebar json");
+        assert!(parsed.is_visible(SidebarSection::Workspaces));
+        assert!(!parsed.is_visible(SidebarSection::Bookmarks));
+        assert!(parsed.is_visible(SidebarSection::Folders));
+        assert!(parsed.is_visible(SidebarSection::Drives));
+
+        let legacy_collapsed = r#"{
+            "workspaces": false,
+            "bookmarks": false,
+            "drives": false,
+            "restore_snapshot": {
+                "workspaces": true,
+                "bookmarks": false,
+                "drives": false
+            }
+        }"#;
+        let parsed_collapsed: SidebarState =
+            serde_json::from_str(legacy_collapsed).expect("parse legacy collapsed sidebar json");
+        assert!(parsed_collapsed.is_visible(SidebarSection::Folders));
+        assert!(parsed_collapsed.is_any_visible());
+        assert_eq!(parsed_collapsed.restore_snapshot, None);
     }
 
     #[test]
@@ -324,6 +369,7 @@ mod tests {
         let parsed: SidebarState = serde_json::from_str(legacy).expect("parse legacy sidebar json");
         assert!(parsed.is_visible(SidebarSection::Workspaces));
         assert!(parsed.is_visible(SidebarSection::Bookmarks));
+        assert!(parsed.is_visible(SidebarSection::Folders));
         assert!(parsed.is_visible(SidebarSection::Drives));
 
         let serialized = serde_json::to_string(&parsed).expect("serialize migrated sidebar");
@@ -342,10 +388,12 @@ mod tests {
         let mut parsed_collapsed: SidebarState =
             serde_json::from_str(legacy_collapsed).expect("parse legacy collapsed sidebar json");
         assert!(parsed_collapsed.is_visible(SidebarSection::Workspaces));
+        assert!(parsed_collapsed.is_visible(SidebarSection::Folders));
         assert!(parsed_collapsed.is_any_visible());
         assert_eq!(parsed_collapsed.restore_snapshot, None);
 
         parsed_collapsed.minimize_section(SidebarSection::Workspaces);
+        parsed_collapsed.minimize_section(SidebarSection::Folders);
         assert!(!parsed_collapsed.is_any_visible());
         parsed_collapsed.toggle_all();
         assert_eq!(parsed_collapsed.visibility(), SidebarVisibility::default());
@@ -363,6 +411,7 @@ mod tests {
             serde_json::from_str(legacy_partial).expect("parse legacy partial sidebar json");
         assert!(parsed.is_visible(SidebarSection::Workspaces));
         assert!(!parsed.is_visible(SidebarSection::Bookmarks));
+        assert!(parsed.is_visible(SidebarSection::Folders));
         assert!(!parsed.is_visible(SidebarSection::Drives));
 
         let reserialized = serde_json::to_string(&parsed).expect("serialize sidebar state");
@@ -372,11 +421,13 @@ mod tests {
         let legacy_tabs_only_snapshot = r#"{
             "workspaces": false,
             "bookmarks": false,
+            "folders": false,
             "tabs": false,
             "drives": false,
             "restore_snapshot": {
                 "workspaces": false,
                 "bookmarks": false,
+                "folders": false,
                 "tabs": true,
                 "drives": false
             }
@@ -392,11 +443,13 @@ mod tests {
         let legacy_mixed_snapshot = r#"{
             "workspaces": false,
             "bookmarks": false,
+            "folders": false,
             "tabs": false,
             "drives": false,
             "restore_snapshot": {
                 "workspaces": false,
                 "bookmarks": true,
+                "folders": false,
                 "tabs": true,
                 "drives": false
             }
@@ -409,6 +462,7 @@ mod tests {
         mixed.toggle_all();
         assert!(!mixed.is_visible(SidebarSection::Workspaces));
         assert!(mixed.is_visible(SidebarSection::Bookmarks));
+        assert!(!mixed.is_visible(SidebarSection::Folders));
         assert!(!mixed.is_visible(SidebarSection::Drives));
     }
 }
