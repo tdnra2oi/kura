@@ -1,6 +1,6 @@
-use crate::model::{Tab, TabId, display_name_for_path, paths_equal};
+use crate::model::{Tab, TabId, display_name_for_path, normalize_path, paths_equal};
 use crate::session::{PersistedTab, SessionData, default_session};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 /// Manages bookmarked folders and open tabs inside Kura's single window.
 #[derive(Debug, Clone)]
@@ -13,6 +13,8 @@ pub struct Workspace {
 
 impl Workspace {
     /// Restores a workspace from a persisted `SessionData` snapshot.
+    ///
+    /// All bookmark and tab paths are lexically normalized on entry.
     pub fn from_session(session: SessionData) -> Self {
         let session = if session.tabs.is_empty() {
             default_session()
@@ -22,11 +24,12 @@ impl Workspace {
 
         let mut bookmarks: Vec<PathBuf> = Vec::with_capacity(session.bookmarks.len());
         for path in session.bookmarks {
+            let normalized = normalize_path(&path);
             if !bookmarks
                 .iter()
-                .any(|existing| paths_equal(existing, &path))
+                .any(|existing| paths_equal(existing, &normalized))
             {
-                bookmarks.push(path);
+                bookmarks.push(normalized);
             }
         }
 
@@ -36,8 +39,9 @@ impl Workspace {
             let id = TabId(next_id);
             next_id += 1;
 
+            let current_path = normalize_path(&persisted.current_path);
             let title = if persisted.title.is_empty() {
-                display_name_for_path(&persisted.current_path)
+                display_name_for_path(&current_path)
             } else {
                 persisted.title
             };
@@ -45,7 +49,7 @@ impl Workspace {
             tabs.push(Tab {
                 id,
                 title,
-                current_path: persisted.current_path,
+                current_path,
                 back_stack: Vec::new(),
                 forward_stack: Vec::new(),
             });
@@ -104,10 +108,11 @@ impl Workspace {
 
     /// Adds `path` to bookmarks if not already present, returning `true` when inserted.
     pub fn add_bookmark(&mut self, path: PathBuf) -> bool {
-        if self.is_bookmarked(&path) {
+        let normalized = normalize_path(&path);
+        if self.is_bookmarked(&normalized) {
             return false;
         }
-        self.bookmarks.push(path);
+        self.bookmarks.push(normalized);
         true
     }
 
@@ -124,10 +129,11 @@ impl Workspace {
 
     /// Toggles bookmark status for `path`, returning `true` if now bookmarked or `false` if removed.
     pub fn toggle_bookmark(&mut self, path: PathBuf) -> bool {
-        if self.remove_bookmark(&path) {
+        let normalized = normalize_path(&path);
+        if self.remove_bookmark(&normalized) {
             false
         } else {
-            self.bookmarks.push(path);
+            self.bookmarks.push(normalized);
             true
         }
     }
@@ -155,12 +161,6 @@ impl Workspace {
         self.tabs.iter().find(|t| t.id == self.active_tab_id)
     }
 
-    /// Returns a mutable reference to the active tab.
-    pub fn active_tab_mut(&mut self) -> Option<&mut Tab> {
-        let active_id = self.active_tab_id;
-        self.tabs.iter_mut().find(|t| t.id == active_id)
-    }
-
     /// Returns total number of open tabs.
     pub fn tab_count(&self) -> usize {
         self.tabs.len()
@@ -168,16 +168,17 @@ impl Workspace {
 
     /// Focuses an existing tab whose current path matches `path`, or opens a new tab.
     pub fn open_or_focus_path(&mut self, path: PathBuf) -> TabId {
+        let normalized = normalize_path(&path);
         if let Some(existing) = self
             .tabs
             .iter()
-            .find(|t| paths_equal(&t.current_path, &path))
+            .find(|t| paths_equal(&t.current_path, &normalized))
         {
             let id = existing.id;
             self.active_tab_id = id;
             return id;
         }
-        self.open_new_tab(path)
+        self.open_new_tab(normalized)
     }
 
     /// Opens a new tab pointing at `path` and focuses it.
@@ -185,10 +186,11 @@ impl Workspace {
         let id = TabId(self.next_id);
         self.next_id += 1;
 
+        let current_path = normalize_path(&path);
         let tab = Tab {
             id,
-            title: display_name_for_path(&path),
-            current_path: path,
+            title: display_name_for_path(&current_path),
+            current_path,
             back_stack: Vec::new(),
             forward_stack: Vec::new(),
         };
@@ -227,17 +229,18 @@ impl Workspace {
 
     /// Navigates the active tab to `path`, pushing the previous path onto `back_stack`.
     pub fn navigate_active(&mut self, path: PathBuf) -> bool {
+        let normalized = normalize_path(&path);
         let Some(tab) = self.active_tab_mut() else {
             return false;
         };
-        if paths_equal(&tab.current_path, &path) {
+        if paths_equal(&tab.current_path, &normalized) {
             return false;
         }
 
-        let previous = std::mem::replace(&mut tab.current_path, path.clone());
+        let previous = std::mem::replace(&mut tab.current_path, normalized);
         tab.back_stack.push(previous);
         tab.forward_stack.clear();
-        tab.title = display_name_for_path(&path);
+        tab.title = display_name_for_path(&tab.current_path);
         true
     }
 
@@ -271,17 +274,46 @@ impl Workspace {
         true
     }
 
+    /// Returns `true` if the active tab has a parent directory it can navigate up to.
+    pub fn can_go_up(&self) -> bool {
+        self.active_parent_path().is_some()
+    }
+
     /// Navigates the active tab to the parent directory if one exists.
     pub fn go_up(&mut self) -> bool {
-        let Some(parent) = self
-            .active_tab()
-            .and_then(|t| t.current_path.parent())
-            .map(|p| p.to_path_buf())
-        else {
+        let Some(parent) = self.active_parent_path() else {
             return false;
         };
         self.navigate_active(parent)
     }
+
+    fn active_tab_mut(&mut self) -> Option<&mut Tab> {
+        let active_id = self.active_tab_id;
+        self.tabs.iter_mut().find(|t| t.id == active_id)
+    }
+
+    fn active_parent_path(&self) -> Option<PathBuf> {
+        let current = &self.active_tab()?.current_path;
+        parent_directory(current)
+    }
+}
+
+/// Returns the normalized parent directory for an already-normalized path when moving up is valid.
+///
+/// Only paths ending in a normal component with a non-empty parent can move up, preventing
+/// navigation to an empty path (`"projects".parent() == Some("")`) or downward movement on
+/// relative `..` stacks (`"../..".parent() == Some("..")`).
+fn parent_directory(normalized: &Path) -> Option<PathBuf> {
+    if !matches!(
+        normalized.components().next_back(),
+        Some(Component::Normal(_))
+    ) {
+        return None;
+    }
+    normalized
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .map(normalize_path)
 }
 
 #[cfg(test)]
@@ -442,5 +474,241 @@ mod tests {
             restored.bookmarks(),
             &[PathBuf::from("projects"), PathBuf::from("archive")]
         );
+    }
+
+    #[test]
+    fn from_session_normalizes_tabs_and_deduplicated_bookmarks() {
+        let ws = Workspace::from_session(SessionData {
+            bookmarks: vec![
+                PathBuf::from("projects/kura/.."),
+                PathBuf::from("projects"),
+                PathBuf::from("docs/./"),
+                PathBuf::from("a/b/../.."),
+            ],
+            tabs: vec![
+                PersistedTab {
+                    title: String::new(),
+                    current_path: PathBuf::from("projects/./kura/.."),
+                },
+                PersistedTab {
+                    title: "Custom".into(),
+                    current_path: PathBuf::from("projects/kura/src/.."),
+                },
+            ],
+            active_index: 0,
+        });
+
+        assert_eq!(
+            ws.bookmarks(),
+            &[
+                PathBuf::from("projects"),
+                PathBuf::from("docs"),
+                PathBuf::from("."),
+            ]
+        );
+        assert_eq!(ws.tabs()[0].current_path, PathBuf::from("projects"));
+        assert_eq!(ws.tabs()[0].title, "projects");
+        assert_eq!(
+            ws.tabs()[1].current_path,
+            PathBuf::from("projects").join("kura")
+        );
+        assert_eq!(ws.tabs()[1].title, "Custom");
+
+        #[cfg(windows)]
+        {
+            let win_ws = Workspace::from_session(SessionData {
+                bookmarks: vec![
+                    PathBuf::from("projects/Kura/."),
+                    PathBuf::from(r"projects\kura"),
+                ],
+                tabs: vec![PersistedTab {
+                    title: String::new(),
+                    current_path: PathBuf::from("projects/Kura/.."),
+                }],
+                active_index: 0,
+            });
+            assert_eq!(win_ws.bookmarks(), &[PathBuf::from(r"projects\Kura")]);
+        }
+    }
+
+    #[test]
+    fn open_new_tab_open_or_focus_and_bookmarks_store_normalized_paths() {
+        let mut ws = Workspace::from_session(sample_session());
+
+        let created = ws.open_new_tab(PathBuf::from("projects/./kura/../docs/"));
+        let expected_docs = PathBuf::from("projects").join("docs");
+        assert_eq!(ws.active_tab_id(), created);
+        assert_eq!(ws.active_tab().unwrap().current_path, expected_docs);
+        assert_eq!(ws.active_tab().unwrap().title, "docs");
+
+        let tab_count_before = ws.tab_count();
+        let focused = ws.open_or_focus_path(PathBuf::from("projects/docs/sub/.."));
+        assert_eq!(focused, created);
+        assert_eq!(ws.tab_count(), tab_count_before);
+
+        assert!(ws.add_bookmark(PathBuf::from("workspace/sub/..")));
+        assert_eq!(ws.bookmarks().last(), Some(&PathBuf::from("workspace")));
+
+        assert!(ws.toggle_bookmark(PathBuf::from("notes/./sub/..")));
+        assert_eq!(ws.bookmarks().last(), Some(&PathBuf::from("notes")));
+        assert!(!ws.toggle_bookmark(PathBuf::from("notes/sub/..")));
+        assert!(!ws.is_bookmarked(Path::new("notes")));
+    }
+
+    #[test]
+    fn navigate_active_normalizes_current_path_and_history_stacks() {
+        let mut ws = Workspace::from_session(SessionData {
+            bookmarks: Vec::new(),
+            tabs: vec![PersistedTab {
+                title: String::new(),
+                current_path: PathBuf::from("projects/kura/.."),
+            }],
+            active_index: 0,
+        });
+
+        let expected_kura = PathBuf::from("projects").join("kura");
+        assert!(ws.navigate_active(PathBuf::from("projects/./kura/src/..")));
+        assert_eq!(ws.active_tab().unwrap().current_path, expected_kura);
+        assert_eq!(ws.active_tab().unwrap().title, "kura");
+        assert_eq!(
+            ws.active_tab().unwrap().back_stack,
+            vec![PathBuf::from("projects")]
+        );
+
+        // Equivalent unnormalized path is treated as a no-op.
+        assert!(!ws.navigate_active(PathBuf::from("projects/kura/.")));
+        assert_eq!(ws.active_tab().unwrap().back_stack.len(), 1);
+
+        assert!(ws.go_back());
+        assert_eq!(
+            ws.active_tab().unwrap().current_path,
+            PathBuf::from("projects")
+        );
+        assert_eq!(
+            ws.active_tab().unwrap().forward_stack,
+            vec![expected_kura.clone()]
+        );
+
+        assert!(ws.go_forward());
+        assert_eq!(ws.active_tab().unwrap().current_path, expected_kura);
+        assert_eq!(
+            ws.active_tab().unwrap().back_stack,
+            vec![PathBuf::from("projects")]
+        );
+    }
+
+    #[test]
+    fn go_up_and_can_go_up_handle_unnormalized_and_edge_paths() {
+        let mut ws = Workspace::from_session(SessionData {
+            bookmarks: Vec::new(),
+            tabs: vec![PersistedTab {
+                title: String::new(),
+                current_path: PathBuf::from("projects/kura/src/.."),
+            }],
+            active_index: 0,
+        });
+
+        assert_eq!(
+            ws.active_tab().unwrap().current_path,
+            PathBuf::from("projects").join("kura")
+        );
+        assert!(ws.can_go_up());
+        assert!(ws.go_up());
+        assert_eq!(
+            ws.active_tab().unwrap().current_path,
+            PathBuf::from("projects")
+        );
+        assert_eq!(ws.active_tab().unwrap().title, "projects");
+
+        // Single-segment relative path cannot move up to an empty path.
+        assert!(!ws.can_go_up());
+        assert!(!ws.go_up());
+        assert_eq!(
+            ws.active_tab().unwrap().current_path,
+            PathBuf::from("projects")
+        );
+
+        for terminal in ["a/..", ".", "..", "../..", ""] {
+            ws.open_new_tab(PathBuf::from(terminal));
+            let expected = normalize_path(Path::new(terminal));
+            assert!(
+                !ws.can_go_up(),
+                "expected can_go_up == false for '{terminal}'"
+            );
+            assert!(!ws.go_up(), "expected go_up == false for '{terminal}'");
+            assert_eq!(ws.active_tab().unwrap().current_path, expected);
+        }
+
+        ws.open_new_tab(PathBuf::from("../../a"));
+        assert!(ws.can_go_up());
+        assert!(ws.go_up());
+        assert_eq!(
+            ws.active_tab().unwrap().current_path,
+            PathBuf::from("..").join("..")
+        );
+        assert!(!ws.can_go_up());
+        assert!(!ws.go_up());
+
+        #[cfg(windows)]
+        {
+            ws.open_new_tab(PathBuf::from(r"C:\projects\.."));
+            assert_eq!(ws.active_tab().unwrap().current_path, PathBuf::from(r"C:\"));
+            assert!(!ws.can_go_up());
+            assert!(!ws.go_up());
+
+            ws.open_new_tab(PathBuf::from(r"C:\projects\kura\.."));
+            assert_eq!(
+                ws.active_tab().unwrap().current_path,
+                PathBuf::from(r"C:\projects")
+            );
+            assert!(ws.can_go_up());
+            assert!(ws.go_up());
+            assert_eq!(ws.active_tab().unwrap().current_path, PathBuf::from(r"C:\"));
+            assert!(!ws.can_go_up());
+
+            ws.open_new_tab(PathBuf::from(r"\\server\share\docs"));
+            assert!(ws.can_go_up());
+            assert!(ws.go_up());
+            assert_eq!(
+                ws.active_tab().unwrap().current_path,
+                PathBuf::from(r"\\server\share\")
+            );
+            assert!(!ws.can_go_up());
+            assert!(!ws.go_up());
+
+            ws.open_new_tab(PathBuf::from(r"\\server\share\docs\.."));
+            assert_eq!(
+                ws.active_tab().unwrap().current_path,
+                PathBuf::from(r"\\server\share\")
+            );
+            assert!(!ws.can_go_up());
+            assert!(!ws.go_up());
+
+            ws.open_new_tab(PathBuf::from(r"C:..\a"));
+            assert!(ws.can_go_up());
+            assert!(ws.go_up());
+            assert_eq!(ws.active_tab().unwrap().current_path, PathBuf::from("C:.."));
+            assert!(!ws.can_go_up());
+            assert!(!ws.go_up());
+
+            ws.open_new_tab(PathBuf::from(r"C:a\.."));
+            assert_eq!(ws.active_tab().unwrap().current_path, PathBuf::from("C:"));
+            assert!(!ws.can_go_up());
+            assert!(!ws.go_up());
+        }
+
+        #[cfg(not(windows))]
+        {
+            ws.open_new_tab(PathBuf::from("/projects/.."));
+            assert_eq!(ws.active_tab().unwrap().current_path, PathBuf::from("/"));
+            assert!(!ws.can_go_up());
+            assert!(!ws.go_up());
+
+            ws.open_new_tab(PathBuf::from("/projects/kura/.."));
+            assert!(ws.can_go_up());
+            assert!(ws.go_up());
+            assert_eq!(ws.active_tab().unwrap().current_path, PathBuf::from("/"));
+            assert!(!ws.can_go_up());
+        }
     }
 }

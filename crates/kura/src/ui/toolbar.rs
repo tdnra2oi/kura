@@ -13,7 +13,7 @@ impl KuraApp {
 
         let can_back = !active.back_stack.is_empty();
         let can_forward = !active.forward_stack.is_empty();
-        let can_up = active.current_path.parent().is_some();
+        let can_up = self.workspace.can_go_up();
         let is_bookmarked = self.workspace.is_active_bookmarked();
         let breadcrumbs = path_breadcrumbs(&active.current_path);
 
