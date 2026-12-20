@@ -83,10 +83,10 @@ flowchart LR
 | `src/main.rs` | ログ初期化の保持・`gpui-kit` の初期化（アセット登録・`gpui_kit::init`・OS 外観同期）と `Root` ラッパー付きメインウィンドウの生成 |
 | `src/logging.rs` | `tracing` subscriber 初期化（日次ファイル出力＋デバッグ時コンソール併用）、`WorkerGuard` 管理、`std::panic::set_hook` による未捕捉パニック記録 |
 | `src/ui.rs` | `crate::ui` モジュール定義 |
-| `src/ui/app.rs` | `KuraApp` の状態管理（`WorkspaceManager`・`WorkspaceNameEditor`・`SidebarState`・`tab_bar_scroll`・`folder_tree`）・OS 外観変更の追従・`TableEvent` / `FolderTreeEvent` 購読とファイル起動・セッション永続化連携・ステータスバー描画・ルート `Render` 実装（横タブバー → ツールバー → ファイル一覧 → ステータスバー） |
+| `src/ui/app.rs` | `KuraApp` の状態管理（`WorkspaceManager`・`WorkspaceNameEditor`・`SidebarState`・`SidebarScrollHandles`・`tab_bar_scroll`・`folder_tree`）・OS 外観変更の追従・`TableEvent` / `FolderTreeEvent` 購読とファイル起動・セッション永続化連携・ステータスバー描画・ルート `Render` 実装（横タブバー → ツールバー → ファイル一覧 → ステータスバー） |
 | `src/ui/icon_rail.rs` | ウィンドウ左端の縦アイコンレール（各セクションの個別トグル・一括最小化／復元）と暫定アイコン記号の描画・入力処理 |
 | `src/ui/workspaces.rs` | `Workspaces` セクション（切替・`+ New`・削除・行ダブルクリック／編集ボタン）および一時編集状態 `WorkspaceNameEditor`（`gpui-kit` `Input` によるインライン名前変更）の描画・入力処理 |
-| `src/ui/sidebar.rs` | 左サイドバー（`Workspaces` / `Bookmarks` / `Folders` / `Drives`）の各セクション表示制御・共通パネルヘッダーバー・最小化ボタンおよびブックマーク行・共有ドライブチップの描画・入力処理 |
+| `src/ui/sidebar.rs` | 左サイドバー（`Workspaces` / `Bookmarks` / `Folders` / `Drives`）の各セクション表示制御・共通パネルヘッダーバー・最小化ボタン・`SidebarScrollHandles` と独立縦スクロール／デフォルト割合上限配分およびブックマーク行・共有ドライブチップの描画・入力処理 |
 | `src/ui/folder_tree.rs` | `Folders` セクション専用 View `Entity<FolderTreePanel>`（`gpui_kit::base::Tree` + `TreeState` + `ScrollableElement::vertical_scrollbar` による仮想スクロール・展開矢印とフォルダ名クリックの分離・アクティブタブ自動追従） |
 | `src/ui/tab_bar.rs` | メイン領域最上部の横タブバー（`gpui_kit::base::{Tabs, Tab}` + `ScrollableMask::vertical_wheel` によるタブ切替・閉じる・`+ Tab`・均等縮小／横スクロール・アクティブタブ自動追従・`▾` 全タブ一覧メニュー）の描画・入力処理 |
 | `src/ui/toolbar.rs` | 履歴ナビゲーション・パンくず・現在フォルダのブックマーク切替・更新ボタンの描画・入力処理（アクティブタブと同一サーフェスで接続） |

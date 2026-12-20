@@ -134,7 +134,10 @@ impl KuraApp {
                     .aria_label(label)
                     .test_support()
                     .on_click(cx.listener(|this, _ev, _win, cx| {
-                        if this.workspaces.toggle_active_bookmark().is_some() {
+                        if let Some(added) = this.workspaces.toggle_active_bookmark() {
+                            if added {
+                                this.sidebar_scroll.scroll_bookmarks_to_bottom();
+                            }
                             this.persist_and_refresh(false, cx);
                         }
                     }))

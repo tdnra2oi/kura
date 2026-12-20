@@ -2,15 +2,56 @@ use super::app::KuraApp;
 use super::icon_rail::SECTION_MINIMIZE_GLYPH;
 use super::theme::{chip_button, ghost_action_button, section_header_icon_button, surface_colors};
 use gpui_kit::component::ActiveTheme as _;
+use gpui_kit::component::scroll::Scrollbar;
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, Context, FontWeight, IntoElement, MouseButton, TestSupportExt as _, div, px,
+    AnyElement, Context, Div, FontWeight, IntoElement, MouseButton, Point, ScrollHandle, Stateful,
+    TestSupportExt as _, div, px, relative,
 };
 use kura_core::model::display_name_for_path;
 use kura_core::sidebar::SidebarSection;
 use std::path::Path;
 
 pub(super) const SECTION_HEADER_HEIGHT: f32 = 30.0;
+
+/// Scroll handles for non-virtualized left-sidebar sections (`Workspaces` and `Bookmarks`).
+#[derive(Default)]
+pub(super) struct SidebarScrollHandles {
+    workspaces: ScrollHandle,
+    bookmarks: ScrollHandle,
+}
+
+impl SidebarScrollHandles {
+    pub(super) fn workspaces(&self) -> &ScrollHandle {
+        &self.workspaces
+    }
+
+    pub(super) fn bookmarks(&self) -> &ScrollHandle {
+        &self.bookmarks
+    }
+
+    pub(super) fn scroll_workspace_into_view(&self, index: usize) {
+        self.workspaces.scroll_to_item(index);
+    }
+
+    pub(super) fn scroll_workspaces_to_bottom(&self) {
+        self.workspaces.scroll_to_bottom();
+    }
+
+    pub(super) fn scroll_bookmarks_to_bottom(&self) {
+        self.bookmarks.scroll_to_bottom();
+    }
+
+    pub(super) fn reset_bookmarks(&self) {
+        self.bookmarks.set_offset(Point::default());
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct SidebarHeightLimits {
+    workspaces: Option<f32>,
+    bookmarks: Option<f32>,
+}
 
 pub(super) struct SectionHeaderConfig {
     pub(super) bar_id: &'static str,
@@ -66,10 +107,29 @@ impl KuraApp {
         let sidebar_bg = surface_colors(cx).sidebar;
         let sidebar_border = theme.sidebar_border;
         let muted_fg = theme.muted_foreground;
+        let limits = sidebar_height_limits(show_workspaces, show_bookmarks, show_folders);
+
+        let bookmark_body_items = if bookmark_items.is_empty() {
+            vec![
+                div()
+                    .id("bookmarks-empty")
+                    .test_support()
+                    .flex_shrink_0()
+                    .px_2()
+                    .py_1()
+                    .text_xs()
+                    .text_color(muted_fg)
+                    .child("No bookmarks yet")
+                    .into_any_element(),
+            ]
+        } else {
+            bookmark_items
+        };
 
         div()
             .id("sidebar-panel")
             .test_support()
+            .flex_shrink_0()
             .w(px(255.0))
             .h_full()
             .flex()
@@ -81,51 +141,43 @@ impl KuraApp {
             // upper sections are minimized.
             .child(
                 div()
+                    .id("sidebar-upper-body")
+                    .test_support()
                     .flex_1()
                     .min_h_0()
                     .overflow_hidden()
                     .flex()
                     .flex_col()
                     .when(show_workspaces, |d| {
-                        d.child(self.render_workspaces_section(cx))
+                        d.child(self.render_workspaces_section(limits.workspaces, cx))
                     })
                     .when(show_bookmarks, |d| {
                         d.child(
-                            div()
-                                .id("sidebar-bookmarks-section")
-                                .test_support()
-                                .flex()
-                                .flex_col()
-                                .child(self.render_section_header(
-                                    SectionHeaderConfig {
-                                        bar_id: "sidebar-bookmarks-header",
-                                        heading_id: "sidebar-bookmarks-heading",
-                                        title: "Bookmarks",
-                                        minimize_id: "sidebar-bookmarks-minimize",
-                                        minimize_aria_label: "Minimize Bookmarks",
-                                        section: SidebarSection::Bookmarks,
-                                        show_top_border: show_workspaces,
-                                        extra_action: None,
-                                    },
-                                    cx,
-                                ))
-                                .child(div().px_2().py_1p5().flex().flex_col().gap_0p5().children(
-                                    if bookmark_items.is_empty() {
-                                        vec![
-                                            div()
-                                                .id("bookmarks-empty")
-                                                .test_support()
-                                                .px_2()
-                                                .py_1()
-                                                .text_xs()
-                                                .text_color(muted_fg)
-                                                .child("No bookmarks yet")
-                                                .into_any_element(),
-                                        ]
-                                    } else {
-                                        bookmark_items
-                                    },
-                                )),
+                            apply_sidebar_section_height(
+                                div().id("sidebar-bookmarks-section"),
+                                limits.bookmarks,
+                            )
+                            .test_support()
+                            .child(self.render_section_header(
+                                SectionHeaderConfig {
+                                    bar_id: "sidebar-bookmarks-header",
+                                    heading_id: "sidebar-bookmarks-heading",
+                                    title: "Bookmarks",
+                                    minimize_id: "sidebar-bookmarks-minimize",
+                                    minimize_aria_label: "Minimize Bookmarks",
+                                    section: SidebarSection::Bookmarks,
+                                    show_top_border: show_workspaces,
+                                    extra_action: None,
+                                },
+                                cx,
+                            ))
+                            .child(render_scrollable_section_body(
+                                "sidebar-bookmarks-viewport",
+                                "sidebar-bookmarks-list",
+                                "sidebar-bookmarks-scrollbar",
+                                self.sidebar_scroll.bookmarks(),
+                                bookmark_body_items,
+                            )),
                         )
                     })
                     .when(show_folders, |d| {
@@ -135,6 +187,7 @@ impl KuraApp {
                                 .test_support()
                                 .flex_1()
                                 .min_h_0()
+                                .overflow_hidden()
                                 .flex()
                                 .flex_col()
                                 .child(self.render_section_header(
@@ -152,6 +205,8 @@ impl KuraApp {
                                 ))
                                 .child(
                                     div()
+                                        .id("sidebar-folders-viewport")
+                                        .test_support()
                                         .flex_1()
                                         .min_h_0()
                                         .overflow_hidden()
@@ -166,6 +221,7 @@ impl KuraApp {
                     div()
                         .id("sidebar-drives-section")
                         .test_support()
+                        .flex_shrink_0()
                         .flex()
                         .flex_col()
                         .child(self.render_section_header(
@@ -207,6 +263,7 @@ impl KuraApp {
         div()
             .id(config.bar_id)
             .test_support()
+            .flex_shrink_0()
             .w_full()
             .h(px(SECTION_HEADER_HEIGHT))
             .px_3()
@@ -282,6 +339,7 @@ impl KuraApp {
             .id(("bookmark-item", ix))
             .aria_label(title_text.clone())
             .test_support()
+            .flex_shrink_0()
             .px_2()
             .py_0p5()
             .rounded_md()
@@ -323,21 +381,114 @@ impl KuraApp {
     }
 }
 
+/// Applies content-hugging vertical sizing and an optional proportional ceiling to a sidebar section.
+pub(super) fn apply_sidebar_section_height(
+    el: Stateful<Div>,
+    max_height_ratio: Option<f32>,
+) -> Stateful<Div> {
+    let base = el.min_h_0().overflow_hidden().flex().flex_col();
+    match max_height_ratio {
+        Some(ratio) => base.flex_shrink_0().max_h(relative(ratio)),
+        None => base.flex_initial(),
+    }
+}
+
+/// Renders an independently vertically scrollable sidebar list with an explicit scrollbar ID.
+///
+/// Using `Scrollbar::vertical` with an explicit ID avoids element ID collisions caused by
+/// `ScrollableElement::vertical_scrollbar`, which derives IDs from `Location::caller()`.
+pub(super) fn render_scrollable_section_body(
+    viewport_id: &'static str,
+    list_id: &'static str,
+    scrollbar_id: &'static str,
+    scroll_handle: &ScrollHandle,
+    items: Vec<AnyElement>,
+) -> AnyElement {
+    div()
+        .id(viewport_id)
+        .test_support()
+        .relative()
+        .flex_initial()
+        .min_h_0()
+        .overflow_hidden()
+        .flex()
+        .flex_col()
+        .child(
+            div()
+                .id(list_id)
+                .test_support()
+                .flex_initial()
+                .min_h_0()
+                .overflow_y_scroll()
+                .restrict_scroll_to_axis()
+                .track_scroll(scroll_handle)
+                // Right padding of 12px (+ 8px row padding = 20px) keeps trailing buttons clear
+                // of the 16px overlay scrollbar track.
+                .pl_2()
+                .pr_3()
+                .py_1p5()
+                .flex()
+                .flex_col()
+                .gap_0p5()
+                .children(items),
+        )
+        .child(
+            div().absolute().inset_0().child(
+                Scrollbar::vertical(scroll_handle)
+                    .id(scrollbar_id)
+                    .viewport_from_layout(),
+            ),
+        )
+        .into_any_element()
+}
+
+fn sidebar_height_limits(
+    show_workspaces: bool,
+    show_bookmarks: bool,
+    show_folders: bool,
+) -> SidebarHeightLimits {
+    match (show_workspaces, show_bookmarks, show_folders) {
+        // Reserve at least 45% of the upper body for Folders when all three sections are visible.
+        (true, true, true) => SidebarHeightLimits {
+            workspaces: Some(0.25),
+            bookmarks: Some(0.30),
+        },
+        (true, false, true) => SidebarHeightLimits {
+            workspaces: Some(0.35),
+            bookmarks: None,
+        },
+        (false, true, true) => SidebarHeightLimits {
+            workspaces: None,
+            bookmarks: Some(0.40),
+        },
+        // When Folders is minimized, cap Workspaces at 35% so an overflowing Bookmarks list cannot
+        // squish it, while letting Bookmarks absorb all remaining height without dead space.
+        (true, true, false) => SidebarHeightLimits {
+            workspaces: Some(0.35),
+            bookmarks: None,
+        },
+        _ => SidebarHeightLimits {
+            workspaces: None,
+            bookmarks: None,
+        },
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::SECTION_HEADER_HEIGHT;
+    use super::{SECTION_HEADER_HEIGHT, SidebarHeightLimits, sidebar_height_limits};
     use crate::ui::test_helpers::{
-        TempFixtureDir, open_test_app_with_session, open_test_app_with_workspace,
-        workspace_from_paths,
+        TempFixtureDir, open_test_app_with_session, open_test_app_with_session_and_size,
+        open_test_app_with_workspace, workspace_from_paths,
     };
-    use gpui_kit::TestAppContext;
     use gpui_kit::component::{Theme, ThemeMode};
     use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
+    use gpui_kit::{ScrollDelta, TestAppContext, point, px, size};
     use kura_core::model::{display_name_for_path, paths_equal};
     use kura_core::session::{
         DEFAULT_WORKSPACE_NAME, PersistedTab, PersistedWorkspace, SessionData,
     };
-    use kura_core::sidebar::SidebarState;
+    use kura_core::sidebar::{SidebarState, SidebarVisibility};
     use std::fs;
     use std::path::PathBuf;
 
@@ -655,6 +806,558 @@ mod tests {
 
             assert_eq!(saved_sessions.borrow().len(), 3);
             assert!(opened_files.borrow().is_empty());
+        });
+    }
+
+    fn make_overflow_session(
+        workspace_count: usize,
+        bookmark_paths: &[PathBuf],
+        active_tab_path: &std::path::Path,
+        folders_visible: bool,
+    ) -> SessionData {
+        let workspaces = (0..workspace_count)
+            .map(|i| PersistedWorkspace {
+                name: format!("WS {i:02}"),
+                bookmarks: bookmark_paths.to_vec(),
+                tabs: vec![PersistedTab {
+                    title: display_name_for_path(active_tab_path),
+                    current_path: active_tab_path.to_path_buf(),
+                }],
+                active_index: 0,
+            })
+            .collect();
+        SessionData {
+            workspaces,
+            active_workspace_index: 0,
+            sidebar: SidebarState::new(SidebarVisibility {
+                workspaces: true,
+                bookmarks: true,
+                folders: folders_visible,
+                drives: true,
+            }),
+        }
+    }
+
+    fn create_child_dirs(root: &std::path::Path, prefix: &str, count: usize) -> Vec<PathBuf> {
+        (0..count)
+            .map(|i| {
+                let p = root.join(format!("{prefix}_{i:02}"));
+                fs::create_dir(&p).expect("create child dir");
+                p
+            })
+            .collect()
+    }
+
+    #[test]
+    fn sidebar_height_limits_cover_all_visibility_combinations() {
+        let cases = [
+            (
+                (true, true, true),
+                SidebarHeightLimits {
+                    workspaces: Some(0.25),
+                    bookmarks: Some(0.30),
+                },
+            ),
+            (
+                (true, false, true),
+                SidebarHeightLimits {
+                    workspaces: Some(0.35),
+                    bookmarks: None,
+                },
+            ),
+            (
+                (false, true, true),
+                SidebarHeightLimits {
+                    workspaces: None,
+                    bookmarks: Some(0.40),
+                },
+            ),
+            (
+                (true, true, false),
+                SidebarHeightLimits {
+                    workspaces: Some(0.35),
+                    bookmarks: None,
+                },
+            ),
+            (
+                (true, false, false),
+                SidebarHeightLimits {
+                    workspaces: None,
+                    bookmarks: None,
+                },
+            ),
+            (
+                (false, true, false),
+                SidebarHeightLimits {
+                    workspaces: None,
+                    bookmarks: None,
+                },
+            ),
+            (
+                (false, false, true),
+                SidebarHeightLimits {
+                    workspaces: None,
+                    bookmarks: None,
+                },
+            ),
+            (
+                (false, false, false),
+                SidebarHeightLimits {
+                    workspaces: None,
+                    bookmarks: None,
+                },
+            ),
+        ];
+
+        for ((w, b, f), expected) in cases {
+            let actual = sidebar_height_limits(w, b, f);
+            assert_eq!(actual, expected, "mismatch for ({w}, {b}, {f})");
+            let total = actual.workspaces.unwrap_or(0.0) + actual.bookmarks.unwrap_or(0.0);
+            assert!(
+                total <= 1.0,
+                "combined cap exceeded 1.0 for ({w}, {b}, {f}): {total}"
+            );
+            if f {
+                let folders_guaranteed = 1.0 - total;
+                assert!(
+                    folders_guaranteed >= 0.449,
+                    "expected Folders guaranteed >= 45% for ({w}, {b}, {f}), got {folders_guaranteed}"
+                );
+            }
+        }
+    }
+
+    #[gpui_kit::test]
+    fn sidebar_sections_hug_short_content_and_clamp_when_overflowing(cx: &mut TestAppContext) {
+        let root = TempFixtureDir::new("sb_balance");
+        let bm_dirs = create_child_dirs(root.path(), "bm", 20);
+        let folder_dirs = create_child_dirs(root.path(), "dir", 25);
+
+        // 1. Short content: Workspaces (1) and Bookmarks (1) hug their content.
+        let short_session = make_overflow_session(1, &bm_dirs[..1], &bm_dirs[0], true);
+        let (_app_short, _saved_short, _opened_short, mut vcx_short) =
+            open_test_app_with_session(cx, short_session, vec![root.path().to_path_buf()]);
+        vcx_short.update(|window, cx| {
+            let upper_h = f32::from(window.find("sidebar-upper-body").bounds().size.height);
+            let ws_h = f32::from(
+                window
+                    .find("sidebar-workspaces-section")
+                    .bounds()
+                    .size
+                    .height,
+            );
+            let bm_h = f32::from(
+                window
+                    .find("sidebar-bookmarks-section")
+                    .bounds()
+                    .size
+                    .height,
+            );
+            let ft_h = f32::from(window.find("sidebar-folders-section").bounds().size.height);
+
+            assert!(
+                ws_h < upper_h * 0.15,
+                "expected 1-row Workspaces to hug content (< 15% of {upper_h}px), got {ws_h}px"
+            );
+            assert!(
+                bm_h < upper_h * 0.15,
+                "expected 1-row Bookmarks to hug content (< 15% of {upper_h}px), got {bm_h}px"
+            );
+            assert!(
+                ft_h > upper_h * 0.70,
+                "expected Folders to take remaining height (> 70% of {upper_h}px), got {ft_h}px"
+            );
+            let _ = &folder_dirs;
+            let _ = cx;
+        });
+
+        // 2. Overflowing content: Workspaces (20) <= 25%, Bookmarks (20) <= 30%, Folders >= 45%.
+        let full_session = make_overflow_session(20, &bm_dirs, &bm_dirs[0], true);
+        let (_app, _saved, opened_files, mut vcx) =
+            open_test_app_with_session(cx, full_session, vec![root.path().to_path_buf()]);
+        vcx.update(|window, cx| {
+            // Expand root node so Folders also overflows.
+            window.click(("folder-tree-toggle", 0usize), cx);
+            window.render_frame(cx);
+
+            let upper_h = f32::from(window.find("sidebar-upper-body").bounds().size.height);
+            let ws_h = f32::from(
+                window
+                    .find("sidebar-workspaces-section")
+                    .bounds()
+                    .size
+                    .height,
+            );
+            let bm_h = f32::from(
+                window
+                    .find("sidebar-bookmarks-section")
+                    .bounds()
+                    .size
+                    .height,
+            );
+            let ft_h = f32::from(window.find("sidebar-folders-section").bounds().size.height);
+
+            assert!(
+                ws_h <= upper_h * 0.25 + 1.0,
+                "expected Workspaces clamped to 25% of {upper_h}px, got {ws_h}px"
+            );
+            assert!(
+                bm_h <= upper_h * 0.30 + 1.0,
+                "expected Bookmarks clamped to 30% of {upper_h}px, got {bm_h}px"
+            );
+            assert!(
+                ft_h >= 260.0,
+                "expected Folders not crushed (>= 260px), got {ft_h}px"
+            );
+            assert!(window.find("sidebar-folders-header").visible());
+            assert!(opened_files.borrow().is_empty());
+        });
+    }
+
+    #[gpui_kit::test]
+    fn sidebar_sections_scroll_independently_and_keep_layout_stable(cx: &mut TestAppContext) {
+        let root = TempFixtureDir::new("sb_indep_scroll");
+        let bm_dirs = create_child_dirs(root.path(), "bm", 20);
+        let _folder_dirs = create_child_dirs(root.path(), "dir", 25);
+
+        let session = make_overflow_session(20, &bm_dirs, &bm_dirs[0], true);
+        let (app, _saved, opened_files, mut vcx) =
+            open_test_app_with_session(cx, session, vec![root.path().to_path_buf()]);
+
+        vcx.update(|window, cx| {
+            window.click(("folder-tree-toggle", 0usize), cx);
+            window.render_frame(cx);
+
+            let rail_before = window.find("icon-rail").bounds();
+            let drives_before = window.find("sidebar-drives-section").bounds();
+            let tab_bar_before = window.find("tab-bar").bounds();
+            let ws_sec_before = window.find("sidebar-workspaces-section").bounds();
+            let bm_sec_before = window.find("sidebar-bookmarks-section").bounds();
+            let ft_sec_before = window.find("sidebar-folders-section").bounds();
+
+            // Pre-scroll Bookmarks partway down so we can confirm workspace switching resets it.
+            window.scroll(
+                "sidebar-bookmarks-list",
+                ScrollDelta::Lines(point(0.0, -5.0)),
+                cx,
+            );
+            window.render_frame(cx);
+            let bm_offset_before_ws_switch =
+                f32::from(app.read(cx).sidebar_scroll.bookmarks().offset().y);
+            assert!(
+                bm_offset_before_ws_switch < -1.0,
+                "expected Bookmarks list to scroll down, got offset {bm_offset_before_ws_switch}"
+            );
+
+            // Scroll Workspaces all the way down and select the last workspace.
+            let last_ws_id = app.read(cx).workspaces.workspaces()[19].id();
+            window.scroll(
+                "sidebar-workspaces-list",
+                ScrollDelta::Lines(point(0.0, -60.0)),
+                cx,
+            );
+            window.render_frame(cx);
+            assert_eq!(window.find("icon-rail").bounds(), rail_before);
+            assert_eq!(
+                window.find("sidebar-drives-section").bounds(),
+                drives_before
+            );
+            assert_eq!(window.find("tab-bar").bounds(), tab_bar_before);
+            assert_eq!(
+                window.find("sidebar-bookmarks-section").bounds(),
+                bm_sec_before
+            );
+            assert_eq!(
+                window.find("sidebar-folders-section").bounds(),
+                ft_sec_before
+            );
+
+            window.click(("workspace-item", last_ws_id.0), cx);
+            window.render_frame(cx);
+            assert_eq!(app.read(cx).workspaces.active_workspace_id(), last_ws_id);
+            let bm_offset_after_ws_switch =
+                f32::from(app.read(cx).sidebar_scroll.bookmarks().offset().y);
+            assert!(
+                bm_offset_after_ws_switch.abs() <= 0.5,
+                "expected Bookmarks scroll reset to 0 after workspace switch, got {bm_offset_after_ws_switch}"
+            );
+
+            // Scroll Bookmarks all the way down and click the last bookmark.
+            window.scroll(
+                "sidebar-bookmarks-list",
+                ScrollDelta::Lines(point(0.0, -60.0)),
+                cx,
+            );
+            window.render_frame(cx);
+            assert_eq!(
+                window.find("sidebar-workspaces-section").bounds(),
+                ws_sec_before
+            );
+            assert_eq!(
+                window.find("sidebar-folders-section").bounds(),
+                ft_sec_before
+            );
+            assert_eq!(window.find("icon-rail").bounds(), rail_before);
+            assert_eq!(
+                window.find("sidebar-drives-section").bounds(),
+                drives_before
+            );
+            assert_eq!(window.find("tab-bar").bounds(), tab_bar_before);
+
+            window.click(("bookmark-item", 19usize), cx);
+            window.render_frame(cx);
+            let active_path = app
+                .read(cx)
+                .workspaces
+                .active_tab()
+                .expect("active tab")
+                .current_path
+                .clone();
+            assert!(
+                paths_equal(&active_path, &bm_dirs[19]),
+                "expected clicking last bookmark to open {:?}, got {:?}",
+                bm_dirs[19],
+                active_path
+            );
+
+            // Scroll Folders down and verify other sections and chrome stay fixed.
+            window.scroll("folder-tree", ScrollDelta::Lines(point(0.0, -60.0)), cx);
+            window.render_frame(cx);
+            assert_eq!(
+                window.find("sidebar-workspaces-section").bounds(),
+                ws_sec_before
+            );
+            assert_eq!(
+                window.find("sidebar-bookmarks-section").bounds(),
+                bm_sec_before
+            );
+            assert_eq!(window.find("icon-rail").bounds(), rail_before);
+            assert_eq!(
+                window.find("sidebar-drives-section").bounds(),
+                drives_before
+            );
+            assert_eq!(window.find("tab-bar").bounds(), tab_bar_before);
+
+            // The virtualized bottom folder row is now rendered and clickable.
+            let last_row_ix = app
+                .read(cx)
+                .folder_tree
+                .read(cx)
+                .visible_nodes()
+                .len()
+                .saturating_sub(1);
+            assert!(
+                window.try_find(("folder-tree-row", last_row_ix)).is_some(),
+                "expected last folder tree row ({last_row_ix}) to be visible after scroll"
+            );
+            window.click(("folder-tree-row", last_row_ix), cx);
+        });
+        // Wait for FolderTreeEvent::Navigate emitted by FolderTreePanel to propagate to KuraApp.
+        vcx.update(|window, cx| {
+            window.render_frame(cx);
+            let active_after_tree = app
+                .read(cx)
+                .workspaces
+                .active_tab()
+                .expect("active tab")
+                .current_path
+                .clone();
+            assert!(
+                paths_equal(&active_after_tree, &root.path().join("dir_24")),
+                "expected clicking last folder row to navigate to dir_24, got {:?}",
+                active_after_tree
+            );
+            assert!(opened_files.borrow().is_empty());
+        });
+    }
+
+    #[gpui_kit::test]
+    fn sidebar_remains_usable_in_short_window(cx: &mut TestAppContext) {
+        let root = TempFixtureDir::new("sb_short_win");
+        let bm_dirs = create_child_dirs(root.path(), "bm", 20);
+        let _folder_dirs = create_child_dirs(root.path(), "dir", 25);
+
+        let session = make_overflow_session(20, &bm_dirs, &bm_dirs[0], true);
+        let (_app, _saved, _opened_files, mut vcx) = open_test_app_with_session_and_size(
+            cx,
+            session,
+            vec![root.path().to_path_buf()],
+            size(px(1180.0), px(480.0)),
+        );
+
+        vcx.update(|window, cx| {
+            window.click(("folder-tree-toggle", 0usize), cx);
+            window.render_frame(cx);
+
+            let panel_bottom = f32::from(window.find("sidebar-panel").bounds().bottom());
+            let drives_bottom = f32::from(window.find("sidebar-drives-section").bounds().bottom());
+            assert!(
+                (drives_bottom - panel_bottom).abs() <= 1.5,
+                "expected Drives pinned to sidebar bottom ({panel_bottom}px), got {drives_bottom}px"
+            );
+
+            for (id, label) in [
+                ("sidebar-workspaces-viewport", "Workspaces"),
+                ("sidebar-bookmarks-viewport", "Bookmarks"),
+                ("sidebar-folders-viewport", "Folders"),
+            ] {
+                let h = f32::from(window.find(id).bounds().size.height);
+                assert!(
+                    h > 50.0,
+                    "expected {label} viewport usable height (> 50px) in 480px window, got {h}px"
+                );
+            }
+        });
+    }
+
+    #[gpui_kit::test]
+    fn hiding_folders_reallocates_space_cleanly_to_bookmarks_and_protects_workspaces(
+        cx: &mut TestAppContext,
+    ) {
+        let root = TempFixtureDir::new("sb_no_folders");
+        let bm_dirs = create_child_dirs(root.path(), "bm", 20);
+
+        // Case A: 1 workspace + 20 bookmarks => Bookmarks uses > 65% of upper body.
+        let session_a = make_overflow_session(1, &bm_dirs, &bm_dirs[0], false);
+        let (_app_a, _saved_a, _opened_a, mut vcx_a) =
+            open_test_app_with_session(cx, session_a, vec![root.path().to_path_buf()]);
+        vcx_a.update(|window, _cx| {
+            let upper_h = f32::from(window.find("sidebar-upper-body").bounds().size.height);
+            let bm_h = f32::from(
+                window
+                    .find("sidebar-bookmarks-section")
+                    .bounds()
+                    .size
+                    .height,
+            );
+            let panel_bottom = f32::from(window.find("sidebar-panel").bounds().bottom());
+            let drives_bottom = f32::from(window.find("sidebar-drives-section").bounds().bottom());
+            assert!(
+                bm_h > upper_h * 0.65,
+                "expected Bookmarks to expand past 65% of {upper_h}px when Workspaces is short, got {bm_h}px"
+            );
+            assert!(
+                (drives_bottom - panel_bottom).abs() <= 1.5,
+                "expected Drives bottom-anchored ({panel_bottom}px), got {drives_bottom}px"
+            );
+        });
+
+        // Case B: 20 workspaces + 20 bookmarks => Workspaces stays near 35% and is not squished.
+        let session_b = make_overflow_session(20, &bm_dirs, &bm_dirs[0], false);
+        let (_app_b, _saved_b, _opened_b, mut vcx_b) =
+            open_test_app_with_session(cx, session_b, vec![root.path().to_path_buf()]);
+        vcx_b.update(|window, cx| {
+            let upper_h = f32::from(window.find("sidebar-upper-body").bounds().size.height);
+            let ws_h = f32::from(
+                window
+                    .find("sidebar-workspaces-section")
+                    .bounds()
+                    .size
+                    .height,
+            );
+            let bm_h = f32::from(
+                window
+                    .find("sidebar-bookmarks-section")
+                    .bounds()
+                    .size
+                    .height,
+            );
+            assert!(
+                (ws_h - upper_h * 0.35).abs() <= 2.0,
+                "expected Workspaces clamped near 35% of {upper_h}px, got {ws_h}px"
+            );
+            assert!(
+                (bm_h - upper_h * 0.65).abs() <= 2.0,
+                "expected Bookmarks to occupy remaining ~65% of {upper_h}px, got {bm_h}px"
+            );
+
+            // Both remain independently scrollable.
+            window.scroll(
+                "sidebar-bookmarks-list",
+                ScrollDelta::Lines(point(0.0, -60.0)),
+                cx,
+            );
+            window.render_frame(cx);
+            assert!(window.find(("bookmark-item", 19usize)).visible());
+        });
+    }
+
+    #[gpui_kit::test]
+    fn programmatic_scroll_follows_new_workspace_rename_and_added_bookmark_and_delete(
+        cx: &mut TestAppContext,
+    ) {
+        let root = TempFixtureDir::new("sb_follow");
+        let bm_dirs = create_child_dirs(root.path(), "bm", 20);
+        let extra_dir = root.path().join("extra_bookmark");
+        fs::create_dir(&extra_dir).expect("create extra_dir");
+
+        let session = make_overflow_session(20, &bm_dirs, &extra_dir, true);
+        let (app, _saved, _opened_files, mut vcx) =
+            open_test_app_with_session(cx, session, vec![root.path().to_path_buf()]);
+
+        // 1. Clicking + New scrolls the newly created rename row into view and accepts input.
+        vcx.update(|window, cx| {
+            window.click("new-workspace-btn", cx);
+            window.render_frame(cx);
+            let new_ws_id = app.read(cx).workspaces.active_workspace_id();
+            let vp_bounds = window.find("sidebar-workspaces-viewport").bounds();
+            let rename_bounds = window.find(("workspace-rename-row", new_ws_id.0)).bounds();
+            assert!(
+                rename_bounds.bottom() <= vp_bounds.bottom() + px(1.0)
+                    && rename_bounds.top() >= vp_bounds.top() - px(1.0),
+                "expected rename row {rename_bounds:?} visible within viewport {vp_bounds:?}"
+            );
+            window.input("Created", cx);
+            window.press("enter", cx);
+        });
+        vcx.update(|window, cx| {
+            window.render_frame(cx);
+            assert_eq!(app.read(cx).workspaces.active_workspace().name(), "Created");
+
+            // 2. Adding a bookmark from the toolbar scrolls the Bookmarks list to the new item.
+            window.click("toolbar-bookmark", cx);
+            window.render_frame(cx);
+            let bm_vp = window.find("sidebar-bookmarks-viewport").bounds();
+            let last_bm_ix = app.read(cx).workspaces.bookmarks().len() - 1;
+            let last_bm_bounds = window.find(("bookmark-item", last_bm_ix)).bounds();
+            assert!(
+                last_bm_bounds.bottom() <= bm_vp.bottom() + px(1.0)
+                    && last_bm_bounds.top() >= bm_vp.top() - px(1.0),
+                "expected new bookmark {last_bm_bounds:?} visible within viewport {bm_vp:?}"
+            );
+
+            // 3. Deleting the active workspace resets Bookmarks scroll offset to 0.
+            let active_ws_id = app.read(cx).workspaces.active_workspace_id();
+            window.click(("workspace-delete", active_ws_id.0), cx);
+            window.render_frame(cx);
+            let bm_offset = f32::from(app.read(cx).sidebar_scroll.bookmarks().offset().y);
+            assert!(
+                bm_offset.abs() <= 0.5,
+                "expected Bookmarks scroll reset after workspace deletion, got {bm_offset}"
+            );
+        });
+    }
+
+    #[gpui_kit::test]
+    fn overflowing_sidebar_renders_in_light_and_dark_themes(cx: &mut TestAppContext) {
+        let root = TempFixtureDir::new("sb_themes");
+        let bm_dirs = create_child_dirs(root.path(), "bm", 20);
+        let _folder_dirs = create_child_dirs(root.path(), "dir", 20);
+
+        let session = make_overflow_session(20, &bm_dirs, &bm_dirs[0], true);
+        let (_app, _saved, _opened_files, mut vcx) =
+            open_test_app_with_session(cx, session, vec![root.path().to_path_buf()]);
+
+        vcx.update(|window, cx| {
+            window.click(("folder-tree-toggle", 0usize), cx);
+            for mode in [ThemeMode::Light, ThemeMode::Dark] {
+                Theme::change(mode, Some(window), cx);
+                window.render_frame(cx);
+                assert!(window.find("sidebar-workspaces-viewport").visible());
+                assert!(window.find("sidebar-bookmarks-viewport").visible());
+                assert!(window.find("sidebar-folders-viewport").visible());
+                assert!(window.find("sidebar-drives-section").visible());
+            }
         });
     }
 }

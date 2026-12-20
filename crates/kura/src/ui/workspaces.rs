@@ -1,5 +1,7 @@
 use super::app::KuraApp;
-use super::sidebar::SectionHeaderConfig;
+use super::sidebar::{
+    SectionHeaderConfig, apply_sidebar_section_height, render_scrollable_section_body,
+};
 use super::theme::{ghost_action_button, section_header_action_button};
 use gpui_kit::component::input::{Escape, Input, InputEvent, InputState};
 use gpui_kit::component::{ActiveTheme as _, Sizable as _};
@@ -27,7 +29,11 @@ pub(super) struct WorkspaceNameEditor {
 }
 
 impl KuraApp {
-    pub(super) fn render_workspaces_section(&self, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn render_workspaces_section(
+        &self,
+        max_height_ratio: Option<f32>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let can_delete = self.workspaces.workspace_count() > 1;
         let active_id = self.workspaces.active_workspace_id();
 
@@ -47,11 +53,8 @@ impl KuraApp {
             .map(|ws| self.render_workspace_row(ws, ws.id() == active_id, can_delete, cx))
             .collect();
 
-        div()
-            .id("sidebar-workspaces-section")
+        apply_sidebar_section_height(div().id("sidebar-workspaces-section"), max_height_ratio)
             .test_support()
-            .flex()
-            .flex_col()
             .child(self.render_section_header(
                 SectionHeaderConfig {
                     bar_id: "sidebar-workspaces-header",
@@ -65,21 +68,22 @@ impl KuraApp {
                 },
                 cx,
             ))
-            .child(
-                div()
-                    .px_2()
-                    .py_1p5()
-                    .flex()
-                    .flex_col()
-                    .gap_0p5()
-                    .children(workspace_items),
-            )
+            .child(render_scrollable_section_body(
+                "sidebar-workspaces-viewport",
+                "sidebar-workspaces-list",
+                "sidebar-workspaces-scrollbar",
+                self.sidebar_scroll.workspaces(),
+                workspace_items,
+            ))
             .into_any_element()
     }
 
     pub(super) fn select_workspace(&mut self, id: WorkspaceId, cx: &mut Context<Self>) {
         let renamed = self.commit_workspace_rename_value(cx);
         let switched = self.workspaces.select_workspace(id);
+        if switched {
+            self.sidebar_scroll.reset_bookmarks();
+        }
         if switched || renamed {
             self.persist_and_refresh(switched, cx);
         } else {
@@ -97,6 +101,9 @@ impl KuraApp {
         let id = self.workspaces.create_workspace(None, initial_path);
         self.persist_and_refresh(true, cx);
         self.start_workspace_rename(id, window, cx);
+        self.sidebar_scroll.reset_bookmarks();
+        // Scroll to the bottom after starting rename so the input row and bottom padding stay visible.
+        self.sidebar_scroll.scroll_workspaces_to_bottom();
     }
 
     pub(super) fn start_workspace_rename(
@@ -130,6 +137,14 @@ impl KuraApp {
             input,
             _subscription: subscription,
         });
+        if let Some(ix) = self
+            .workspaces
+            .workspaces()
+            .iter()
+            .position(|ws| ws.id() == id)
+        {
+            self.sidebar_scroll.scroll_workspace_into_view(ix);
+        }
         if renamed_prev {
             self.persist_and_refresh(false, cx);
         } else {
@@ -150,6 +165,18 @@ impl KuraApp {
         };
 
         let deleted = self.workspaces.delete_workspace(id);
+        if deleted {
+            self.sidebar_scroll.reset_bookmarks();
+            let active_id = self.workspaces.active_workspace_id();
+            if let Some(ix) = self
+                .workspaces
+                .workspaces()
+                .iter()
+                .position(|ws| ws.id() == active_id)
+            {
+                self.sidebar_scroll.scroll_workspace_into_view(ix);
+            }
+        }
         if deleted || renamed_other {
             self.persist_and_refresh(deleted, cx);
         } else if was_editing_target {
@@ -214,6 +241,7 @@ impl KuraApp {
             return div()
                 .id(("workspace-rename-row", ws_id.0))
                 .test_support()
+                .flex_shrink_0()
                 .px_1()
                 .py_0p5()
                 .flex()
@@ -279,6 +307,7 @@ impl KuraApp {
             .id(("workspace-item", ws_id.0))
             .aria_label(name.clone())
             .test_support()
+            .flex_shrink_0()
             .px_2()
             .py_0p5()
             .rounded_md()

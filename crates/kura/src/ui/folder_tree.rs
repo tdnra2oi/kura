@@ -167,7 +167,9 @@ impl Render for FolderTreePanel {
             .relative()
             .size_full()
             .min_h_0()
-            .px_1()
+            // Right padding of 12px keeps folder row highlights clear of the overlay scrollbar thumb.
+            .pl_1()
+            .pr_3()
             .py_1()
             .child(
                 Tree::new(&self.tree_state)
