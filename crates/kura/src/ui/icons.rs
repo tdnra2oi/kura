@@ -4,7 +4,7 @@ use std::borrow::Cow;
 
 pub(super) use gpui_kit::assets::IconName;
 
-gpui_kit::assets::icon_assets!(ExtraIcons, [Box, Boxes, FolderTree, Pencil]);
+gpui_kit::assets::icon_assets!(ExtraIcons, [Box, FolderTree, Pencil, SquareStack]);
 
 /// Composite asset source serving `gpui-kit`'s default component bundle plus
 /// the selected Lucide icons Kura uses outside the default set.
@@ -46,7 +46,6 @@ mod tests {
         IconName::ArrowRight,
         IconName::ArrowUp,
         IconName::Box,
-        IconName::Boxes,
         IconName::ChevronDown,
         IconName::ChevronRight,
         IconName::Close,
@@ -61,6 +60,7 @@ mod tests {
         IconName::Pencil,
         IconName::Plus,
         IconName::RefreshCw,
+        IconName::SquareStack,
         IconName::Star,
         IconName::StarFill,
     ];
@@ -87,7 +87,7 @@ mod tests {
         let listed = KuraAssets.list("icons/").expect("list icons");
         assert!(listed.contains(&IconName::Folder.path()));
         assert!(listed.contains(&IconName::Box.path()));
-        assert!(listed.contains(&IconName::Boxes.path()));
+        assert!(listed.contains(&IconName::SquareStack.path()));
         assert!(listed.contains(&IconName::Pencil.path()));
         assert!(listed.contains(&IconName::FolderTree.path()));
     }

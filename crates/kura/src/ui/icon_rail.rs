@@ -78,7 +78,7 @@ impl KuraApp {
 
 fn section_rail_icon(section: SidebarSection) -> IconName {
     match section {
-        SidebarSection::Workspaces => IconName::Boxes,
+        SidebarSection::Workspaces => IconName::SquareStack,
         SidebarSection::Bookmarks => IconName::Star,
         SidebarSection::Folders => IconName::FolderTree,
         SidebarSection::Drives => IconName::HardDrive,

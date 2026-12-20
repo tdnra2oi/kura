@@ -91,7 +91,7 @@ flowchart LR
 | `src/logging.rs` | `tracing` subscriber 初期化（日次ファイル出力＋デバッグ時コンソール併用）、`WorkerGuard` 管理、`std::panic::set_hook` による未捕捉パニック記録 |
 | `src/ui.rs` | `crate::ui` モジュール定義 |
 | `src/ui/app.rs` | `KuraApp` の状態管理（`WorkspaceManager`・`WorkspaceNameEditor`・`SidebarState`・`SidebarScrollHandles`・`tab_bar_scroll`・`folder_tree`）・OS 外観変更の追従・`TableEvent` / `FolderTreeEvent` 購読とファイル起動・セッション永続化連携・ステータスバー描画・ルート `Render` 実装（横タブバー → ツールバー → ファイル一覧 → ステータスバー） |
-| `src/ui/icons.rs` | `gpui_kit::assets::Assets` と `icon_assets!`（`Box` / `Boxes` / `FolderTree` / `Pencil`）を合成する `KuraAssets` およびサイズ付き `Icon` ヘルパー `ui_icon` |
+| `src/ui/icons.rs` | `gpui_kit::assets::Assets` と `icon_assets!`（`Box` / `FolderTree` / `Pencil` / `SquareStack`）を合成する `KuraAssets` およびサイズ付き `Icon` ヘルパー `ui_icon` |
 | `src/ui/icon_rail.rs` | ウィンドウ左端の縦アイコンレール（各セクションの個別トグル・一括最小化／復元）の描画・入力処理 |
 | `src/ui/workspaces.rs` | `Workspaces` セクション（切替・`+ New`・削除・行ダブルクリック／編集ボタン）および一時編集状態 `WorkspaceNameEditor`（`gpui-kit` `Input` によるインライン名前変更）の描画・入力処理 |
 | `src/ui/sidebar.rs` | 左サイドバー（`Workspaces` / `Bookmarks` / `Folders` / `Drives`）の各セクション表示制御・共通パネルヘッダーバー・最小化ボタン・`SidebarScrollHandles` と独立縦スクロール／デフォルト割合上限配分およびブックマーク行・共有ドライブチップの描画・入力処理 |
