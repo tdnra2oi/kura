@@ -5,47 +5,85 @@
 Kura は Cargo Workspace により **UI 層（`kura` バイナリクレート・GPUI 依存）** と **ロジック・データ層（`kura-core` ライブラリクレート・GPUI 非依存）** に責務を分離している。
 クレート境界で `kura-core` から `gpui` / `gpui-kit` や UI 層への依存をコンパイラレベルで禁止することで、ウィンドウを起動せず、また GPUI をビルドせずにコア層の単体テストを実行できる構造にしている。
 
+### 概念アーキテクチャ
+
+UI ビュー群・`KuraApp`（アプリ調整層）・`kura-core`（コア層）・外部境界の静的レイヤー構成と依存／データの方向を以下に示す。
+
+```mermaid
+flowchart TB
+    subgraph UIApp["UI・アプリ層 (kura · GPUI 依存)"]
+        Views["UI ビュー群 (icon_rail / sidebar / workspaces / folder_tree / tab_bar / toolbar / file_list)"]
+        UIShared["UI 共通基盤 (icons.rs / theme.rs)"]
+        App["アプリ調整層 (KuraApp: 状態所有・コマンド集約・イベント購読・ルート描画)"]
+
+        Views -->|"操作コマンド / イベント"| App
+        App -.->|"状態参照・描画委譲"| Views
+        Views -->|"アイコン・配色・共通ボタン"| UIShared
+    end
+
+    subgraph Core["コア層 (kura-core · GPUI 非依存)"]
+        Domain["ドメイン状態 (workspace / sidebar / folder_tree / model)"]
+        PureUtil["純粋ユーティリティ (path / format)"]
+        Session["セッション永続化 (session)"]
+        FsAccess["FS アクセス (fs)"]
+    end
+
+    Logging["ログ基盤 (logging.rs · tracing)"]
+
+    subgraph External["外部境界"]
+        FS["ローカルファイルシステム"]
+        OSApp["OS 既定アプリ (open)"]
+        JSON["session.json (%APPDATA%/kura)"]
+        Logs["kura.YYYY-MM-DD.log (%LOCALAPPDATA%/kura/logs)"]
+    end
+
+    Views -->|"ツリー状態・ドメイン型"| Domain
+    Views -->|"パス・表示整形"| PureUtil
+    App -->|"状態更新・参照"| Domain
+    App -->|"読込・保存"| Session
+    App -->|"ディレクトリ読込・ドライブ取得"| FsAccess
+    App -->|"ファイル起動"| OSApp
+    UIApp -.->|"tracing"| Logging
+    Core -.->|"tracing"| Logging
+    Session -->|"JSON 読書き"| JSON
+    FsAccess -->|"FS 参照"| FS
+    Domain -->|"遅延読込 (folder_tree)"| FS
+    Logging -->|"日次ログ出力"| Logs
+```
+
+### モジュール構成
+
+各クレートのディレクトリ構成（`crates/kura/src/ui/`・`crates/kura-core/src/`）に対応したモジュール間の依存関係は以下のとおり。`ui/icons.rs`・`ui/theme.rs` は UI 共通基盤として集約している。
+
 ```mermaid
 flowchart LR
     Main["crates/kura/src/main.rs (エントリーポイント)"]
     Logging["logging.rs (tracing 初期化・日次ログ・パニック記録)"]
 
     subgraph UI["UI 層 (crates/kura/src/ui/ · GPUI 依存)"]
-        App["ui/app.rs (KuraApp: 状態・ルート描画・ステータスバー)"]
-        Icons["ui/icons.rs (KuraAssets・共通 SVG アイコンヘルパー)"]
-        IconRail["ui/icon_rail.rs (左端アイコンレール・個別／一括開閉)"]
-        WorkspacesUI["ui/workspaces.rs (Workspaces セクション・インライン名前変更)"]
-        Sidebar["ui/sidebar.rs (サイドバー共通ヘッダー・ブックマーク・Folders・ドライブ)"]
-        FolderTreeUI["ui/folder_tree.rs (FolderTreePanel: 仮想スクロール対応フォルダツリー)"]
-        TabBar["ui/tab_bar.rs (横タブバー・スクロール追従・全タブ一覧メニュー)"]
-        Toolbar["ui/toolbar.rs (ナビゲーション・パンくず・ブックマーク・更新)"]
-        FileList["ui/file_list.rs (ファイル一覧・DataTable / FileTableDelegate)"]
-        Theme["ui/theme.rs (ActiveTheme 連携・共通ボタン)"]
-        App --> IconRail
-        App --> WorkspacesUI
-        App --> Sidebar
-        App --> FolderTreeUI
-        App --> TabBar
-        App --> Toolbar
-        App --> FileList
-        App --> Theme
-        IconRail --> Icons
-        IconRail --> Theme
-        WorkspacesUI --> Icons
-        WorkspacesUI --> Sidebar
-        WorkspacesUI --> Theme
-        Sidebar --> Icons
-        Sidebar --> WorkspacesUI
-        Sidebar --> FolderTreeUI
-        Sidebar --> Theme
-        FolderTreeUI --> Icons
-        FolderTreeUI --> Theme
-        TabBar --> Icons
-        TabBar --> Theme
-        Toolbar --> Icons
-        Toolbar --> Theme
-        FileList --> Icons
-        FileList --> Theme
+        App["ui/app.rs (KuraApp: 状態・コマンド集約・ルート描画・ステータスバー)"]
+
+        subgraph UIViews["UI ビュー群"]
+            IconRail["ui/icon_rail.rs (左端アイコンレール・個別／一括開閉)"]
+            WorkspacesUI["ui/workspaces.rs (Workspaces セクション・インライン名前変更)"]
+            Sidebar["ui/sidebar.rs (サイドバー共通ヘッダー・ブックマーク・Folders・ドライブ)"]
+            FolderTreeUI["ui/folder_tree.rs (FolderTreePanel: 仮想スクロール対応フォルダツリー)"]
+            TabBar["ui/tab_bar.rs (横タブバー・スクロール追従・全タブ一覧メニュー)"]
+            Toolbar["ui/toolbar.rs (ナビゲーション・パンくず・ブックマーク・更新)"]
+            FileList["ui/file_list.rs (ファイル一覧・DataTable / FileTableDelegate)"]
+
+            WorkspacesUI --> Sidebar
+            Sidebar --> WorkspacesUI
+            Sidebar --> FolderTreeUI
+        end
+
+        subgraph UIShared["UI 共通基盤"]
+            Icons["ui/icons.rs (KuraAssets・共通 SVG アイコンヘルパー)"]
+            Theme["ui/theme.rs (ActiveTheme 連携・共通ボタン)"]
+        end
+
+        App --> UIViews
+        UIViews --> UIShared
     end
 
     subgraph Core["ロジック・データ層 (crates/kura-core/src/ · GPUI 非依存)"]
@@ -57,6 +95,7 @@ flowchart LR
         PathCore["path.rs (パス正規化・比較・表示名・パンくず)"]
         FsCore["fs.rs (ディレクトリ読込・ドライブ検出)"]
         FormatCore["format.rs (サイズ・更新日時の表示整形)"]
+
         WS --> Session
         WS --> Model
         WS --> PathCore
@@ -69,22 +108,24 @@ flowchart LR
     subgraph External["外部リソース"]
         JSON["session.json (%APPDATA%/kura)"]
         Logs["kura.YYYY-MM-DD.log (%LOCALAPPDATA%/kura/logs)"]
-        FS["ローカルファイルシステム / OS 既定アプリ"]
+        FS["ローカルファイルシステム"]
+        OSApp["OS 既定アプリ (open)"]
     end
 
     Main --> Logging
     Main --> App
+    Main --> Icons
     Logging --> Logs
     App --> WS
     App --> SidebarCore
-    FolderTreeUI --> FolderTreeCore
     App --> Session
     App --> Model
     App --> FsCore
+    App --> OSApp
+    FolderTreeUI --> FolderTreeCore
     FileList --> FormatCore
     Toolbar --> PathCore
     Sidebar --> PathCore
-    App --> FS
     Session --> JSON
     FsCore --> FS
     FolderTreeCore --> FS
