@@ -5,9 +5,11 @@ use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
 use std::panic::PanicHookInfo;
 use std::path::{Path, PathBuf};
+use tracing::Subscriber;
 use tracing_appender::non_blocking::{NonBlocking, WorkerGuard};
 use tracing_appender::rolling::{RollingFileAppender, Rotation};
 use tracing_subscriber::EnvFilter;
+use tracing_subscriber::fmt::MakeWriter;
 use tracing_subscriber::fmt::time::ChronoLocal;
 use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::util::SubscriberInitExt;
@@ -31,12 +33,71 @@ pub(crate) struct LoggingGuard {
 /// registration fails so logging initialization never blocks application startup.
 pub(crate) fn init() -> LoggingGuard {
     let raw_filter = std::env::var(RUST_LOG_ENV).ok();
-    let (env_filter, filter_warning) = build_env_filter(raw_filter.as_deref());
-
     let override_dir = std::env::var(LOG_DIR_ENV).ok();
     let log_dir = resolve_log_dir_path(override_dir.as_deref(), dirs::data_local_dir());
 
-    let (file_writer, file_guard, file_error) = match log_dir.as_deref() {
+    let BuiltLogging {
+        subscriber,
+        guard,
+        warnings,
+    } = build_subscriber(raw_filter.as_deref(), log_dir.as_deref());
+
+    if subscriber.try_init().is_ok() {
+        warnings.emit();
+    }
+
+    install_panic_hook(log_dir);
+
+    guard
+}
+
+struct BuiltLogging<S> {
+    subscriber: S,
+    guard: LoggingGuard,
+    warnings: InitWarnings,
+}
+
+struct InitWarnings {
+    filter_warning: Option<String>,
+    file_error: Option<String>,
+}
+
+impl InitWarnings {
+    fn emit(&self) {
+        if let Some(warning) = self.filter_warning.as_deref() {
+            tracing::warn!("{warning}");
+        }
+        if let Some(err) = self.file_error.as_deref() {
+            tracing::warn!(
+                error = %err,
+                "Failed to initialize file logging; continuing without log file"
+            );
+        }
+    }
+}
+
+fn build_subscriber(
+    raw_filter: Option<&str>,
+    log_dir: Option<&Path>,
+) -> BuiltLogging<impl Subscriber + Send + Sync + 'static> {
+    build_subscriber_with_console(
+        raw_filter,
+        log_dir,
+        cfg!(debug_assertions).then_some(std::io::stderr),
+    )
+}
+
+fn build_subscriber_with_console<W>(
+    raw_filter: Option<&str>,
+    log_dir: Option<&Path>,
+    console_writer: Option<W>,
+) -> BuiltLogging<impl Subscriber + Send + Sync + 'static>
+where
+    W: for<'a> MakeWriter<'a> + Send + Sync + 'static,
+{
+    let (env_filter, filter_warning) = build_env_filter(raw_filter);
+
+    let (file_writer, file_guard, file_error) = match log_dir {
         Some(dir) => match create_file_appender(dir) {
             Ok((writer, guard)) => (Some(writer), Some(guard), None),
             Err(err) => (None, None, Some(err)),
@@ -55,31 +116,26 @@ pub(crate) fn init() -> LoggingGuard {
             .with_ansi(false)
             .with_timer(timer.clone())
     });
-    let console_layer = cfg!(debug_assertions).then(|| {
+    let console_layer = console_writer.map(|writer| {
         tracing_subscriber::fmt::layer()
-            .with_writer(std::io::stderr)
+            .with_writer(writer)
             .with_timer(timer)
     });
 
-    let init_result = tracing_subscriber::registry()
+    let subscriber = tracing_subscriber::registry()
         .with(env_filter)
         .with(file_layer)
-        .with(console_layer)
-        .try_init();
+        .with(console_layer);
 
-    if init_result.is_ok() {
-        if let Some(warning) = filter_warning {
-            tracing::warn!("{warning}");
-        }
-        if let Some(err) = file_error {
-            tracing::warn!(error = %err, "Failed to initialize file logging; continuing without log file");
-        }
-    }
-
-    install_panic_hook(log_dir);
-
-    LoggingGuard {
-        _file_guard: file_guard,
+    BuiltLogging {
+        subscriber,
+        guard: LoggingGuard {
+            _file_guard: file_guard,
+        },
+        warnings: InitWarnings {
+            filter_warning,
+            file_error,
+        },
     }
 }
 
@@ -211,7 +267,218 @@ fn format_panic_payload(payload: &(dyn Any + Send)) -> Cow<'_, str> {
 mod tests {
     use super::*;
     use chrono::TimeZone;
+    use std::sync::{Arc, Mutex};
     use tempfile::TempDir;
+
+    #[derive(Clone, Default)]
+    struct SharedBuffer {
+        bytes: Arc<Mutex<Vec<u8>>>,
+    }
+
+    impl SharedBuffer {
+        fn contents(&self) -> String {
+            let guard = self
+                .bytes
+                .lock()
+                .expect("buffer lock should not be poisoned");
+            String::from_utf8(guard.clone()).expect("log output should be valid UTF-8")
+        }
+    }
+
+    struct SharedBufferWriter {
+        bytes: Arc<Mutex<Vec<u8>>>,
+    }
+
+    impl Write for SharedBufferWriter {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            let mut guard = self
+                .bytes
+                .lock()
+                .expect("buffer lock should not be poisoned");
+            guard.extend_from_slice(buf);
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl<'a> MakeWriter<'a> for SharedBuffer {
+        type Writer = SharedBufferWriter;
+
+        fn make_writer(&'a self) -> Self::Writer {
+            SharedBufferWriter {
+                bytes: Arc::clone(&self.bytes),
+            }
+        }
+    }
+
+    #[test]
+    fn subscriber_writes_filtered_events_to_daily_log_with_default_filter() {
+        let temp = TempDir::new().expect("failed to create temp test dir");
+        let log_dir = temp.path().join("logs");
+
+        let BuiltLogging {
+            subscriber,
+            guard,
+            warnings,
+        } = build_subscriber_with_console(None, Some(&log_dir), None::<SharedBuffer>);
+
+        assert!(warnings.filter_warning.is_none());
+        assert!(warnings.file_error.is_none());
+        assert!(guard._file_guard.is_some());
+
+        tracing::subscriber::with_default(subscriber, || {
+            warnings.emit();
+            tracing::info!("kura info visible");
+            tracing::warn!("kura warn visible");
+            tracing::debug!("kura debug hidden");
+            tracing::info!(target: "kura_core::session", "core info visible");
+            tracing::info!(target: "external_dep", "external info hidden");
+            tracing::warn!(target: "external_dep", "external warn visible");
+        });
+        drop(guard);
+
+        let expected_file = log_dir.join(daily_log_filename(Utc::now()));
+        let contents = fs::read_to_string(&expected_file).expect("daily log file should exist");
+        assert!(contents.contains("INFO"));
+        assert!(contents.contains("kura info visible"));
+        assert!(contents.contains("WARN"));
+        assert!(contents.contains("kura warn visible"));
+        assert!(contents.contains("core info visible"));
+        assert!(contents.contains("external warn visible"));
+        assert!(!contents.contains("kura debug hidden"));
+        assert!(!contents.contains("external info hidden"));
+        assert!(!contents.contains("\x1b["));
+    }
+
+    #[test]
+    fn subscriber_applies_custom_env_filter_directives() {
+        let temp = TempDir::new().expect("failed to create temp test dir");
+        let log_dir = temp.path().join("logs");
+
+        let BuiltLogging {
+            subscriber,
+            guard,
+            warnings,
+        } = build_subscriber_with_console(
+            Some("error,kura=debug"),
+            Some(&log_dir),
+            None::<SharedBuffer>,
+        );
+
+        assert!(warnings.filter_warning.is_none());
+        assert!(warnings.file_error.is_none());
+
+        tracing::subscriber::with_default(subscriber, || {
+            tracing::debug!("kura debug enabled");
+            tracing::warn!(target: "external_dep", "external warn hidden");
+            tracing::error!(target: "external_dep", "external error visible");
+        });
+        drop(guard);
+
+        let expected_file = log_dir.join(daily_log_filename(Utc::now()));
+        let contents = fs::read_to_string(&expected_file).expect("daily log file should exist");
+        assert!(contents.contains("DEBUG"));
+        assert!(contents.contains("kura debug enabled"));
+        assert!(contents.contains("ERROR"));
+        assert!(contents.contains("external error visible"));
+        assert!(!contents.contains("external warn hidden"));
+    }
+
+    #[test]
+    fn subscriber_logs_warning_and_falls_back_to_default_filter_on_invalid_spec() {
+        let temp = TempDir::new().expect("failed to create temp test dir");
+        let log_dir = temp.path().join("logs");
+
+        let BuiltLogging {
+            subscriber,
+            guard,
+            warnings,
+        } = build_subscriber_with_console(
+            Some("kura=[invalid"),
+            Some(&log_dir),
+            None::<SharedBuffer>,
+        );
+
+        assert!(warnings.filter_warning.is_some());
+        assert!(warnings.file_error.is_none());
+
+        tracing::subscriber::with_default(subscriber, || {
+            warnings.emit();
+            tracing::info!("fallback info visible");
+            tracing::debug!("fallback debug hidden");
+        });
+        drop(guard);
+
+        let expected_file = log_dir.join(daily_log_filename(Utc::now()));
+        let contents = fs::read_to_string(&expected_file).expect("daily log file should exist");
+        assert!(contents.contains("Invalid RUST_LOG filter 'kura=[invalid'"));
+        assert!(contents.contains("fallback info visible"));
+        assert!(!contents.contains("fallback debug hidden"));
+    }
+
+    #[test]
+    fn subscriber_falls_back_without_file_when_log_dir_is_unavailable() {
+        let console = SharedBuffer::default();
+
+        let BuiltLogging {
+            subscriber,
+            guard,
+            warnings,
+        } = build_subscriber_with_console(None, None, Some(console.clone()));
+
+        assert!(warnings.filter_warning.is_none());
+        assert_eq!(
+            warnings.file_error.as_deref(),
+            Some("Local app data directory is unavailable")
+        );
+        assert!(guard._file_guard.is_none());
+
+        tracing::subscriber::with_default(subscriber, || {
+            warnings.emit();
+            tracing::info!("console only info visible");
+            tracing::debug!("console only debug hidden");
+        });
+        drop(guard);
+
+        let output = console.contents();
+        assert!(output.contains("Failed to initialize file logging; continuing without log file"));
+        assert!(output.contains("Local app data directory is unavailable"));
+        assert!(output.contains("console only info visible"));
+        assert!(!output.contains("console only debug hidden"));
+    }
+
+    #[test]
+    fn subscriber_falls_back_without_file_when_file_appender_fails() {
+        let temp = TempDir::new().expect("failed to create temp test dir");
+        let file_path = temp.path().join("not_a_directory");
+        fs::write(&file_path, "occupy path").expect("failed to create blocking file");
+        let console = SharedBuffer::default();
+
+        let BuiltLogging {
+            subscriber,
+            guard,
+            warnings,
+        } = build_subscriber_with_console(None, Some(&file_path), Some(console.clone()));
+
+        assert!(warnings.filter_warning.is_none());
+        assert!(warnings.file_error.is_some());
+        assert!(guard._file_guard.is_none());
+
+        tracing::subscriber::with_default(subscriber, || {
+            warnings.emit();
+            tracing::info!("still logging after file error");
+            tracing::debug!("still filtered after file error");
+        });
+        drop(guard);
+
+        let output = console.contents();
+        assert!(output.contains("Failed to initialize file logging; continuing without log file"));
+        assert!(output.contains("still logging after file error"));
+        assert!(!output.contains("still filtered after file error"));
+    }
 
     #[test]
     fn uses_override_log_dir_when_set_and_non_empty() {
