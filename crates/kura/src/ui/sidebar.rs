@@ -8,7 +8,7 @@ use gpui_kit::{
     AnyElement, Context, Div, FontWeight, IntoElement, MouseButton, Point, ScrollHandle, Stateful,
     TestSupportExt as _, div, px, relative,
 };
-use kura_core::model::display_name_for_path;
+use kura_core::path::display_name_for_path;
 use kura_core::sidebar::SidebarSection;
 use std::path::Path;
 
@@ -491,7 +491,7 @@ mod tests {
     use gpui_kit::component::{Theme, ThemeMode};
     use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
     use gpui_kit::{ScrollDelta, TestAppContext, point, px, size};
-    use kura_core::model::{display_name_for_path, paths_equal};
+    use kura_core::path::{display_name_for_path, paths_equal};
     use kura_core::session::{
         DEFAULT_WORKSPACE_NAME, PersistedTab, PersistedWorkspace, SessionData,
     };
@@ -642,7 +642,7 @@ mod tests {
     fn sidebar_bookmarks_use_plain_names_and_compact_row_density(cx: &mut TestAppContext) {
         let dir_a = temp_fixture_dir("dense_a");
         let dir_b = temp_fixture_dir("dense_b");
-        let bookmark_name = kura_core::model::display_name_for_path(dir_b.path());
+        let bookmark_name = kura_core::path::display_name_for_path(dir_b.path());
 
         let ws = workspace_from_paths(&[dir_b.path()], &[dir_a.path()]);
         let (_app, saved_sessions, opened_files, mut vcx) = open_test_app_with_workspace(cx, ws);

@@ -1,4 +1,5 @@
-use crate::model::{Tab, TabId, WorkspaceId, display_name_for_path, normalize_path, paths_equal};
+use crate::model::{Tab, TabId, WorkspaceId};
+use crate::path::{display_name_for_path, normalize_path, paths_equal};
 use crate::session::{
     DEFAULT_WORKSPACE_NAME, PersistedTab, PersistedWorkspace, SessionData, default_session,
 };

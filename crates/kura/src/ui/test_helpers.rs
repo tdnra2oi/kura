@@ -4,7 +4,7 @@ use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{
     AppContext as _, Entity, Pixels, Size, TestAppContext, VisualTestContext, px, size,
 };
-use kura_core::model::display_name_for_path;
+use kura_core::path::display_name_for_path;
 use kura_core::session::{DEFAULT_WORKSPACE_NAME, PersistedTab, PersistedWorkspace, SessionData};
 use kura_core::sidebar::SidebarState;
 use kura_core::workspace::WorkspaceManager;

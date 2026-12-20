@@ -1,4 +1,4 @@
-use crate::model::{display_name_for_path, paths_equal};
+use crate::path::{display_name_for_path, paths_equal};
 use crate::sidebar::SidebarState;
 use serde::{Deserialize, Serialize};
 use std::fs;

@@ -53,12 +53,17 @@ flowchart LR
         SidebarCore["sidebar.rs (SidebarSection / SidebarState: 開閉・復元状態)"]
         FolderTreeCore["folder_tree.rs (FolderTree: 遅延読込・祖先自動展開・リフレッシュ)"]
         Session["session.rs (JSON 保存・復元・移行)"]
-        Model["model.rs (WorkspaceId / TabId / Tab / FileEntry / フォルダ読込)"]
+        Model["model.rs (ドメイン型: WorkspaceId / TabId / Tab / FileEntry)"]
+        PathCore["path.rs (パス正規化・比較・表示名・パンくず)"]
+        FsCore["fs.rs (ディレクトリ読込・ドライブ検出)"]
+        FormatCore["format.rs (サイズ・更新日時の表示整形)"]
         WS --> Session
         WS --> Model
-        FolderTreeCore --> Model
+        WS --> PathCore
+        FolderTreeCore --> PathCore
         Session --> SidebarCore
-        Session --> Model
+        Session --> PathCore
+        FsCore --> Model
     end
 
     subgraph External["外部リソース"]
@@ -75,9 +80,13 @@ flowchart LR
     FolderTreeUI --> FolderTreeCore
     App --> Session
     App --> Model
+    App --> FsCore
+    FileList --> FormatCore
+    Toolbar --> PathCore
+    Sidebar --> PathCore
     App --> FS
     Session --> JSON
-    Model --> FS
+    FsCore --> FS
     FolderTreeCore --> FS
 ```
 
@@ -110,7 +119,10 @@ flowchart LR
 | `src/sidebar.rs` | サイドバー各セクション（`SidebarSection`：`Workspaces` / `Bookmarks` / `Folders` / `Drives`）の表示状態および一括最小化／復元スナップショット管理（`SidebarState`）と単体テスト |
 | `src/folder_tree.rs` | フォルダツリー状態管理（`FolderTree` / `FolderNode` / `VisibleFolderNode`：ドライブ一覧ルート構築、純粋オンデマンド遅延読込、アクセス拒否スキップ、祖先自動展開 `reveal_path`、展開ノード再読込）と単体テスト |
 | `src/session.rs` | 複数 Workspace セッション（`workspaces` / `active_workspace_index` / `sidebar`）の JSON シリアライズ／デシリアライズ、単一 Workspace 形式および旧形式（`pinned` / `home_path` や `sidebar.workspaces`・`sidebar.folders` 欠落）からのマイグレーション、初回起動時・破損時のフォールバック生成 |
-| `src/model.rs` | ドメイン型（`WorkspaceId`, `TabId`, `Tab`, `FileEntry`）、Windows ドライブ検出、ディレクトリ読込・ソート、パンくず生成、パス正規化・比較 |
+| `src/model.rs` | ドメイン型定義（`WorkspaceId`, `TabId`, `Tab`, `FileEntry`） |
+| `src/path.rs` | パス正規化・プラットフォーム別比較・表示名抽出・パンくず生成（`normalize_path`, `paths_equal`, `display_name_for_path`, `path_breadcrumbs`）と単体テスト |
+| `src/fs.rs` | ディレクトリ読込・ソートおよびドライブ検出（`read_directory`, `available_drives`）と単体テスト |
+| `src/format.rs` | ファイルサイズ・更新日時の表示整形（`format_size`, `format_modified`）と単体テスト |
 
 ---
 

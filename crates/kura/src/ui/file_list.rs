@@ -8,7 +8,8 @@ use gpui_kit::{
     App, Context, Div, FontWeight, IntoElement, MouseButton, Pixels, Point, SharedString, Stateful,
     TestSupportExt as _, WeakEntity, Window, div, px,
 };
-use kura_core::model::{FileEntry, format_modified, format_size};
+use kura_core::format::{format_modified, format_size};
+use kura_core::model::FileEntry;
 use std::cell::Cell;
 use std::rc::Rc;
 
@@ -406,7 +407,8 @@ mod tests {
         App, Entity, InputEvent, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent,
         MouseUpEvent, Pixels, Point, TestAppContext, Window, px, size,
     };
-    use kura_core::model::{FileEntry, display_name_for_path, paths_equal};
+    use kura_core::model::FileEntry;
+    use kura_core::path::{display_name_for_path, paths_equal};
     use kura_core::session::{PersistedTab, PersistedWorkspace, SessionData};
     use kura_core::sidebar::SidebarState;
     use std::fs;

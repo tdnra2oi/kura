@@ -278,7 +278,7 @@ mod tests {
     use gpui_kit::component::{Theme, ThemeMode};
     use gpui_kit::test::{TestEventExt as _, TestWindowExt as _};
     use gpui_kit::{MouseButton, ScrollDelta, TestAppContext, point, px};
-    use kura_core::model::{display_name_for_path, paths_equal};
+    use kura_core::path::{display_name_for_path, paths_equal};
     use kura_core::session::{
         DEFAULT_WORKSPACE_NAME, PersistedTab, PersistedWorkspace, SessionData,
     };
