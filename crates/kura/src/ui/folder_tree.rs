@@ -347,7 +347,7 @@ fn render_folder_row(
 
 #[cfg(test)]
 mod tests {
-    use crate::ui::test_helpers::{TempFixtureDir, open_test_app_with_session};
+    use crate::ui::test_helpers::{open_test_app_with_session, temp_fixture_dir};
     use gpui_kit::base::Root;
     use gpui_kit::component::{Theme, ThemeMode};
     use gpui_kit::test::TestWindowExt as _;
@@ -411,7 +411,7 @@ mod tests {
     fn toggle_chevron_only_expands_or_collapses_without_navigating_or_saving(
         cx: &mut TestAppContext,
     ) {
-        let root = TempFixtureDir::new("ft_toggle");
+        let root = temp_fixture_dir("ft_toggle");
         let alpha = root.path().join("alpha");
         let leaf = root.path().join("leaf");
         let child = alpha.join("child");
@@ -488,7 +488,7 @@ mod tests {
     fn clicking_folder_row_navigates_active_tab_without_collapsing_expanded_node(
         cx: &mut TestAppContext,
     ) {
-        let root = TempFixtureDir::new("ft_nav");
+        let root = temp_fixture_dir("ft_nav");
         let docs = root.path().join("docs");
         let notes = docs.join("notes");
         fs::create_dir_all(&notes).expect("create docs/notes");
@@ -540,8 +540,8 @@ mod tests {
     fn tree_auto_reveals_on_tab_breadcrumb_filelist_bookmark_drive_and_workspace_changes(
         cx: &mut TestAppContext,
     ) {
-        let drive_a = TempFixtureDir::new("ft_sync_a");
-        let drive_b = TempFixtureDir::new("ft_sync_b");
+        let drive_a = temp_fixture_dir("ft_sync_a");
+        let drive_b = temp_fixture_dir("ft_sync_b");
         let a_projects = drive_a.path().join("projects");
         let a_deep = a_projects.join("kura");
         let a_bookmark = drive_a.path().join("bookmarks_dir");
@@ -686,7 +686,7 @@ mod tests {
 
     #[gpui_kit::test]
     fn folders_section_persists_visibility_and_resyncs_when_reexpanded(cx: &mut TestAppContext) {
-        let root = TempFixtureDir::new("ft_vis");
+        let root = temp_fixture_dir("ft_vis");
         let target = root.path().join("target");
         fs::create_dir(&target).expect("create target");
 
@@ -755,7 +755,7 @@ mod tests {
     fn toolbar_refresh_updates_expanded_folder_tree_and_renders_in_light_and_dark_themes(
         cx: &mut TestAppContext,
     ) {
-        let root = TempFixtureDir::new("ft_refresh");
+        let root = temp_fixture_dir("ft_refresh");
         let existing = root.path().join("existing");
         fs::create_dir(&existing).expect("create existing");
 

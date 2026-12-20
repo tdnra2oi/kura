@@ -211,42 +211,7 @@ fn format_panic_payload(payload: &(dyn Any + Send)) -> Cow<'_, str> {
 mod tests {
     use super::*;
     use chrono::TimeZone;
-    use std::sync::atomic::{AtomicUsize, Ordering};
-
-    static TEST_DIR_COUNTER: AtomicUsize = AtomicUsize::new(0);
-
-    struct TempTestDir(PathBuf);
-
-    impl TempTestDir {
-        fn new(name: &str) -> Self {
-            let id = TEST_DIR_COUNTER.fetch_add(1, Ordering::Relaxed);
-            let path = std::env::temp_dir().join(format!(
-                "kura_logging_test_{}_{}_{}",
-                std::process::id(),
-                id,
-                name
-            ));
-            if path.exists() {
-                fs::remove_dir_all(&path).expect("failed to clean stale temp test dir");
-            }
-            fs::create_dir_all(&path).expect("failed to create temp test dir");
-            Self(path)
-        }
-
-        fn path(&self) -> &Path {
-            &self.0
-        }
-    }
-
-    impl Drop for TempTestDir {
-        fn drop(&mut self) {
-            #[expect(
-                clippy::let_underscore_must_use,
-                reason = "best-effort cleanup in test fixture Drop"
-            )]
-            let _ = fs::remove_dir_all(&self.0);
-        }
-    }
+    use tempfile::TempDir;
 
     #[test]
     fn uses_override_log_dir_when_set_and_non_empty() {
@@ -302,7 +267,7 @@ mod tests {
 
     #[test]
     fn create_file_appender_writes_daily_log_and_flushes_on_guard_drop() {
-        let temp = TempTestDir::new("appender_flush");
+        let temp = TempDir::new().expect("failed to create temp test dir");
         let log_dir = temp.path().join("logs");
 
         let (mut writer, guard) =
@@ -317,7 +282,7 @@ mod tests {
 
     #[test]
     fn create_file_appender_returns_err_when_target_is_an_existing_file() {
-        let temp = TempTestDir::new("appender_err");
+        let temp = TempDir::new().expect("failed to create temp test dir");
         let file_path = temp.path().join("not_a_directory");
         fs::write(&file_path, "occupy path").expect("failed to create blocking file");
 
@@ -327,7 +292,7 @@ mod tests {
 
     #[test]
     fn append_panic_record_writes_synchronously_to_daily_log() {
-        let temp = TempTestDir::new("panic_append");
+        let temp = TempDir::new().expect("failed to create temp test dir");
         let log_dir = temp.path().join("logs");
         let now_utc = Utc.with_ymd_and_hms(2026, 12, 12, 7, 30, 0).unwrap();
         let now_local = Local.with_ymd_and_hms(2026, 12, 12, 16, 30, 0).unwrap();

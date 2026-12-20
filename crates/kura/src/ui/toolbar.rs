@@ -149,7 +149,7 @@ impl KuraApp {
 #[cfg(test)]
 mod tests {
     use crate::ui::test_helpers::{
-        TempFixtureDir, open_test_app_with_workspace, workspace_from_paths,
+        open_test_app_with_workspace, temp_fixture_dir, workspace_from_paths,
     };
     use gpui_kit::TestAppContext;
     use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
@@ -160,8 +160,8 @@ mod tests {
     fn bookmark_toggle_adds_and_removes_active_folder_without_moving_or_closing_tab(
         cx: &mut TestAppContext,
     ) {
-        let dir_a = TempFixtureDir::new("tb_a");
-        let dir_b = TempFixtureDir::new("tb_b");
+        let dir_a = temp_fixture_dir("tb_a");
+        let dir_b = temp_fixture_dir("tb_b");
 
         let ws = workspace_from_paths(&[], &[dir_a.path(), dir_b.path()]);
         let (app, saved_sessions, opened_files, mut vcx) = open_test_app_with_workspace(cx, ws);
@@ -222,7 +222,7 @@ mod tests {
 
     #[gpui_kit::test]
     fn bookmark_button_tracks_folder_navigation_without_return_home(cx: &mut TestAppContext) {
-        let root = TempFixtureDir::new("tb_nav");
+        let root = temp_fixture_dir("tb_nav");
         let child = root.path().join("nested");
         fs::create_dir(&child).expect("create nested dir");
 

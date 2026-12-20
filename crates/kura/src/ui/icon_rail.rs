@@ -118,7 +118,7 @@ fn section_rail_aria_label(section: SidebarSection, visible: bool) -> &'static s
 #[cfg(test)]
 mod tests {
     use super::ICON_RAIL_WIDTH;
-    use crate::ui::test_helpers::{TempFixtureDir, open_test_app_with_session};
+    use crate::ui::test_helpers::{open_test_app_with_session, temp_fixture_dir};
     use gpui_kit::TestAppContext;
     use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
     use kura_core::model::display_name_for_path;
@@ -154,7 +154,7 @@ mod tests {
     fn sections_minimize_and_reexpand_independently_via_header_and_icon_rail(
         cx: &mut TestAppContext,
     ) {
-        let dir = TempFixtureDir::new("rail_indep");
+        let dir = temp_fixture_dir("rail_indep");
         let (app, saved_sessions, opened_files, mut vcx) =
             open_test_app_with_session(cx, sample_session(dir.path()), sample_drives());
 
@@ -248,7 +248,7 @@ mod tests {
     fn minimizing_all_hides_sidebar_panel_and_expands_main_area_to_remaining_width(
         cx: &mut TestAppContext,
     ) {
-        let dir = TempFixtureDir::new("rail_full_width");
+        let dir = temp_fixture_dir("rail_full_width");
         let (_app, saved_sessions, opened_files, mut vcx) =
             open_test_app_with_session(cx, sample_session(dir.path()), sample_drives());
 
@@ -318,7 +318,7 @@ mod tests {
     fn collapse_all_restores_previous_subset_and_manual_all_minimize_restores_all(
         cx: &mut TestAppContext,
     ) {
-        let dir = TempFixtureDir::new("rail_restore");
+        let dir = temp_fixture_dir("rail_restore");
         let (_app, saved_sessions, opened_files, mut vcx) =
             open_test_app_with_session(cx, sample_session(dir.path()), sample_drives());
 
@@ -364,7 +364,7 @@ mod tests {
 
     #[gpui_kit::test]
     fn drives_stays_bottom_anchored_when_upper_sections_are_hidden(cx: &mut TestAppContext) {
-        let dir = TempFixtureDir::new("rail_drives_bottom");
+        let dir = temp_fixture_dir("rail_drives_bottom");
         let (_app, saved_sessions, opened_files, mut vcx) =
             open_test_app_with_session(cx, sample_session(dir.path()), sample_drives());
 
@@ -422,7 +422,7 @@ mod tests {
     fn sidebar_visibility_and_collapse_all_snapshot_restore_across_restart(
         cx: &mut TestAppContext,
     ) {
-        let dir = TempFixtureDir::new("rail_restart");
+        let dir = temp_fixture_dir("rail_restart");
         let (_app1, saved_sessions_1, opened_files_1, mut vcx1) =
             open_test_app_with_session(cx, sample_session(dir.path()), sample_drives());
 
@@ -495,7 +495,7 @@ mod tests {
     fn renders_panes_in_light_and_dark_themes_including_collapsed_sidebar(cx: &mut TestAppContext) {
         use gpui_kit::component::{Theme, ThemeMode};
 
-        let dir = TempFixtureDir::new("rail_theme_modes");
+        let dir = temp_fixture_dir("rail_theme_modes");
         let (_app, saved_sessions, opened_files, mut vcx) =
             open_test_app_with_session(cx, sample_session(dir.path()), sample_drives());
 

@@ -371,42 +371,7 @@ fn save_session_to(path: &Path, session: &SessionData) -> Result<(), String> {
 mod tests {
     use super::*;
     use crate::sidebar::{SidebarSection, SidebarVisibility};
-    use std::sync::atomic::{AtomicUsize, Ordering};
-
-    static TEST_DIR_COUNTER: AtomicUsize = AtomicUsize::new(0);
-
-    struct TempTestDir(PathBuf);
-
-    impl TempTestDir {
-        fn new(name: &str) -> Self {
-            let id = TEST_DIR_COUNTER.fetch_add(1, Ordering::Relaxed);
-            let path = std::env::temp_dir().join(format!(
-                "kura_session_test_{}_{}_{}",
-                std::process::id(),
-                id,
-                name
-            ));
-            if path.exists() {
-                fs::remove_dir_all(&path).expect("failed to clean stale temp test dir");
-            }
-            fs::create_dir_all(&path).expect("failed to create temp test dir");
-            Self(path)
-        }
-
-        fn path(&self) -> &Path {
-            &self.0
-        }
-    }
-
-    impl Drop for TempTestDir {
-        fn drop(&mut self) {
-            #[expect(
-                clippy::let_underscore_must_use,
-                reason = "best-effort cleanup in test fixture Drop"
-            )]
-            let _ = fs::remove_dir_all(&self.0);
-        }
-    }
+    use tempfile::TempDir;
 
     fn single_ws_session(
         bookmarks: Vec<PathBuf>,
@@ -474,7 +439,7 @@ mod tests {
 
     #[test]
     fn save_and_load_multi_workspace_session_round_trip() {
-        let temp = TempTestDir::new("multi_round_trip");
+        let temp = TempDir::new().expect("failed to create temp test dir");
         let session_path = temp.path().join("nested").join("session.json");
         let expected = SessionData {
             workspaces: vec![
@@ -525,7 +490,7 @@ mod tests {
 
     #[test]
     fn save_and_load_session_preserves_explicit_empty_bookmarks() {
-        let temp = TempTestDir::new("empty_bookmarks");
+        let temp = TempDir::new().expect("failed to create temp test dir");
         let session_path = temp.path().join("session.json");
         let expected = single_ws_session(
             Vec::new(),
@@ -545,7 +510,7 @@ mod tests {
 
     #[test]
     fn load_session_from_migrates_single_workspace_v1_json_to_default_workspace() {
-        let temp = TempTestDir::new("v1_migration");
+        let temp = TempDir::new().expect("failed to create temp test dir");
         let session_path = temp.path().join("session.json");
         let v1_json = r#"{
             "bookmarks": ["workspace/docs", "workspace/./docs/", "workspace/assets"],
@@ -599,7 +564,7 @@ mod tests {
 
     #[test]
     fn load_session_from_migrates_legacy_pinned_tabs_to_default_workspace() {
-        let temp = TempTestDir::new("legacy_migration");
+        let temp = TempDir::new().expect("failed to create temp test dir");
         let session_path = temp.path().join("session.json");
         let legacy_json = r#"{
             "tabs": [
@@ -661,7 +626,7 @@ mod tests {
 
     #[test]
     fn load_session_from_deduplicates_migrated_and_explicit_bookmarks() {
-        let temp = TempTestDir::new("dedup_bookmarks");
+        let temp = TempDir::new().expect("failed to create temp test dir");
         let legacy_path = temp.path().join("legacy.json");
         let legacy_json = r#"{
             "tabs": [
@@ -741,7 +706,7 @@ mod tests {
 
     #[test]
     fn load_session_from_skips_empty_tab_workspaces_and_sanitizes_blank_names() {
-        let temp = TempTestDir::new("skip_empty_ws");
+        let temp = TempDir::new().expect("failed to create temp test dir");
         let session_path = temp.path().join("session.json");
         let json = r#"{
             "workspaces": [
@@ -778,7 +743,7 @@ mod tests {
 
     #[test]
     fn load_session_from_legacy_without_pinned_tabs_yields_empty_bookmarks() {
-        let temp = TempTestDir::new("legacy_no_pinned");
+        let temp = TempDir::new().expect("failed to create temp test dir");
         let session_path = temp.path().join("session.json");
         let legacy_json = r#"{
             "tabs": [
@@ -800,7 +765,7 @@ mod tests {
 
     #[test]
     fn load_session_from_clamps_out_of_bounds_active_indices() {
-        let temp = TempTestDir::new("clamp_index");
+        let temp = TempDir::new().expect("failed to create temp test dir");
         let session_path = temp.path().join("session.json");
         let session = SessionData {
             workspaces: vec![PersistedWorkspace {
@@ -829,7 +794,7 @@ mod tests {
 
     #[test]
     fn load_session_from_falls_back_on_invalid_json_missing_file_and_empty_workspaces() {
-        let temp = TempTestDir::new("fallbacks");
+        let temp = TempDir::new().expect("failed to create temp test dir");
 
         let invalid_path = temp.path().join("invalid.json");
         fs::write(&invalid_path, "{ invalid json").expect("write invalid json");
@@ -862,7 +827,7 @@ mod tests {
 
     #[test]
     fn save_session_to_returns_err_when_target_is_a_directory() {
-        let temp = TempTestDir::new("target_is_dir");
+        let temp = TempDir::new().expect("failed to create temp test dir");
         let session = single_ws_session(
             vec![PathBuf::from("workspace/docs")],
             vec![PersistedTab {
@@ -879,7 +844,7 @@ mod tests {
 
     #[test]
     fn save_and_load_session_preserves_custom_and_collapsed_sidebar_state() {
-        let temp = TempTestDir::new("sidebar_round_trip");
+        let temp = TempDir::new().expect("failed to create temp test dir");
         let session_path = temp.path().join("session.json");
 
         let mut partial_sidebar = SidebarState::new(
@@ -931,7 +896,7 @@ mod tests {
 
     #[test]
     fn load_session_from_defaults_missing_and_partial_sidebar_fields() {
-        let temp = TempTestDir::new("sidebar_compat");
+        let temp = TempDir::new().expect("failed to create temp test dir");
 
         let no_sidebar_path = temp.path().join("no_sidebar.json");
         let no_sidebar_json = r#"{
@@ -988,7 +953,7 @@ mod tests {
 
     #[test]
     fn load_session_from_ignores_legacy_sidebar_tabs_key_in_multi_workspace_session() {
-        let temp = TempTestDir::new("legacy_sidebar_tabs");
+        let temp = TempDir::new().expect("failed to create temp test dir");
         let session_path = temp.path().join("session.json");
         let legacy_json = r#"{
             "workspaces": [

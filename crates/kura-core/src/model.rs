@@ -242,46 +242,11 @@ pub fn path_breadcrumbs(path: &Path) -> Vec<(String, PathBuf)> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::atomic::{AtomicUsize, Ordering};
-
-    static TEST_DIR_COUNTER: AtomicUsize = AtomicUsize::new(0);
-
-    struct TempTestDir(PathBuf);
-
-    impl TempTestDir {
-        fn new(name: &str) -> Self {
-            let id = TEST_DIR_COUNTER.fetch_add(1, Ordering::Relaxed);
-            let path = std::env::temp_dir().join(format!(
-                "kura_model_test_{}_{}_{}",
-                std::process::id(),
-                id,
-                name
-            ));
-            if path.exists() {
-                fs::remove_dir_all(&path).expect("failed to clean stale temp test dir");
-            }
-            fs::create_dir_all(&path).expect("failed to create temp test dir");
-            Self(path)
-        }
-
-        fn path(&self) -> &Path {
-            &self.0
-        }
-    }
-
-    impl Drop for TempTestDir {
-        fn drop(&mut self) {
-            #[expect(
-                clippy::let_underscore_must_use,
-                reason = "best-effort cleanup in test fixture Drop"
-            )]
-            let _ = fs::remove_dir_all(&self.0);
-        }
-    }
+    use tempfile::TempDir;
 
     #[test]
     fn read_directory_sorts_dirs_first_then_case_insensitive_name() {
-        let temp = TempTestDir::new("sort_order");
+        let temp = TempDir::new().expect("failed to create temp test dir");
         for dir in ["z_dir", "B_dir", "a_dir"] {
             fs::create_dir(temp.path().join(dir)).expect("failed to create test dir");
         }
@@ -314,7 +279,7 @@ mod tests {
 
     #[test]
     fn read_directory_sorts_unicode_mixed_case_consistently() {
-        let temp = TempTestDir::new("unicode_sort");
+        let temp = TempDir::new().expect("failed to create temp test dir");
         for dir in ["Ä_dir", "b_dir"] {
             fs::create_dir(temp.path().join(dir)).expect("failed to create unicode test dir");
         }
@@ -329,7 +294,7 @@ mod tests {
 
     #[test]
     fn read_directory_handles_empty_and_missing_directories() {
-        let temp = TempTestDir::new("empty_and_missing");
+        let temp = TempDir::new().expect("failed to create temp test dir");
         let empty = read_directory(temp.path()).expect("empty dir should succeed");
         assert!(empty.is_empty());
 

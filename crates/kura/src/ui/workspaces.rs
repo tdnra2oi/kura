@@ -275,7 +275,7 @@ impl KuraApp {
 
 #[cfg(test)]
 mod tests {
-    use crate::ui::test_helpers::{TempFixtureDir, open_test_app_with_session};
+    use crate::ui::test_helpers::{open_test_app_with_session, temp_fixture_dir};
     use gpui_kit::TestAppContext;
     use gpui_kit::component::{Theme, ThemeMode};
     use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
@@ -325,12 +325,12 @@ mod tests {
     fn switching_workspaces_swaps_bookmarks_tabs_files_and_preserves_history(
         cx: &mut TestAppContext,
     ) {
-        let dir_a = TempFixtureDir::new("ws_switch_a");
+        let dir_a = temp_fixture_dir("ws_switch_a");
         let dir_a_sub = dir_a.path().join("nested_a");
         fs::create_dir(&dir_a_sub).expect("create nested_a");
         fs::write(dir_a_sub.join("a_sub.txt"), b"a").expect("write a_sub.txt");
 
-        let dir_b = TempFixtureDir::new("ws_switch_b");
+        let dir_b = temp_fixture_dir("ws_switch_b");
         fs::write(dir_b.path().join("b1.txt"), b"1").expect("write b1.txt");
         fs::write(dir_b.path().join("b2.txt"), b"2").expect("write b2.txt");
 
@@ -428,7 +428,7 @@ mod tests {
     fn new_workspace_button_creates_empty_bookmarks_and_commits_japanese_inline_rename(
         cx: &mut TestAppContext,
     ) {
-        let dir_a = TempFixtureDir::new("ws_new_a");
+        let dir_a = temp_fixture_dir("ws_new_a");
         let session = SessionData {
             workspaces: vec![PersistedWorkspace {
                 name: "Default".to_string(),
@@ -492,7 +492,7 @@ mod tests {
     fn inline_rename_supports_button_and_double_click_cancel_and_blank_guard(
         cx: &mut TestAppContext,
     ) {
-        let dir = TempFixtureDir::new("ws_rename");
+        let dir = temp_fixture_dir("ws_rename");
         let session = two_workspace_session(
             "Alpha",
             &[dir.path()],
@@ -569,9 +569,9 @@ mod tests {
     fn delete_workspace_handles_inactive_active_and_hides_button_on_last_remaining(
         cx: &mut TestAppContext,
     ) {
-        let dir_a = TempFixtureDir::new("ws_del_a");
-        let dir_b = TempFixtureDir::new("ws_del_b");
-        let dir_c = TempFixtureDir::new("ws_del_c");
+        let dir_a = temp_fixture_dir("ws_del_a");
+        let dir_b = temp_fixture_dir("ws_del_b");
+        let dir_c = temp_fixture_dir("ws_del_c");
         fs::write(dir_b.path().join("only_b.txt"), b"b").expect("write only_b.txt");
         fs::write(dir_c.path().join("only_c.txt"), b"c").expect("write only_c.txt");
 
@@ -647,9 +647,9 @@ mod tests {
 
     #[gpui_kit::test]
     fn shared_drives_open_only_in_currently_active_workspace(cx: &mut TestAppContext) {
-        let dir_a = TempFixtureDir::new("ws_drive_a");
-        let dir_b = TempFixtureDir::new("ws_drive_b");
-        let shared_drive = TempFixtureDir::new("ws_drive_shared");
+        let dir_a = temp_fixture_dir("ws_drive_a");
+        let dir_b = temp_fixture_dir("ws_drive_b");
+        let shared_drive = temp_fixture_dir("ws_drive_shared");
 
         let session = two_workspace_session(
             "Work",
@@ -711,8 +711,8 @@ mod tests {
 
     #[gpui_kit::test]
     fn multi_workspace_state_restores_across_restart(cx: &mut TestAppContext) {
-        let dir_a = TempFixtureDir::new("ws_persist_a");
-        let dir_b = TempFixtureDir::new("ws_persist_b");
+        let dir_a = temp_fixture_dir("ws_persist_a");
+        let dir_b = temp_fixture_dir("ws_persist_b");
 
         let initial = SessionData {
             workspaces: vec![PersistedWorkspace {
@@ -785,7 +785,7 @@ mod tests {
     fn workspace_rows_stay_compact_and_render_with_inline_editor_in_light_and_dark_themes(
         cx: &mut TestAppContext,
     ) {
-        let dir = TempFixtureDir::new("ws_theme");
+        let dir = temp_fixture_dir("ws_theme");
         let session = two_workspace_session(
             "Work",
             &[dir.path()],

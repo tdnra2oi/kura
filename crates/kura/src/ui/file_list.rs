@@ -398,7 +398,7 @@ mod tests {
     };
     use crate::ui::app::KuraApp;
     use crate::ui::test_helpers::{
-        TempFixtureDir, open_test_app, open_test_app_with_options, open_test_app_with_session,
+        open_test_app, open_test_app_with_options, open_test_app_with_session, temp_fixture_dir,
     };
     use gpui_kit::component::table::TableDelegate as _;
     use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
@@ -461,7 +461,7 @@ mod tests {
 
     #[gpui_kit::test]
     fn renders_four_columns_and_fixture_rows(cx: &mut TestAppContext) {
-        let fixture = TempFixtureDir::new("render_rows");
+        let fixture = temp_fixture_dir("render_rows");
         fs::create_dir(fixture.path().join("alpha_dir")).expect("create dir");
         fs::write(fixture.path().join("beta.txt"), b"hello").expect("write file");
 
@@ -532,7 +532,7 @@ mod tests {
 
     #[gpui_kit::test]
     fn single_click_selects_row_and_escape_clears_selection(cx: &mut TestAppContext) {
-        let fixture = TempFixtureDir::new("single_click");
+        let fixture = temp_fixture_dir("single_click");
         fs::create_dir(fixture.path().join("docs")).expect("create dir");
         fs::write(fixture.path().join("readme.md"), b"kura").expect("write file");
 
@@ -550,7 +550,7 @@ mod tests {
 
     #[gpui_kit::test]
     fn double_click_navigates_into_directory_and_opens_file_via_opener(cx: &mut TestAppContext) {
-        let fixture = TempFixtureDir::new("double_click");
+        let fixture = temp_fixture_dir("double_click");
         let sub_dir = fixture.path().join("nested");
         fs::create_dir(&sub_dir).expect("create subdir");
         let nested_file = sub_dir.join("inside.txt");
@@ -596,7 +596,7 @@ mod tests {
 
     #[gpui_kit::test]
     fn open_tab_button_opens_new_tab_without_reentrancy_or_row_navigation(cx: &mut TestAppContext) {
-        let fixture = TempFixtureDir::new("open_tab_btn");
+        let fixture = temp_fixture_dir("open_tab_btn");
         let sub_dir = fixture.path().join("projects");
         fs::create_dir(&sub_dir).expect("create subdir");
         fs::write(sub_dir.join("child.txt"), b"ok").expect("write child file");
@@ -671,7 +671,7 @@ mod tests {
 
     #[gpui_kit::test]
     fn renders_empty_and_error_states_while_keeping_table_mounted(cx: &mut TestAppContext) {
-        let empty_dir = TempFixtureDir::new("empty_dir");
+        let empty_dir = temp_fixture_dir("empty_dir");
         let missing_dir = empty_dir.path().join("does_not_exist");
 
         let (app, _opened, mut vcx) = open_test_app(cx, &[empty_dir.path(), missing_dir.as_path()]);
@@ -713,8 +713,8 @@ mod tests {
 
     #[gpui_kit::test]
     fn switching_tabs_syncs_entries_and_clears_stale_selection(cx: &mut TestAppContext) {
-        let dir_a = TempFixtureDir::new("tab_a");
-        let dir_b = TempFixtureDir::new("tab_b");
+        let dir_a = temp_fixture_dir("tab_a");
+        let dir_b = temp_fixture_dir("tab_b");
         fs::write(dir_a.path().join("a1.txt"), b"1").expect("write a1");
         fs::write(dir_a.path().join("a2.txt"), b"2").expect("write a2");
         fs::write(dir_b.path().join("b1.txt"), b"3").expect("write b1");
@@ -755,7 +755,7 @@ mod tests {
 
     #[gpui_kit::test]
     fn refresh_syncs_filesystem_changes_and_recovers_from_error(cx: &mut TestAppContext) {
-        let fixture = TempFixtureDir::new("refresh_sync");
+        let fixture = temp_fixture_dir("refresh_sync");
         let initial_file = fixture.path().join("first.txt");
         fs::write(&initial_file, b"1").expect("write initial file");
         let missing_dir = fixture.path().join("created_later");
@@ -819,7 +819,7 @@ mod tests {
     fn long_folder_name_keeps_open_tab_within_name_column_and_narrow_window_scrolls(
         cx: &mut TestAppContext,
     ) {
-        let fixture = TempFixtureDir::new("long_and_narrow");
+        let fixture = temp_fixture_dir("long_and_narrow");
         let long_name = "very_long_folder_name_".repeat(6);
         fs::create_dir(fixture.path().join(&long_name)).expect("create long dir");
 
@@ -859,7 +859,7 @@ mod tests {
 
     #[gpui_kit::test]
     fn file_opener_error_leaves_app_state_intact(cx: &mut TestAppContext) {
-        let fixture = TempFixtureDir::new("opener_error");
+        let fixture = temp_fixture_dir("opener_error");
         let file_path = fixture.path().join("broken.txt");
         fs::write(&file_path, b"data").expect("write file");
 
@@ -891,7 +891,7 @@ mod tests {
     fn double_clicking_open_tab_does_not_activate_destination_file_or_mutate_origin_tab(
         cx: &mut TestAppContext,
     ) {
-        let fixture = TempFixtureDir::new("open_tab_dblclick_file");
+        let fixture = temp_fixture_dir("open_tab_dblclick_file");
         let sub_dir = fixture.path().join("projects");
         fs::create_dir(&sub_dir).expect("create subdir");
         let child_file = sub_dir.join("child.txt");
@@ -982,7 +982,7 @@ mod tests {
     fn double_clicking_open_tab_does_not_advance_into_destination_subfolder(
         cx: &mut TestAppContext,
     ) {
-        let fixture = TempFixtureDir::new("open_tab_dblclick_dir");
+        let fixture = temp_fixture_dir("open_tab_dblclick_dir");
         let sub_dir = fixture.path().join("projects");
         let deep_dir = sub_dir.join("deep_dir");
         fs::create_dir_all(&deep_dir).expect("create nested subdirs");
@@ -1158,7 +1158,7 @@ mod tests {
 
     #[gpui_kit::test]
     fn folder_navigation_resets_scroll_position_including_empty_and_error(cx: &mut TestAppContext) {
-        let fixture = TempFixtureDir::new("nav_scroll_reset");
+        let fixture = temp_fixture_dir("nav_scroll_reset");
         let sub_dir = fixture.path().join("sub_dir");
         let empty_dir = fixture.path().join("empty_dir");
         let missing_dir = fixture.path().join("does_not_exist");
@@ -1233,9 +1233,9 @@ mod tests {
     fn tab_and_workspace_switches_reset_scroll_while_background_ops_preserve_it(
         cx: &mut TestAppContext,
     ) {
-        let dir_a = TempFixtureDir::new("scroll_tab_a");
-        let dir_b = TempFixtureDir::new("scroll_tab_b");
-        let dir_c = TempFixtureDir::new("scroll_ws_c");
+        let dir_a = temp_fixture_dir("scroll_tab_a");
+        let dir_b = temp_fixture_dir("scroll_tab_b");
+        let dir_c = temp_fixture_dir("scroll_ws_c");
         populate_numbered_files(dir_a.path(), "a", 60);
         populate_numbered_files(dir_b.path(), "b", 60);
         populate_numbered_files(dir_c.path(), "c", 60);
@@ -1353,7 +1353,7 @@ mod tests {
 
     #[gpui_kit::test]
     fn refresh_preserves_scroll_clamps_on_shrink_and_resets_after_empty(cx: &mut TestAppContext) {
-        let fixture = TempFixtureDir::new("refresh_scroll");
+        let fixture = temp_fixture_dir("refresh_scroll");
         populate_numbered_files(fixture.path(), "item", 60);
 
         let (app, opened_files, mut vcx) =
