@@ -1,4 +1,6 @@
-use super::file_list::FileTableDelegate;
+use super::file_list::{
+    FileTableDelegate, reset_file_table_scroll, reset_file_table_vertical_scroll,
+};
 use super::folder_tree::{FolderTreeEvent, FolderTreePanel};
 use super::sidebar::SidebarScrollHandles;
 use super::workspaces::WorkspaceNameEditor;
@@ -134,7 +136,7 @@ impl KuraApp {
     }
 
     pub(super) fn refresh_active_directory(&mut self, cx: &mut Context<Self>) {
-        self.reload_active_file_table(cx);
+        self.reload_active_file_table(false, cx);
         if self.sidebar.is_visible(SidebarSection::Folders) {
             let active_path = self
                 .workspaces
@@ -148,8 +150,14 @@ impl KuraApp {
     }
 
     pub(super) fn open_or_focus_path(&mut self, path: PathBuf, cx: &mut Context<Self>) {
-        self.workspaces.open_or_focus_path(path);
-        self.persist_and_refresh(true, cx);
+        let prev_active = self.workspaces.active_tab_id();
+        let target_tab = self.workspaces.open_or_focus_path(path);
+        if target_tab != prev_active {
+            self.persist_and_refresh(true, cx);
+        } else {
+            self.scroll_active_tab_into_view();
+            cx.notify();
+        }
     }
 
     pub(super) fn open_new_tab(&mut self, cx: &mut Context<Self>) {
@@ -164,13 +172,21 @@ impl KuraApp {
 
     /// Switches focus to `tab_id`, persists the session, and reloads the active directory.
     pub(super) fn select_tab(&mut self, tab_id: TabId, cx: &mut Context<Self>) {
+        let prev_active = self.workspaces.active_tab_id();
         self.workspaces.select_tab(tab_id);
-        self.persist_and_refresh(true, cx);
+        if self.workspaces.active_tab_id() != prev_active {
+            self.persist_and_refresh(true, cx);
+        } else {
+            self.scroll_active_tab_into_view();
+            cx.notify();
+        }
     }
 
     pub(super) fn close_tab(&mut self, tab_id: TabId, cx: &mut Context<Self>) {
+        let prev_active = self.workspaces.active_tab_id();
         if self.workspaces.close_tab(tab_id) {
-            self.persist_and_refresh(true, cx);
+            let active_changed = self.workspaces.active_tab_id() != prev_active;
+            self.persist_and_refresh(active_changed, cx);
         }
     }
 
@@ -268,9 +284,13 @@ impl KuraApp {
             self.commit_workspace_rename_value(cx)
         };
 
+        let prev_active_ws = self.workspaces.active_workspace_id();
         let deleted = self.workspaces.delete_workspace(id);
+        let active_changed = deleted && self.workspaces.active_workspace_id() != prev_active_ws;
         if deleted {
-            self.sidebar_scroll.reset_bookmarks();
+            if active_changed {
+                self.sidebar_scroll.reset_bookmarks();
+            }
             let active_id = self.workspaces.active_workspace_id();
             if let Some(ix) = self
                 .workspaces
@@ -282,7 +302,7 @@ impl KuraApp {
             }
         }
         if deleted || renamed_other {
-            self.persist_and_refresh(deleted, cx);
+            self.persist_and_refresh(active_changed, cx);
         } else if was_editing_target {
             cx.notify();
         }
@@ -309,13 +329,13 @@ impl KuraApp {
     }
 
     fn reload_active_directory(&mut self, cx: &mut Context<Self>) {
-        self.reload_active_file_table(cx);
+        self.reload_active_file_table(true, cx);
         if self.sidebar.is_visible(SidebarSection::Folders) {
             self.sync_folder_tree_to_active_tab(cx);
         }
     }
 
-    fn reload_active_file_table(&mut self, cx: &mut Context<Self>) {
+    fn reload_active_file_table(&mut self, reset_scroll: bool, cx: &mut Context<Self>) {
         let (entries, error_message) = match self.workspaces.active_tab() {
             None => {
                 tracing::warn!("Attempted to reload directory with no active tab");
@@ -338,9 +358,15 @@ impl KuraApp {
             },
         };
 
+        let is_empty = entries.is_empty();
         self.file_table.update(cx, |table, cx| {
             table.delegate_mut().set_data(entries, error_message);
             table.clear_selection(cx);
+            if reset_scroll {
+                reset_file_table_scroll(table);
+            } else if is_empty {
+                reset_file_table_vertical_scroll(table);
+            }
         });
         self.scroll_active_tab_into_view();
     }
