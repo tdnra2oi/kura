@@ -110,6 +110,44 @@ impl Workspace {
         }
     }
 
+    /// Advances focus to the next tab, wrapping from the last tab to the first.
+    ///
+    /// Returns `true` when the active tab changed.
+    pub fn select_next_tab(&mut self) -> bool {
+        if self.tabs.len() <= 1 {
+            return false;
+        }
+        let current = self
+            .tabs
+            .iter()
+            .position(|t| t.id == self.active_tab_id)
+            .unwrap_or(0);
+        let next = (current + 1) % self.tabs.len();
+        self.active_tab_id = self.tabs[next].id;
+        true
+    }
+
+    /// Moves focus to the previous tab, wrapping from the first tab to the last.
+    ///
+    /// Returns `true` when the active tab changed.
+    pub fn select_prev_tab(&mut self) -> bool {
+        if self.tabs.len() <= 1 {
+            return false;
+        }
+        let current = self
+            .tabs
+            .iter()
+            .position(|t| t.id == self.active_tab_id)
+            .unwrap_or(0);
+        let prev = if current == 0 {
+            self.tabs.len() - 1
+        } else {
+            current - 1
+        };
+        self.active_tab_id = self.tabs[prev].id;
+        true
+    }
+
     /// Closes `id`. The final remaining tab is protected from closing.
     pub fn close_tab(&mut self, id: TabId) -> bool {
         if self.tabs.len() <= 1 {
@@ -578,6 +616,16 @@ impl WorkspaceManager {
     /// Switches focus to `id` inside the active workspace if it exists.
     pub fn select_tab(&mut self, id: TabId) {
         self.active_workspace_mut().select_tab(id);
+    }
+
+    /// Advances focus to the next tab in the active workspace, wrapping around.
+    pub fn select_next_tab(&mut self) -> bool {
+        self.active_workspace_mut().select_next_tab()
+    }
+
+    /// Moves focus to the previous tab in the active workspace, wrapping around.
+    pub fn select_prev_tab(&mut self) -> bool {
+        self.active_workspace_mut().select_prev_tab()
     }
 
     /// Closes `id` inside the active workspace. The final remaining tab is protected.
@@ -1195,5 +1243,62 @@ mod tests {
         assert!(!mgr.delete_workspace(ws2_id));
         assert_eq!(mgr.workspace_count(), 1);
         assert_eq!(mgr.active_workspace_id(), ws2_id);
+    }
+
+    #[test]
+    fn select_next_and_prev_tab_wrap_around_and_noop_with_single_tab() {
+        let mut mgr = WorkspaceManager::from_session(single_ws_session(
+            Vec::new(),
+            vec![PersistedTab {
+                title: "only".into(),
+                current_path: PathBuf::from("only"),
+            }],
+            0,
+        ));
+        let only_id = mgr.active_tab_id();
+        assert!(!mgr.select_next_tab());
+        assert!(!mgr.select_prev_tab());
+        assert_eq!(mgr.active_tab_id(), only_id);
+
+        let second_id = mgr.open_new_tab(PathBuf::from("second"));
+        let third_id = mgr.open_new_tab(PathBuf::from("third"));
+        assert_eq!(mgr.active_tab_id(), third_id);
+
+        // Next wraps from last -> first -> second -> third
+        assert!(mgr.select_next_tab());
+        assert_eq!(mgr.active_tab_id(), only_id);
+        assert!(mgr.select_next_tab());
+        assert_eq!(mgr.active_tab_id(), second_id);
+        assert!(mgr.select_next_tab());
+        assert_eq!(mgr.active_tab_id(), third_id);
+
+        // Prev wraps from first -> last
+        assert!(mgr.select_prev_tab());
+        assert_eq!(mgr.active_tab_id(), second_id);
+        assert!(mgr.select_prev_tab());
+        assert_eq!(mgr.active_tab_id(), only_id);
+        assert!(mgr.select_prev_tab());
+        assert_eq!(mgr.active_tab_id(), third_id);
+    }
+
+    #[test]
+    fn select_next_and_prev_tab_only_affect_active_workspace() {
+        let mut mgr = WorkspaceManager::from_session(sample_session());
+        let ws1_id = mgr.active_workspace_id();
+        let ws1_initial_tab = mgr.active_tab_id();
+
+        let ws2_id = mgr.create_workspace(Some("Second".into()), PathBuf::from("alpha"));
+        let ws2_first = mgr.active_tab_id();
+        let ws2_second = mgr.open_new_tab(PathBuf::from("beta"));
+        assert_eq!(mgr.active_tab_id(), ws2_second);
+
+        assert!(mgr.select_prev_tab());
+        assert_eq!(mgr.active_tab_id(), ws2_first);
+
+        assert!(mgr.select_workspace(ws1_id));
+        assert_eq!(mgr.active_tab_id(), ws1_initial_tab);
+
+        assert!(mgr.select_workspace(ws2_id));
+        assert_eq!(mgr.active_tab_id(), ws2_first);
     }
 }

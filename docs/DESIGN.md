@@ -71,6 +71,7 @@ flowchart LR
             TabBar["ui/tab_bar.rs (横タブバー・スクロール追従・全タブ一覧メニュー)"]
             Toolbar["ui/toolbar.rs (ナビゲーション・パンくず・ブックマーク・更新)"]
             FileList["ui/file_list.rs (ファイル一覧・DataTable / FileTableDelegate)"]
+            Shortcuts["ui/shortcuts.rs (キーボードショートカット・アクション登録・フォーカス復帰)"]
 
             WorkspacesUI --> Sidebar
             Sidebar --> WorkspacesUI
@@ -115,6 +116,7 @@ flowchart LR
     Main --> Logging
     Main --> App
     Main --> Icons
+    Main --> Shortcuts
     Logging --> Logs
     App --> WS
     App --> SidebarCore
@@ -149,6 +151,7 @@ flowchart LR
 | `src/ui/tab_bar.rs` | メイン領域最上部の横タブバー（`gpui_kit::base::{Tabs, Tab}` + `ScrollableMask::vertical_wheel` によるタブ切替・閉じる・`+ Tab`・均等縮小／横スクロール・アクティブタブ自動追従・`▾` 全タブ一覧メニュー）の描画・入力処理 |
 | `src/ui/toolbar.rs` | 履歴ナビゲーション・パンくず・現在フォルダのブックマーク切替・更新ボタンの描画・入力処理（アクティブタブと同一サーフェスで接続） |
 | `src/ui/file_list.rs` | `FileTableDelegate` 実装と `gpui-kit` `DataTable`（`TableState`）による 4 列ファイル一覧・空／エラー表示・行内 `+Tab` アクションの描画 |
+| `src/ui/shortcuts.rs` | アプリケーション全体のキーボードショートカット定義・キーコンテキスト別バインド登録（`DataTable` / `KuraApp`・`Input` / `Tree` / `PopupMenu` 非競合）およびアクションハンドラ・フォーカス復帰ヘルパー |
 | `src/ui/theme.rs` | `ActiveTheme`（`cx.theme()`）と連携する 3 段階サーフェス配色・共通ボタンスタイル用ヘルパー関数 |
 
 #### `kura-core`（`crates/kura-core/` · ロジック・データ層 / GPUI 非依存）
