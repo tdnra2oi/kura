@@ -253,14 +253,14 @@ impl TableDelegate for FileTableDelegate {
                             })
                             .on_click(move |ev, _win, cx| {
                                 // Plain `on_click` (not `cx.listener`) avoids leasing `TableState`
-                                // while `open_folder_in_new_tab` updates `file_table`.
+                                // while `open_or_focus_path` updates `file_table`.
                                 cx.stop_propagation();
                                 if ev.click_count() != 1 {
                                     return;
                                 }
                                 if let Some(app) = app.as_ref().and_then(WeakEntity::upgrade) {
                                     app.update(cx, |app, cx| {
-                                        app.open_folder_in_new_tab(entry_path.clone(), cx);
+                                        app.open_or_focus_path(entry_path.clone(), cx);
                                     });
                                 }
                             })
@@ -547,7 +547,7 @@ mod tests {
 
             let active_path = app
                 .read(cx)
-                .workspaces
+                .workspaces()
                 .active_tab()
                 .expect("active tab")
                 .current_path
@@ -584,23 +584,23 @@ mod tests {
         let (app, opened_files, mut vcx) = open_test_app(cx, &[fixture.path()]);
 
         vcx.update(|window, cx| {
-            assert_eq!(app.read(cx).workspaces.tab_count(), 1);
+            assert_eq!(app.read(cx).workspaces().tab_count(), 1);
             window.click(("row-open-tab", 0usize), cx);
         });
         vcx.update(|window, cx| {
             window.render_frame(cx);
 
             let app_ref = app.read(cx);
-            assert_eq!(app_ref.workspaces.tab_count(), 2);
+            assert_eq!(app_ref.workspaces().tab_count(), 2);
             assert!(opened_files.borrow().is_empty());
 
             // Original tab must remain on `fixture.path()` (row navigation did not fire).
-            let original_tab = app_ref.workspaces.tabs().first().expect("original tab");
+            let original_tab = app_ref.workspaces().tabs().first().expect("original tab");
             assert!(paths_equal(&original_tab.current_path, fixture.path()));
 
             // Newly opened tab is now active and displaying `sub_dir`.
             let active_path = &app_ref
-                .workspaces
+                .workspaces()
                 .active_tab()
                 .expect("active tab")
                 .current_path;
@@ -619,7 +619,7 @@ mod tests {
         // tab for `sub_dir` without creating duplicates, navigating the original tab, or opening files.
         let original_tab_id = vcx.update(|_window, cx| {
             app.read(cx)
-                .workspaces
+                .workspaces()
                 .tabs()
                 .first()
                 .expect("original tab")
@@ -627,8 +627,7 @@ mod tests {
         });
         vcx.update(|window, cx| {
             app.update(cx, |app, cx| {
-                app.workspaces.select_tab(original_tab_id);
-                app.persist_and_refresh(true, cx);
+                app.select_tab(original_tab_id, cx);
             });
             window.render_frame(cx);
             window.click(("row-open-tab", 0usize), cx);
@@ -637,12 +636,12 @@ mod tests {
             window.render_frame(cx);
 
             let app_ref = app.read(cx);
-            assert_eq!(app_ref.workspaces.tab_count(), 2);
+            assert_eq!(app_ref.workspaces().tab_count(), 2);
             assert!(opened_files.borrow().is_empty());
-            let original_tab = app_ref.workspaces.tabs().first().expect("original tab");
+            let original_tab = app_ref.workspaces().tabs().first().expect("original tab");
             assert!(paths_equal(&original_tab.current_path, fixture.path()));
             let active_path = &app_ref
-                .workspaces
+                .workspaces()
                 .active_tab()
                 .expect("active tab")
                 .current_path;
@@ -666,7 +665,7 @@ mod tests {
 
         let missing_tab_id = vcx.update(|_window, cx| {
             app.read(cx)
-                .workspaces
+                .workspaces()
                 .tabs()
                 .get(1)
                 .expect("second tab")
@@ -674,8 +673,7 @@ mod tests {
         });
         vcx.update(|window, cx| {
             app.update(cx, |app, cx| {
-                app.workspaces.select_tab(missing_tab_id);
-                app.persist_and_refresh(true, cx);
+                app.select_tab(missing_tab_id, cx);
             });
             window.render_frame(cx);
 
@@ -710,7 +708,7 @@ mod tests {
 
         let tab_b_id = vcx.update(|_window, cx| {
             app.read(cx)
-                .workspaces
+                .workspaces()
                 .tabs()
                 .get(1)
                 .expect("second tab")
@@ -719,8 +717,7 @@ mod tests {
 
         vcx.update(|window, cx| {
             app.update(cx, |app, cx| {
-                app.workspaces.select_tab(tab_b_id);
-                app.persist_and_refresh(true, cx);
+                app.select_tab(tab_b_id, cx);
             });
             window.render_frame(cx);
 
@@ -755,7 +752,7 @@ mod tests {
         fs::write(fixture.path().join("second.txt"), b"2").expect("write second file");
 
         vcx.update(|window, cx| {
-            app.update(cx, |app, cx| app.reload_active_directory(cx));
+            app.update(cx, |app, cx| app.refresh_active_directory(cx));
             window.render_frame(cx);
 
             let table = app.read(cx).file_table.read(cx);
@@ -770,7 +767,7 @@ mod tests {
         // Switch to missing directory -> error state, then create directory and refresh -> empty state.
         let missing_tab_id = vcx.update(|_window, cx| {
             app.read(cx)
-                .workspaces
+                .workspaces()
                 .tabs()
                 .get(1)
                 .expect("second tab")
@@ -778,8 +775,7 @@ mod tests {
         });
         vcx.update(|window, cx| {
             app.update(cx, |app, cx| {
-                app.workspaces.select_tab(missing_tab_id);
-                app.persist_and_refresh(true, cx);
+                app.select_tab(missing_tab_id, cx);
             });
             window.render_frame(cx);
             assert!(window.find("file-list-error").visible());
@@ -787,7 +783,7 @@ mod tests {
 
         fs::create_dir(&missing_dir).expect("create previously missing dir");
         vcx.update(|window, cx| {
-            app.update(cx, |app, cx| app.reload_active_directory(cx));
+            app.update(cx, |app, cx| app.refresh_active_directory(cx));
             window.render_frame(cx);
 
             assert!(window.try_find("file-list-error").is_none());
@@ -862,7 +858,7 @@ mod tests {
 
             let app_ref = app.read(cx);
             let active_path = &app_ref
-                .workspaces
+                .workspaces()
                 .active_tab()
                 .expect("active tab")
                 .current_path;
@@ -885,25 +881,25 @@ mod tests {
 
         // Pattern A: destination tab's row 0 is a file (no "+Tab" button at the same coordinates).
         vcx.update(|window, cx| {
-            assert_eq!(app.read(cx).workspaces.tab_count(), 1);
+            assert_eq!(app.read(cx).workspaces().tab_count(), 1);
             window.double_click(("row-open-tab", 0usize), cx);
         });
         vcx.update(|window, cx| {
             window.render_frame(cx);
 
             let app_ref = app.read(cx);
-            assert_eq!(app_ref.workspaces.tab_count(), 2);
+            assert_eq!(app_ref.workspaces().tab_count(), 2);
             assert!(
                 opened_files.borrow().is_empty(),
                 "destination file must not be launched on +Tab double-click: {:?}",
                 opened_files.borrow()
             );
 
-            let original_tab = app_ref.workspaces.tabs().first().expect("original tab");
+            let original_tab = app_ref.workspaces().tabs().first().expect("original tab");
             assert!(paths_equal(&original_tab.current_path, fixture.path()));
 
             let active_path = &app_ref
-                .workspaces
+                .workspaces()
                 .active_tab()
                 .expect("active tab")
                 .current_path;
@@ -921,7 +917,7 @@ mod tests {
         // Focusing an already-open tab via +Tab double-click must also leave destination untouched.
         let original_tab_id = vcx.update(|_window, cx| {
             app.read(cx)
-                .workspaces
+                .workspaces()
                 .tabs()
                 .first()
                 .expect("original tab")
@@ -929,8 +925,7 @@ mod tests {
         });
         vcx.update(|window, cx| {
             app.update(cx, |app, cx| {
-                app.workspaces.select_tab(original_tab_id);
-                app.persist_and_refresh(true, cx);
+                app.select_tab(original_tab_id, cx);
             });
             window.render_frame(cx);
             window.double_click(("row-open-tab", 0usize), cx);
@@ -939,12 +934,12 @@ mod tests {
             window.render_frame(cx);
 
             let app_ref = app.read(cx);
-            assert_eq!(app_ref.workspaces.tab_count(), 2);
+            assert_eq!(app_ref.workspaces().tab_count(), 2);
             assert!(opened_files.borrow().is_empty());
-            let original_tab = app_ref.workspaces.tabs().first().expect("original tab");
+            let original_tab = app_ref.workspaces().tabs().first().expect("original tab");
             assert!(paths_equal(&original_tab.current_path, fixture.path()));
             let active_path = &app_ref
-                .workspaces
+                .workspaces()
                 .active_tab()
                 .expect("active tab")
                 .current_path;
@@ -977,21 +972,21 @@ mod tests {
 
         // Pattern B1: destination row 0 is also a folder with "+Tab" at the same coordinates.
         vcx.update(|window, cx| {
-            assert_eq!(app.read(cx).workspaces.tab_count(), 1);
+            assert_eq!(app.read(cx).workspaces().tab_count(), 1);
             window.double_click(("row-open-tab", 0usize), cx);
         });
         vcx.update(|window, cx| {
             window.render_frame(cx);
 
             let app_ref = app.read(cx);
-            assert_eq!(app_ref.workspaces.tab_count(), 2);
+            assert_eq!(app_ref.workspaces().tab_count(), 2);
             assert!(opened_files.borrow().is_empty());
 
-            let original_tab = app_ref.workspaces.tabs().first().expect("original tab");
+            let original_tab = app_ref.workspaces().tabs().first().expect("original tab");
             assert!(paths_equal(&original_tab.current_path, fixture.path()));
 
             let active_path = &app_ref
-                .workspaces
+                .workspaces()
                 .active_tab()
                 .expect("active tab")
                 .current_path;
@@ -1009,7 +1004,7 @@ mod tests {
         // Pattern B2: follow-up click_count == 2 drifts slightly off "+Tab" onto destination row body.
         let original_tab_id = vcx.update(|_window, cx| {
             app.read(cx)
-                .workspaces
+                .workspaces()
                 .tabs()
                 .first()
                 .expect("original tab")
@@ -1017,8 +1012,7 @@ mod tests {
         });
         vcx.update(|window, cx| {
             app.update(cx, |app, cx| {
-                app.workspaces.select_tab(original_tab_id);
-                app.persist_and_refresh(true, cx);
+                app.select_tab(original_tab_id, cx);
             });
             window.render_frame(cx);
 
@@ -1062,10 +1056,10 @@ mod tests {
             window.render_frame(cx);
 
             let app_ref = app.read(cx);
-            assert_eq!(app_ref.workspaces.tab_count(), 2);
+            assert_eq!(app_ref.workspaces().tab_count(), 2);
             assert!(opened_files.borrow().is_empty());
             let active_path = &app_ref
-                .workspaces
+                .workspaces()
                 .active_tab()
                 .expect("active tab")
                 .current_path;
@@ -1082,7 +1076,7 @@ mod tests {
 
             let active_path = &app
                 .read(cx)
-                .workspaces
+                .workspaces()
                 .active_tab()
                 .expect("active tab")
                 .current_path;

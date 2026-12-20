@@ -447,7 +447,7 @@ mod tests {
                     ("leaf".to_string(), 1, false, false),
                 ]
             );
-            let active = app.read(cx).workspaces.active_tab().expect("active tab");
+            let active = app.read(cx).workspaces().active_tab().expect("active tab");
             assert!(paths_equal(&active.current_path, root.path()));
             assert!(active.back_stack.is_empty());
             assert!(saved_sessions.borrow().is_empty());
@@ -473,7 +473,7 @@ mod tests {
             assert_eq!(nodes, vec![(root_label, 0, false, true)]);
             assert!(paths_equal(
                 &app.read(cx)
-                    .workspaces
+                    .workspaces()
                     .active_tab()
                     .expect("active tab")
                     .current_path,
@@ -517,7 +517,7 @@ mod tests {
         vcx.update(|window, cx| {
             window.render_frame(cx);
             let app_ref = app.read(cx);
-            let active = app_ref.workspaces.active_tab().expect("active tab");
+            let active = app_ref.workspaces().active_tab().expect("active tab");
             assert!(paths_equal(&active.current_path, &docs));
             assert_eq!(active.back_stack.len(), 1);
             assert_eq!(app_ref.file_table.read(cx).delegate().entries_len(), 2);
@@ -601,9 +601,9 @@ mod tests {
         let (tab_deep_id, ws_alpha_id, ws_beta_id) = vcx.update(|_window, cx| {
             let app_ref = app.read(cx);
             (
-                app_ref.workspaces.tabs()[1].id,
-                app_ref.workspaces.workspaces()[0].id(),
-                app_ref.workspaces.workspaces()[1].id(),
+                app_ref.workspaces().tabs()[1].id,
+                app_ref.workspaces().workspaces()[0].id(),
+                app_ref.workspaces().workspaces()[1].id(),
             )
         });
 
@@ -711,7 +711,7 @@ mod tests {
             assert!(paths_equal(
                 &app1
                     .read(cx)
-                    .workspaces
+                    .workspaces()
                     .active_tab()
                     .expect("active tab")
                     .current_path,

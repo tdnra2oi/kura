@@ -8,14 +8,14 @@ use kura_core::model::path_breadcrumbs;
 
 impl KuraApp {
     pub(super) fn render_toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let Some(active) = self.workspaces.active_tab() else {
+        let Some(active) = self.workspaces().active_tab() else {
             return div().into_any_element();
         };
 
         let can_back = !active.back_stack.is_empty();
         let can_forward = !active.forward_stack.is_empty();
-        let can_up = self.workspaces.can_go_up();
-        let is_bookmarked = self.workspaces.is_active_bookmarked();
+        let can_up = self.workspaces().can_go_up();
+        let is_bookmarked = self.workspaces().is_active_bookmarked();
         let breadcrumbs = path_breadcrumbs(&active.current_path);
 
         let theme = cx.theme();
@@ -50,9 +50,7 @@ impl KuraApp {
                         .text_sm()
                         .text_color(fg)
                         .on_click(cx.listener(move |this, _ev, _win, cx| {
-                            if this.workspaces.navigate_active(path.clone()) {
-                                this.persist_and_refresh(true, cx);
-                            }
+                            this.navigate_active(path.clone(), cx);
                         }))
                         .child(label)
                         .into_any_element(),
@@ -78,9 +76,7 @@ impl KuraApp {
                     .aria_label("Back")
                     .test_support()
                     .on_click(cx.listener(|this, _ev, _win, cx| {
-                        if this.workspaces.go_back() {
-                            this.persist_and_refresh(true, cx);
-                        }
+                        this.go_back(cx);
                     }))
                     .child(ui_icon(IconName::ArrowLeft, Size::Medium)),
             )
@@ -90,9 +86,7 @@ impl KuraApp {
                     .aria_label("Forward")
                     .test_support()
                     .on_click(cx.listener(|this, _ev, _win, cx| {
-                        if this.workspaces.go_forward() {
-                            this.persist_and_refresh(true, cx);
-                        }
+                        this.go_forward(cx);
                     }))
                     .child(ui_icon(IconName::ArrowRight, Size::Medium)),
             )
@@ -102,9 +96,7 @@ impl KuraApp {
                     .aria_label("Up")
                     .test_support()
                     .on_click(cx.listener(|this, _ev, _win, cx| {
-                        if this.workspaces.go_up() {
-                            this.persist_and_refresh(true, cx);
-                        }
+                        this.go_up(cx);
                     }))
                     .child(ui_icon(IconName::ArrowUp, Size::Medium)),
             )
@@ -136,12 +128,7 @@ impl KuraApp {
                     .aria_label(label)
                     .test_support()
                     .on_click(cx.listener(|this, _ev, _win, cx| {
-                        if let Some(added) = this.workspaces.toggle_active_bookmark() {
-                            if added {
-                                this.sidebar_scroll.scroll_bookmarks_to_bottom();
-                            }
-                            this.persist_and_refresh(false, cx);
-                        }
+                        this.toggle_active_bookmark(cx);
                     }))
                     .child(ui_icon(icon, Size::Small))
             })
@@ -179,7 +166,7 @@ mod tests {
         let ws = workspace_from_paths(&[], &[dir_a.path(), dir_b.path()]);
         let (app, saved_sessions, opened_files, mut vcx) = open_test_app_with_workspace(cx, ws);
 
-        let initial_tab_id = vcx.update(|_window, cx| app.read(cx).workspaces.active_tab_id());
+        let initial_tab_id = vcx.update(|_window, cx| app.read(cx).workspaces().active_tab_id());
 
         vcx.update(|window, cx| {
             assert!(window.find("toolbar-bookmark").visible());
@@ -191,14 +178,14 @@ mod tests {
             window.render_frame(cx);
 
             let app_ref = app.read(cx);
-            assert!(app_ref.workspaces.is_active_bookmarked());
-            assert_eq!(app_ref.workspaces.bookmarks().len(), 1);
+            assert!(app_ref.workspaces().is_active_bookmarked());
+            assert_eq!(app_ref.workspaces().bookmarks().len(), 1);
             assert!(paths_equal(
-                &app_ref.workspaces.bookmarks()[0],
+                &app_ref.workspaces().bookmarks()[0],
                 dir_a.path()
             ));
-            assert_eq!(app_ref.workspaces.tab_count(), 2);
-            assert_eq!(app_ref.workspaces.active_tab_id(), initial_tab_id);
+            assert_eq!(app_ref.workspaces().tab_count(), 2);
+            assert_eq!(app_ref.workspaces().active_tab_id(), initial_tab_id);
             assert!(window.find_by_label("Bookmarked").visible());
             assert!(window.find(("bookmark-item", 0usize)).visible());
             assert_eq!(saved_sessions.borrow().len(), 1);
@@ -209,13 +196,13 @@ mod tests {
             window.render_frame(cx);
 
             let app_ref = app.read(cx);
-            assert!(!app_ref.workspaces.is_active_bookmarked());
-            assert!(app_ref.workspaces.bookmarks().is_empty());
-            assert_eq!(app_ref.workspaces.tab_count(), 2);
-            assert_eq!(app_ref.workspaces.active_tab_id(), initial_tab_id);
+            assert!(!app_ref.workspaces().is_active_bookmarked());
+            assert!(app_ref.workspaces().bookmarks().is_empty());
+            assert_eq!(app_ref.workspaces().tab_count(), 2);
+            assert_eq!(app_ref.workspaces().active_tab_id(), initial_tab_id);
             assert!(paths_equal(
                 &app_ref
-                    .workspaces
+                    .workspaces()
                     .active_tab()
                     .expect("active tab")
                     .current_path,
@@ -256,13 +243,13 @@ mod tests {
             let app_ref = app.read(cx);
             assert!(paths_equal(
                 &app_ref
-                    .workspaces
+                    .workspaces()
                     .active_tab()
                     .expect("active tab")
                     .current_path,
                 &child
             ));
-            assert!(!app_ref.workspaces.is_active_bookmarked());
+            assert!(!app_ref.workspaces().is_active_bookmarked());
             assert!(window.find_by_label("Bookmark").visible());
             assert!(window.try_find("toolbar-home").is_none());
 
@@ -270,7 +257,7 @@ mod tests {
             window.click("nav-back", cx);
             window.render_frame(cx);
 
-            assert!(app.read(cx).workspaces.is_active_bookmarked());
+            assert!(app.read(cx).workspaces().is_active_bookmarked());
             assert!(window.find_by_label("Bookmarked").visible());
             assert_eq!(saved_sessions.borrow().len(), 2);
             assert!(opened_files.borrow().is_empty());
