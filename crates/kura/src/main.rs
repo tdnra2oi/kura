@@ -4,6 +4,7 @@ mod logging;
 mod ui;
 
 use crate::ui::app::KuraApp;
+use crate::ui::icons::KuraAssets;
 use gpui_kit::component::Theme;
 use gpui_kit::{
     App, AppContext, Bounds, TaskExt, TitlebarOptions, WindowBounds, WindowOptions, px, size,
@@ -14,7 +15,7 @@ fn main() {
     tracing::info!(version = env!("CARGO_PKG_VERSION"), "Starting Kura");
 
     gpui_kit::application()
-        .with_assets(gpui_kit::assets::Assets)
+        .with_assets(KuraAssets)
         .run(|cx: &mut App| {
             gpui_kit::init(cx);
             Theme::sync_system_appearance(None, cx);

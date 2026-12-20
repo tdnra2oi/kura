@@ -6,14 +6,15 @@ Designed to avoid scattered file explorer windows and organize folders by work c
 
 ## Features
 
-- Multiple `Workspaces` to organize and switch independent sets of `Bookmarks` and `Tabs` per task (create with `+ New`, inline rename, and delete with last-workspace protection)
-- Horizontal tab bar at the top of the main area (directly above the toolbar) with tab switching, close (`×`) with last-tab protection, explicit `+ Tab`, duplicate tab prevention (focusing an already-open folder instead of spawning another tab), shrink-to-fit / horizontal scroll overflow, and an all-tabs dropdown menu (`▾`)
+- Multiple `Workspaces` to organize and switch independent sets of `Bookmarks` and `Tabs` per task (create, inline rename, and delete with last-workspace protection)
+- Horizontal tab bar at the top of the main area (directly above the toolbar) with tab switching, close with last-tab protection, explicit new tab, duplicate tab prevention (focusing an already-open folder instead of spawning another tab), shrink-to-fit / horizontal scroll overflow, and an all-tabs dropdown menu
 - Left vertical sidebar separated into `Workspaces`, `Bookmarks` (fixed folder shortcuts), `Folders` (lazily loaded folder tree synchronized with the active tab), and shared `Drives`
 - Far-left vertical icon rail to minimize `Workspaces`, `Bookmarks`, `Folders`, and `Drives` individually or collapse the entire sidebar for full-width browsing while keeping the horizontal tab bar accessible
-- Toolbar `Bookmark` / `Bookmarked` toggle for the active folder
+- Toolbar bookmark toggle for the active folder
 - Automatic multi-workspace session save and restore across restarts (including sidebar visibility state)
-- Virtualized 4-column file list (`Type`, `Name`, `Modified`, `Size`) with double-click folder navigation and opening files in the OS default app
+- Virtualized 4-column file list (`Type`, `Name`, `Modified`, `Size`) with folder/file icons, double-click folder navigation, and opening files in the OS default app
 - Back / Forward / Up history, clickable breadcrumbs, manual refresh, and quick drive switching
+- Unified vector icons across the icon rail, sidebar, tab bar, toolbar, and file list
 - Light and dark themes synced with Windows system appearance
 
 ## Roadmap
@@ -35,7 +36,7 @@ Designed to avoid scattered file explorer windows and organize folders by work c
 
 - Single-instance window reuse (routing external folder arguments to the existing window)
 - Optional system tray residency on window close
-- Toolbar, sidebar, and file-list icons, plus an embedded Windows application icon
+- Embedded Windows application icon
 
 ## Windows Build Prerequisites
 

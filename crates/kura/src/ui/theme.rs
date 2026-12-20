@@ -23,13 +23,29 @@ pub(super) fn surface_colors(cx: &App) -> SurfaceColors {
     surface_colors_for_theme(cx.theme())
 }
 
-/// Standard chip-style button used for drive chips and "+ Tab".
+/// Standard chip-style button used for drive chips.
 pub(super) fn chip_button(id: impl Into<ElementId>, cx: &App) -> Stateful<Div> {
-    chip_toggle_button(id, false, cx)
+    let theme = cx.theme();
+    let hover_bg = chip_hover_bg(cx);
+
+    div()
+        .id(id)
+        .px_2()
+        .py_1()
+        .rounded_md()
+        .flex()
+        .items_center()
+        .justify_center()
+        .gap_1()
+        .bg(theme.secondary)
+        .hover(move |s| s.bg(hover_bg))
+        .cursor_pointer()
+        .text_xs()
+        .text_color(theme.secondary_foreground)
 }
 
-/// Chip-style toggle button with active/inactive styling and a single hover style.
-pub(super) fn chip_toggle_button(
+/// Square toolbar toggle icon button with active/inactive styling and a single hover style.
+pub(super) fn icon_toggle_button(
     id: impl Into<ElementId>,
     active: bool,
     cx: &App,
@@ -47,13 +63,17 @@ pub(super) fn chip_toggle_button(
 
     div()
         .id(id)
-        .px_2()
-        .py_1()
+        .w(px(28.0))
+        .h(px(26.0))
         .rounded_md()
+        .flex()
+        .items_center()
+        .justify_center()
+        .flex_shrink_0()
         .bg(bg)
         .hover(move |s| s.bg(hover_bg))
         .cursor_pointer()
-        .text_xs()
+        .text_sm()
         .text_color(text_color)
 }
 
@@ -69,9 +89,13 @@ pub(super) fn icon_button(id: impl Into<ElementId>, enabled: bool, cx: &App) -> 
 
     div()
         .id(id)
-        .px_2()
-        .py_1()
+        .w(px(28.0))
+        .h(px(26.0))
         .rounded_md()
+        .flex()
+        .items_center()
+        .justify_center()
+        .flex_shrink_0()
         .bg(theme.secondary)
         .when(enabled, |d| {
             d.hover(move |s| s.bg(hover_bg)).cursor_pointer()
@@ -88,9 +112,13 @@ pub(super) fn ghost_action_button(id: impl Into<ElementId>, cx: &App) -> Statefu
 
     div()
         .id(id)
-        .px_1p5()
-        .py_0()
+        .w(px(20.0))
+        .h(px(20.0))
         .rounded_sm()
+        .flex()
+        .items_center()
+        .justify_center()
+        .flex_shrink_0()
         .hover(move |s| s.bg(hover_bg).text_color(hover_fg))
         .cursor_pointer()
         .text_xs()
@@ -112,6 +140,10 @@ pub(super) fn pill_action_button(
         .px_1p5()
         .py_0p5()
         .rounded_sm()
+        .flex()
+        .items_center()
+        .justify_center()
+        .gap_0p5()
         .bg(theme.secondary)
         .hover(move |s| s.bg(hover_bg).text_color(hover_fg))
         .cursor_pointer()
@@ -226,26 +258,6 @@ pub(super) fn tab_hover_bg(cx: &App) -> Hsla {
     let theme = cx.theme();
     let surfaces = surface_colors_for_theme(theme);
     tab_hover_bg_for_theme(theme, surfaces.tab_bar)
-}
-
-/// Compact chip action button inside a sidebar panel header bar or tab bar (e.g. `+ New`, `+ Tab`).
-pub(super) fn section_header_action_button(id: impl Into<ElementId>, cx: &App) -> Stateful<Div> {
-    let theme = cx.theme();
-    let hover_bg = chip_hover_bg(cx);
-
-    div()
-        .id(id)
-        .h(px(22.0))
-        .px_1p5()
-        .rounded_sm()
-        .flex()
-        .items_center()
-        .justify_center()
-        .bg(theme.secondary)
-        .hover(move |s| s.bg(hover_bg))
-        .cursor_pointer()
-        .text_xs()
-        .text_color(theme.secondary_foreground)
 }
 
 fn surface_colors_for_theme(theme: &Theme) -> SurfaceColors {

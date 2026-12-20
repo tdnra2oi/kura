@@ -1,9 +1,10 @@
 use super::app::KuraApp;
-use super::theme::{section_header_action_button, surface_colors, tab_close_button, tab_hover_bg};
+use super::icons::{IconName, ui_icon};
+use super::theme::{section_header_icon_button, surface_colors, tab_close_button, tab_hover_bg};
 use gpui_kit::base::{ScrollableMask, Tab as BaseTab, Tabs as BaseTabs};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
-use gpui_kit::component::{ActiveTheme as _, Sizable as _};
+use gpui_kit::component::{ActiveTheme as _, Sizable as _, Size};
 use gpui_kit::prelude::*;
 use gpui_kit::{
     Anchor, AnyElement, Context, FontWeight, IntoElement, MouseButton, SharedString,
@@ -18,10 +19,6 @@ pub(super) const TAB_BAR_HEIGHT: f32 = 34.0;
 const TAB_IDEAL_WIDTH: f32 = 180.0;
 const TAB_MIN_WIDTH: f32 = 108.0;
 const TAB_MAX_WIDTH: f32 = 200.0;
-
-// Provisional text/Unicode glyphs until Issue #40 introduces unified `gpui-kit` `Icon` assets.
-const TAB_CLOSE_GLYPH: &str = "×";
-const TAB_MENU_GLYPH: &str = "▾";
 
 impl KuraApp {
     pub(super) fn render_tab_bar(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -61,14 +58,14 @@ impl KuraApp {
             .items_center()
             .flex_shrink_0()
             .child(
-                section_header_action_button("new-tab-btn", cx)
+                section_header_icon_button("new-tab-btn", cx)
                     .aria_label("New tab")
                     .test_support()
                     .on_click(cx.listener(move |this, _ev, _win, cx| {
                         this.workspaces.open_new_tab(current_path.clone());
                         this.persist_and_refresh(true, cx);
                     }))
-                    .child("+ Tab"),
+                    .child(ui_icon(IconName::Plus, Size::Small)),
             );
 
         let all_tabs_menu = div()
@@ -82,7 +79,7 @@ impl KuraApp {
                 Button::new("tab-bar-menu")
                     .xsmall()
                     .ghost()
-                    .label(TAB_MENU_GLYPH)
+                    .icon(IconName::ChevronDown)
                     .dropdown_menu(move |mut menu, _window, _cx| {
                         menu = menu.scrollable(true);
                         for (tab_id, title, is_active) in &tab_metas {
@@ -196,6 +193,11 @@ impl KuraApp {
         let inactive_fg = theme.muted_foreground;
         let border_color = theme.border;
         let accent_color = theme.blue;
+        let (folder_icon, folder_icon_color) = if is_active {
+            (IconName::FolderOpen, accent_color)
+        } else {
+            (IconName::Folder, inactive_fg)
+        };
 
         let mut tab_el = BaseTab::new(("tab-item", tab_id.0))
             .selected(is_active)
@@ -244,6 +246,7 @@ impl KuraApp {
             .on_click(cx.listener(move |this, _ev, _win, cx| {
                 this.select_tab(tab_id, cx);
             }))
+            .child(ui_icon(folder_icon, Size::Small).text_color(folder_icon_color))
             .child(
                 div()
                     .flex_1()
@@ -272,7 +275,7 @@ impl KuraApp {
                             this.persist_and_refresh(true, cx);
                         }
                     }))
-                    .child(TAB_CLOSE_GLYPH),
+                    .child(ui_icon(IconName::Close, Size::XSmall)),
             );
         }
 
