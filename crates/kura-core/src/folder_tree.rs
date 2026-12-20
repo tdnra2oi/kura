@@ -1,4 +1,4 @@
-use crate::model::{normalize_path, paths_equal};
+use crate::path::{normalize_path, paths_equal};
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 

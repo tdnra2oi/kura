@@ -121,7 +121,7 @@ mod tests {
     use crate::ui::test_helpers::{open_test_app_with_session, temp_fixture_dir};
     use gpui_kit::TestAppContext;
     use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
-    use kura_core::model::display_name_for_path;
+    use kura_core::path::display_name_for_path;
     use kura_core::session::{
         DEFAULT_WORKSPACE_NAME, PersistedTab, PersistedWorkspace, SessionData,
     };

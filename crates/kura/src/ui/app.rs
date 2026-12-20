@@ -11,7 +11,8 @@ use gpui_kit::{
     App, AppContext, Context, Entity, IntoElement, Render, ScrollHandle, Subscription,
     TestSupportExt as _, Window, div,
 };
-use kura_core::model::{FileEntry, TabId, WorkspaceId, available_drives, read_directory};
+use kura_core::fs::{available_drives, read_directory};
+use kura_core::model::{FileEntry, TabId, WorkspaceId};
 use kura_core::session::{SessionData, default_initial_path, load_session, save_session};
 use kura_core::sidebar::{SidebarSection, SidebarState};
 use kura_core::workspace::WorkspaceManager;

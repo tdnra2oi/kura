@@ -352,7 +352,7 @@ mod tests {
     use gpui_kit::component::{Theme, ThemeMode};
     use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{AppContext as _, TestAppContext, VisualTestContext, px, size};
-    use kura_core::model::{display_name_for_path, paths_equal};
+    use kura_core::path::{display_name_for_path, paths_equal};
     use kura_core::session::{
         DEFAULT_WORKSPACE_NAME, PersistedTab, PersistedWorkspace, SessionData,
     };
@@ -622,7 +622,7 @@ mod tests {
 
         // 2. Breadcrumb click up to `projects` -> highlights `projects`.
         vcx.update(|window, cx| {
-            let crumb_count = kura_core::model::path_breadcrumbs(&a_deep).len();
+            let crumb_count = kura_core::path::path_breadcrumbs(&a_deep).len();
             window.click(("crumb", crumb_count - 2), cx);
             window.render_frame(cx);
             let nodes = visible_labels(&app, cx);

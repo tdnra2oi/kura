@@ -279,7 +279,7 @@ mod tests {
     use gpui_kit::TestAppContext;
     use gpui_kit::component::{Theme, ThemeMode};
     use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
-    use kura_core::model::{display_name_for_path, paths_equal};
+    use kura_core::path::{display_name_for_path, paths_equal};
     use kura_core::session::{PersistedTab, PersistedWorkspace, SessionData};
     use kura_core::sidebar::{SidebarSection, SidebarState, SidebarVisibility};
     use std::fs;

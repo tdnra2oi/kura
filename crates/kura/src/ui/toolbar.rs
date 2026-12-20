@@ -4,7 +4,7 @@ use super::theme::{icon_button, icon_toggle_button, surface_colors};
 use gpui_kit::component::{ActiveTheme as _, Size};
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, Context, IntoElement, TestSupportExt as _, div};
-use kura_core::model::path_breadcrumbs;
+use kura_core::path::path_breadcrumbs;
 
 impl KuraApp {
     pub(super) fn render_toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -153,7 +153,7 @@ mod tests {
     };
     use gpui_kit::TestAppContext;
     use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
-    use kura_core::model::paths_equal;
+    use kura_core::path::paths_equal;
     use std::fs;
 
     #[gpui_kit::test]
