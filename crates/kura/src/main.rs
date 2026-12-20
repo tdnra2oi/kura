@@ -18,6 +18,7 @@ fn main() {
         .with_assets(KuraAssets)
         .run(|cx: &mut App| {
             gpui_kit::init(cx);
+            crate::ui::shortcuts::init(cx);
             Theme::sync_system_appearance(None, cx);
 
             let bounds = Bounds::centered(None, size(px(1200.0), px(760.0)), cx);

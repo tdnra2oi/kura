@@ -2,13 +2,14 @@ use super::file_list::{
     FileTableDelegate, reset_file_table_scroll, reset_file_table_vertical_scroll,
 };
 use super::folder_tree::{FolderTreeEvent, FolderTreePanel};
+use super::shortcuts::APP_KEY_CONTEXT;
 use super::sidebar::SidebarScrollHandles;
 use super::workspaces::WorkspaceNameEditor;
 use gpui_kit::component::table::{TableEvent, TableState};
 use gpui_kit::component::{ActiveTheme as _, Theme, ThemeMode};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    App, AppContext, Context, Entity, IntoElement, Render, ScrollHandle, Subscription,
+    App, AppContext, Context, Entity, FocusHandle, IntoElement, Render, ScrollHandle, Subscription,
     TestSupportExt as _, Window, div,
 };
 use kura_core::fs::{available_drives, read_directory};
@@ -31,6 +32,7 @@ pub struct KuraApp {
     pub(super) file_table: Entity<TableState<FileTableDelegate>>,
     pub(super) folder_tree: Entity<FolderTreePanel>,
     pub(super) drives: Vec<PathBuf>,
+    focus_handle: FocusHandle,
     session_saver: SessionSaver,
     file_opener: FileOpener,
     _appearance_subscription: Subscription,
@@ -188,6 +190,35 @@ impl KuraApp {
         if self.workspaces.close_tab(tab_id) {
             let active_changed = self.workspaces.active_tab_id() != prev_active;
             self.persist_and_refresh(active_changed, cx);
+        }
+    }
+
+    pub(super) fn close_active_tab(&mut self, cx: &mut Context<Self>) {
+        let active_id = self.workspaces.active_tab_id();
+        self.close_tab(active_id, cx);
+    }
+
+    pub(super) fn select_next_tab(&mut self, cx: &mut Context<Self>) {
+        if self.workspaces.select_next_tab() {
+            self.persist_and_refresh(true, cx);
+        }
+    }
+
+    pub(super) fn select_prev_tab(&mut self, cx: &mut Context<Self>) {
+        if self.workspaces.select_prev_tab() {
+            self.persist_and_refresh(true, cx);
+        }
+    }
+
+    pub(super) fn activate_selected_entry(&mut self, cx: &mut Context<Self>) {
+        let entry = {
+            let table = self.file_table.read(cx);
+            table
+                .selected_row()
+                .and_then(|row_ix| table.delegate().entry(row_ix).cloned())
+        };
+        if let Some(entry) = entry {
+            self.activate_entry(entry, cx);
         }
     }
 
@@ -397,6 +428,8 @@ impl KuraApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        super::shortcuts::init(cx);
+
         if ThemeMode::from(window.appearance()) != cx.theme().mode {
             Theme::sync_system_appearance(Some(window), cx);
         }
@@ -428,6 +461,7 @@ impl KuraApp {
             file_table,
             folder_tree,
             drives,
+            focus_handle: cx.focus_handle().tab_stop(false),
             session_saver,
             file_opener,
             _appearance_subscription: appearance_subscription,
@@ -442,6 +476,7 @@ impl KuraApp {
             "Workspaces initialized"
         );
         app.reload_active_directory(cx);
+        app.focus_file_table(window, cx);
         app
     }
 
@@ -531,6 +566,18 @@ impl Render for KuraApp {
             .flex()
             .bg(bg)
             .text_color(fg)
+            .key_context(APP_KEY_CONTEXT)
+            .track_focus(&self.focus_handle)
+            .on_action(cx.listener(Self::on_action_activate_selected))
+            .on_action(cx.listener(Self::on_action_focus_file_list_up))
+            .on_action(cx.listener(Self::on_action_focus_file_list_down))
+            .on_action(cx.listener(Self::on_action_navigate_up))
+            .on_action(cx.listener(Self::on_action_navigate_back))
+            .on_action(cx.listener(Self::on_action_navigate_forward))
+            .on_action(cx.listener(Self::on_action_new_tab))
+            .on_action(cx.listener(Self::on_action_close_active_tab))
+            .on_action(cx.listener(Self::on_action_next_tab))
+            .on_action(cx.listener(Self::on_action_prev_tab))
             .child(self.render_icon_rail(cx))
             .when(self.sidebar.is_any_visible(), |d| {
                 d.child(self.render_sidebar(cx))

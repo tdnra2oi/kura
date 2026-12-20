@@ -106,7 +106,7 @@ impl KuraApp {
             state.select_all(window, cx);
             state.focus(window, cx);
         });
-        let subscription = cx.subscribe(&input, Self::on_workspace_name_input_event);
+        let subscription = cx.subscribe_in(&input, window, Self::on_workspace_name_input_event);
 
         self.workspace_editor = Some(WorkspaceNameEditor {
             workspace_id: id,
@@ -124,20 +124,26 @@ impl KuraApp {
         cx.notify();
     }
 
-    fn cancel_workspace_rename(&mut self, cx: &mut Context<Self>) {
+    fn cancel_workspace_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.workspace_editor.take().is_some() {
+            self.focus_file_table(window, cx);
             cx.notify();
         }
     }
 
     fn on_workspace_name_input_event(
         &mut self,
-        _input: Entity<InputState>,
+        _input: &Entity<InputState>,
         event: &InputEvent,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         match event {
-            InputEvent::PressEnter { .. } | InputEvent::Blur => {
+            InputEvent::PressEnter { .. } => {
+                self.commit_workspace_rename(cx);
+                self.focus_file_table(window, cx);
+            }
+            InputEvent::Blur => {
                 self.commit_workspace_rename(cx);
             }
             InputEvent::Change | InputEvent::Focus => {}
@@ -166,8 +172,8 @@ impl KuraApp {
                 .py_0p5()
                 .flex()
                 .items_center()
-                .on_action(cx.listener(|this, _: &Escape, _win, cx| {
-                    this.cancel_workspace_rename(cx);
+                .on_action(cx.listener(|this, _: &Escape, window, cx| {
+                    this.cancel_workspace_rename(window, cx);
                 }))
                 .child(
                     Input::new(&editor.input)
