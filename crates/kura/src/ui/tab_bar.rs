@@ -396,6 +396,64 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn closing_active_tab_via_close_button_switches_to_neighbor_and_syncs_file_list(
+        cx: &mut TestAppContext,
+    ) {
+        let dir_a = temp_fixture_dir("tb_close_active_a");
+        let dir_b = temp_fixture_dir("tb_close_active_b");
+        fs::write(dir_a.path().join("a_file.txt"), b"a").expect("write a_file.txt");
+        fs::write(dir_b.path().join("b_file.txt"), b"b").expect("write b_file.txt");
+
+        let ws = workspace_from_paths(&[], &[dir_a.path(), dir_b.path()]);
+        let (app, saved_sessions, opened_files, mut vcx) = open_test_app_with_workspace(cx, ws);
+
+        let (tab_a_id, tab_b_id) = vcx.update(|_window, cx| {
+            let tabs = app.read(cx).workspaces().tabs();
+            (tabs[0].id, tabs[1].id)
+        });
+
+        vcx.update(|window, cx| {
+            assert_eq!(app.read(cx).workspaces().active_tab_id(), tab_a_id);
+            assert_eq!(
+                app.read(cx)
+                    .file_table
+                    .read(cx)
+                    .delegate()
+                    .entry(0)
+                    .map(|e| e.name.as_str()),
+                Some("a_file.txt")
+            );
+
+            // Close the currently active tab via its `×` button.
+            window.click(("tab-close", tab_a_id.0), cx);
+            window.render_frame(cx);
+
+            let app_ref = app.read(cx);
+            assert_eq!(app_ref.workspaces().tab_count(), 1);
+            assert_eq!(app_ref.workspaces().active_tab_id(), tab_b_id);
+            assert!(paths_equal(
+                &app_ref
+                    .workspaces()
+                    .active_tab()
+                    .expect("active tab")
+                    .current_path,
+                dir_b.path()
+            ));
+            let table = app_ref.file_table.read(cx);
+            assert_eq!(table.delegate().entries_len(), 1);
+            assert_eq!(
+                table.delegate().entry(0).map(|e| e.name.as_str()),
+                Some("b_file.txt")
+            );
+            assert_eq!(window.find(("tab-item", tab_b_id.0)).selected(), Some(true));
+            assert!(window.try_find(("tab-close", tab_b_id.0)).is_none());
+            assert_eq!(saved_sessions.borrow().len(), 1);
+            assert_eq!(saved_sessions.borrow()[0].workspaces[0].tabs.len(), 1);
+            assert!(opened_files.borrow().is_empty());
+        });
+    }
+
+    #[gpui_kit::test]
     fn new_tab_button_duplicates_active_folder_and_persists_session(cx: &mut TestAppContext) {
         let dir_a = temp_fixture_dir("tb_new_a");
         let ws = workspace_from_paths(&[dir_a.path()], &[dir_a.path()]);
