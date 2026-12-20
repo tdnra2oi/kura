@@ -4099,6 +4099,7 @@ dependencies = [
  "gpui-kit",
  "kura-core",
  "open",
+ "tempfile",
  "tracing",
  "tracing-appender",
  "tracing-subscriber",
@@ -4112,6 +4113,7 @@ dependencies = [
  "dirs 7.0.0",
  "serde",
  "serde_json",
+ "tempfile",
  "tracing",
 ]
 

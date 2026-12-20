@@ -442,42 +442,7 @@ where
 mod tests {
     use super::*;
     use std::collections::HashMap;
-    use std::sync::atomic::{AtomicUsize, Ordering};
-
-    static TEST_DIR_COUNTER: AtomicUsize = AtomicUsize::new(0);
-
-    struct TempTestDir(PathBuf);
-
-    impl TempTestDir {
-        fn new(name: &str) -> Self {
-            let id = TEST_DIR_COUNTER.fetch_add(1, Ordering::Relaxed);
-            let path = std::env::temp_dir().join(format!(
-                "kura_folder_tree_test_{}_{}_{}",
-                std::process::id(),
-                id,
-                name
-            ));
-            if path.exists() {
-                fs::remove_dir_all(&path).expect("failed to clean stale temp test dir");
-            }
-            fs::create_dir_all(&path).expect("failed to create temp test dir");
-            Self(path)
-        }
-
-        fn path(&self) -> &Path {
-            &self.0
-        }
-    }
-
-    impl Drop for TempTestDir {
-        fn drop(&mut self) {
-            #[expect(
-                clippy::let_underscore_must_use,
-                reason = "best-effort cleanup in test fixture Drop"
-            )]
-            let _ = fs::remove_dir_all(&self.0);
-        }
-    }
+    use tempfile::TempDir;
 
     fn mock_reader<'a>(
         map: &'a HashMap<PathBuf, Result<Vec<PathBuf>, String>>,
@@ -737,7 +702,7 @@ mod tests {
 
     #[test]
     fn read_subdirectories_excludes_files_and_sorts_case_insensitively() {
-        let temp = TempTestDir::new("read_subdirs");
+        let temp = TempDir::new().expect("failed to create temp test dir");
         fs::create_dir(temp.path().join("z_dir")).expect("create z_dir");
         fs::create_dir(temp.path().join("B_dir")).expect("create B_dir");
         fs::create_dir(temp.path().join("a_dir")).expect("create a_dir");

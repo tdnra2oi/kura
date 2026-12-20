@@ -485,8 +485,8 @@ fn sidebar_height_limits(
 mod tests {
     use super::{SECTION_HEADER_HEIGHT, SidebarHeightLimits, sidebar_height_limits};
     use crate::ui::test_helpers::{
-        TempFixtureDir, open_test_app_with_session, open_test_app_with_session_and_size,
-        open_test_app_with_workspace, workspace_from_paths,
+        open_test_app_with_session, open_test_app_with_session_and_size,
+        open_test_app_with_workspace, temp_fixture_dir, workspace_from_paths,
     };
     use gpui_kit::component::{Theme, ThemeMode};
     use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
@@ -503,8 +503,8 @@ mod tests {
     fn bookmark_click_opens_new_tab_or_focuses_existing_without_overwriting_active_tab(
         cx: &mut TestAppContext,
     ) {
-        let dir_a = TempFixtureDir::new("bm_a");
-        let dir_b = TempFixtureDir::new("bm_b");
+        let dir_a = temp_fixture_dir("bm_a");
+        let dir_b = temp_fixture_dir("bm_b");
         fs::write(dir_b.path().join("hello.txt"), b"hi").expect("write hello.txt");
 
         let ws = workspace_from_paths(&[dir_b.path()], &[dir_a.path()]);
@@ -561,8 +561,8 @@ mod tests {
     fn bookmark_remove_updates_only_bookmarks_and_does_not_close_or_open_tabs(
         cx: &mut TestAppContext,
     ) {
-        let dir_a = TempFixtureDir::new("rm_a");
-        let dir_b = TempFixtureDir::new("rm_b");
+        let dir_a = temp_fixture_dir("rm_a");
+        let dir_b = temp_fixture_dir("rm_b");
 
         let ws = workspace_from_paths(&[dir_a.path(), dir_b.path()], &[dir_a.path()]);
         let (app, saved_sessions, opened_files, mut vcx) = open_test_app_with_workspace(cx, ws);
@@ -619,7 +619,7 @@ mod tests {
 
     #[gpui_kit::test]
     fn sidebar_omits_tabs_section_and_keeps_four_sections(cx: &mut TestAppContext) {
-        let dir_a = TempFixtureDir::new("sb_four_a");
+        let dir_a = temp_fixture_dir("sb_four_a");
         let ws = workspace_from_paths(&[dir_a.path()], &[dir_a.path()]);
         let (_app, saved_sessions, opened_files, mut vcx) = open_test_app_with_workspace(cx, ws);
 
@@ -640,8 +640,8 @@ mod tests {
 
     #[gpui_kit::test]
     fn sidebar_bookmarks_use_plain_names_and_compact_row_density(cx: &mut TestAppContext) {
-        let dir_a = TempFixtureDir::new("dense_a");
-        let dir_b = TempFixtureDir::new("dense_b");
+        let dir_a = temp_fixture_dir("dense_a");
+        let dir_b = temp_fixture_dir("dense_b");
         let bookmark_name = kura_core::model::display_name_for_path(dir_b.path());
 
         let ws = workspace_from_paths(&[dir_b.path()], &[dir_a.path()]);
@@ -668,7 +668,7 @@ mod tests {
     fn section_headers_start_at_sidebar_top_and_align_uniformly_in_light_and_dark_themes(
         cx: &mut TestAppContext,
     ) {
-        let dir = TempFixtureDir::new("header_bars");
+        let dir = temp_fixture_dir("header_bars");
         let session = SessionData {
             workspaces: vec![PersistedWorkspace {
                 name: DEFAULT_WORKSPACE_NAME.to_string(),
@@ -933,7 +933,7 @@ mod tests {
 
     #[gpui_kit::test]
     fn sidebar_sections_hug_short_content_and_clamp_when_overflowing(cx: &mut TestAppContext) {
-        let root = TempFixtureDir::new("sb_balance");
+        let root = temp_fixture_dir("sb_balance");
         let bm_dirs = create_child_dirs(root.path(), "bm", 20);
         let folder_dirs = create_child_dirs(root.path(), "dir", 25);
 
@@ -1020,7 +1020,7 @@ mod tests {
 
     #[gpui_kit::test]
     fn sidebar_sections_scroll_independently_and_keep_layout_stable(cx: &mut TestAppContext) {
-        let root = TempFixtureDir::new("sb_indep_scroll");
+        let root = temp_fixture_dir("sb_indep_scroll");
         let bm_dirs = create_child_dirs(root.path(), "bm", 20);
         let _folder_dirs = create_child_dirs(root.path(), "dir", 25);
 
@@ -1177,7 +1177,7 @@ mod tests {
 
     #[gpui_kit::test]
     fn sidebar_remains_usable_in_short_window(cx: &mut TestAppContext) {
-        let root = TempFixtureDir::new("sb_short_win");
+        let root = temp_fixture_dir("sb_short_win");
         let bm_dirs = create_child_dirs(root.path(), "bm", 20);
         let _folder_dirs = create_child_dirs(root.path(), "dir", 25);
 
@@ -1218,7 +1218,7 @@ mod tests {
     fn hiding_folders_reallocates_space_cleanly_to_bookmarks_and_protects_workspaces(
         cx: &mut TestAppContext,
     ) {
-        let root = TempFixtureDir::new("sb_no_folders");
+        let root = temp_fixture_dir("sb_no_folders");
         let bm_dirs = create_child_dirs(root.path(), "bm", 20);
 
         // Case A: 1 workspace + 20 bookmarks => Bookmarks uses > 65% of upper body.
@@ -1290,7 +1290,7 @@ mod tests {
     fn programmatic_scroll_follows_new_workspace_rename_and_added_bookmark_and_delete(
         cx: &mut TestAppContext,
     ) {
-        let root = TempFixtureDir::new("sb_follow");
+        let root = temp_fixture_dir("sb_follow");
         let bm_dirs = create_child_dirs(root.path(), "bm", 20);
         let extra_dir = root.path().join("extra_bookmark");
         fs::create_dir(&extra_dir).expect("create extra_dir");
@@ -1347,7 +1347,7 @@ mod tests {
 
     #[gpui_kit::test]
     fn overflowing_sidebar_renders_in_light_and_dark_themes(cx: &mut TestAppContext) {
-        let root = TempFixtureDir::new("sb_themes");
+        let root = temp_fixture_dir("sb_themes");
         let bm_dirs = create_child_dirs(root.path(), "bm", 20);
         let _folder_dirs = create_child_dirs(root.path(), "dir", 20);
 

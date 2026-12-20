@@ -272,7 +272,7 @@ impl KuraApp {
 mod tests {
     use super::{TAB_BAR_HEIGHT, TAB_IDEAL_WIDTH, TAB_MAX_WIDTH, TAB_MIN_WIDTH};
     use crate::ui::test_helpers::{
-        TempFixtureDir, open_test_app_with_session, open_test_app_with_workspace,
+        open_test_app_with_session, open_test_app_with_workspace, temp_fixture_dir,
         workspace_from_paths,
     };
     use gpui_kit::component::{Theme, ThemeMode};
@@ -285,6 +285,7 @@ mod tests {
     use kura_core::sidebar::SidebarState;
     use std::fs;
     use std::path::Path;
+    use tempfile::TempDir;
 
     const SIDEBAR_PANEL_WIDTH: f32 = 255.0;
 
@@ -311,8 +312,8 @@ mod tests {
     fn tab_bar_renders_above_toolbar_and_table_spanning_main_content_width(
         cx: &mut TestAppContext,
     ) {
-        let dir_a = TempFixtureDir::new("tb_layout_a");
-        let dir_b = TempFixtureDir::new("tb_layout_b");
+        let dir_a = temp_fixture_dir("tb_layout_a");
+        let dir_b = temp_fixture_dir("tb_layout_b");
         let ws = workspace_from_paths(&[], &[dir_a.path(), dir_b.path()]);
         let (_app, saved_sessions, opened_files, mut vcx) = open_test_app_with_workspace(cx, ws);
 
@@ -351,8 +352,8 @@ mod tests {
 
     #[gpui_kit::test]
     fn switching_closing_and_protecting_final_tab_preserve_bookmarks(cx: &mut TestAppContext) {
-        let dir_a = TempFixtureDir::new("tb_ops_a");
-        let dir_b = TempFixtureDir::new("tb_ops_b");
+        let dir_a = temp_fixture_dir("tb_ops_a");
+        let dir_b = temp_fixture_dir("tb_ops_b");
         fs::write(dir_b.path().join("only_b.txt"), b"b").expect("write only_b.txt");
 
         let ws = workspace_from_paths(&[dir_a.path()], &[dir_a.path(), dir_b.path()]);
@@ -396,7 +397,7 @@ mod tests {
 
     #[gpui_kit::test]
     fn new_tab_button_duplicates_active_folder_and_persists_session(cx: &mut TestAppContext) {
-        let dir_a = TempFixtureDir::new("tb_new_a");
+        let dir_a = temp_fixture_dir("tb_new_a");
         let ws = workspace_from_paths(&[dir_a.path()], &[dir_a.path()]);
         let (app, saved_sessions, opened_files, mut vcx) = open_test_app_with_workspace(cx, ws);
 
@@ -424,8 +425,8 @@ mod tests {
 
     #[gpui_kit::test]
     fn tab_bar_stays_visible_and_functional_when_sidebar_is_collapsed(cx: &mut TestAppContext) {
-        let dir_a = TempFixtureDir::new("tb_collapse_a");
-        let dir_b = TempFixtureDir::new("tb_collapse_b");
+        let dir_a = temp_fixture_dir("tb_collapse_a");
+        let dir_b = temp_fixture_dir("tb_collapse_b");
         let (app, saved_sessions, opened_files, mut vcx) = open_test_app_with_session(
             cx,
             session_with_tabs(&[dir_a.path(), dir_b.path()], 0),
@@ -473,8 +474,8 @@ mod tests {
         cx: &mut TestAppContext,
     ) {
         // 1. Two tabs: ideal width (~180px) with `+ Tab` directly after tab 2.
-        let d1 = TempFixtureDir::new("tb_fit_1");
-        let d2 = TempFixtureDir::new("tb_fit_2");
+        let d1 = temp_fixture_dir("tb_fit_1");
+        let d2 = temp_fixture_dir("tb_fit_2");
         let (app2, saved2, opened2, mut vcx2) = open_test_app_with_session(
             cx,
             session_with_tabs(&[d1.path(), d2.path()], 0),
@@ -503,10 +504,10 @@ mod tests {
         });
 
         // 2. Six tabs in 1180px window (~885px main area): tabs shrink smoothly without overflowing.
-        let six_dirs: Vec<TempFixtureDir> = (0..6)
-            .map(|i| TempFixtureDir::new(&format!("tb_shrink_{i}")))
+        let six_dirs: Vec<TempDir> = (0..6)
+            .map(|i| temp_fixture_dir(&format!("tb_shrink_{i}")))
             .collect();
-        let six_paths: Vec<&Path> = six_dirs.iter().map(TempFixtureDir::path).collect();
+        let six_paths: Vec<&Path> = six_dirs.iter().map(TempDir::path).collect();
         let (app6, saved6, opened6, mut vcx6) =
             open_test_app_with_session(cx, session_with_tabs(&six_paths, 0), Vec::new());
         let six_ids: Vec<_> = vcx6.update(|_window, cx| {
@@ -541,13 +542,13 @@ mod tests {
 
         // 3. Twelve tabs including a very long folder name: clamped width, single-line bar,
         //    pinned `+ Tab`, vertical-wheel horizontal scroll, and auto-scroll on `+ Tab`.
-        let mut twelve_dirs: Vec<TempFixtureDir> = (0..11)
-            .map(|i| TempFixtureDir::new(&format!("tb_over_{i}")))
+        let mut twelve_dirs: Vec<TempDir> = (0..11)
+            .map(|i| temp_fixture_dir(&format!("tb_over_{i}")))
             .collect();
-        twelve_dirs.push(TempFixtureDir::new(
+        twelve_dirs.push(temp_fixture_dir(
             "very_long_folder_name_that_must_truncate_inside_tab_bar_bounds",
         ));
-        let twelve_paths: Vec<&Path> = twelve_dirs.iter().map(TempFixtureDir::path).collect();
+        let twelve_paths: Vec<&Path> = twelve_dirs.iter().map(TempDir::path).collect();
         let (app12, saved12, opened12, mut vcx12) =
             open_test_app_with_session(cx, session_with_tabs(&twelve_paths, 0), Vec::new());
         let (first_id, last_id) = vcx12.update(|_window, cx| {
@@ -600,8 +601,8 @@ mod tests {
 
     #[gpui_kit::test]
     fn tab_bar_menu_lists_all_tabs_and_switches_active_tab(cx: &mut TestAppContext) {
-        let dir_a = TempFixtureDir::new("tb_menu_a");
-        let dir_b = TempFixtureDir::new("tb_menu_b");
+        let dir_a = temp_fixture_dir("tb_menu_a");
+        let dir_b = temp_fixture_dir("tb_menu_b");
         let title_b = display_name_for_path(dir_b.path());
         let (app, saved_sessions, opened_files, mut vcx) = open_test_app_with_session(
             cx,
@@ -630,8 +631,8 @@ mod tests {
 
     #[gpui_kit::test]
     fn renders_tab_bar_in_light_and_dark_themes_expanded_and_collapsed(cx: &mut TestAppContext) {
-        let dir_a = TempFixtureDir::new("tb_theme_a");
-        let dir_b = TempFixtureDir::new("tb_theme_b");
+        let dir_a = temp_fixture_dir("tb_theme_a");
+        let dir_b = temp_fixture_dir("tb_theme_b");
         let (app, saved_sessions, opened_files, mut vcx) = open_test_app_with_session(
             cx,
             session_with_tabs(&[dir_a.path(), dir_b.path()], 0),

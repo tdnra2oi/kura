@@ -9,47 +9,19 @@ use kura_core::session::{DEFAULT_WORKSPACE_NAME, PersistedTab, PersistedWorkspac
 use kura_core::sidebar::SidebarState;
 use kura_core::workspace::WorkspaceManager;
 use std::cell::RefCell;
-use std::fs;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::atomic::{AtomicUsize, Ordering};
-
-static TEST_DIR_COUNTER: AtomicUsize = AtomicUsize::new(0);
+use tempfile::TempDir;
 
 pub(super) type SavedSessions = Rc<RefCell<Vec<SessionData>>>;
 pub(super) type OpenedFiles = Rc<RefCell<Vec<PathBuf>>>;
 
-pub(super) struct TempFixtureDir(PathBuf);
-
-impl TempFixtureDir {
-    pub(super) fn new(name: &str) -> Self {
-        let id = TEST_DIR_COUNTER.fetch_add(1, Ordering::Relaxed);
-        let path = std::env::temp_dir().join(format!(
-            "kura_ui_test_{}_{}_{}",
-            std::process::id(),
-            id,
-            name
-        ));
-        if path.exists() {
-            fs::remove_dir_all(&path).expect("failed to clean stale temp fixture dir");
-        }
-        fs::create_dir_all(&path).expect("failed to create temp fixture dir");
-        Self(path)
-    }
-
-    pub(super) fn path(&self) -> &Path {
-        &self.0
-    }
-}
-
-impl Drop for TempFixtureDir {
-    fn drop(&mut self) {
-        #[expect(
-            clippy::let_underscore_must_use,
-            reason = "best-effort cleanup in test fixture Drop"
-        )]
-        let _ = fs::remove_dir_all(&self.0);
-    }
+/// Creates an isolated temporary fixture directory whose basename includes `name`.
+pub(super) fn temp_fixture_dir(name: &str) -> TempDir {
+    tempfile::Builder::new()
+        .prefix(&format!("kura_ui_test_{name}_"))
+        .tempdir()
+        .expect("failed to create temp fixture dir")
 }
 
 pub(super) fn workspace_from_paths(bookmarks: &[&Path], tabs: &[&Path]) -> WorkspaceManager {
