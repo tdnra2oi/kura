@@ -335,7 +335,7 @@ impl KuraApp {
                     .flex()
                     .items_center()
                     .gap_1p5()
-                    .child(ui_icon(IconName::Layers, Size::Small).text_color(icon_color))
+                    .child(ui_icon(IconName::Box, Size::Small).text_color(icon_color))
                     .child(
                         div()
                             .flex_1()
