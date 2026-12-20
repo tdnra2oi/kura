@@ -1,5 +1,6 @@
 use super::file_list::FileTableDelegate;
 use super::folder_tree::{FolderTreeEvent, FolderTreePanel};
+use super::sidebar::SidebarScrollHandles;
 use super::workspaces::WorkspaceNameEditor;
 use gpui_kit::component::table::{TableEvent, TableState};
 use gpui_kit::component::{ActiveTheme as _, Theme, ThemeMode};
@@ -22,6 +23,7 @@ pub struct KuraApp {
     pub(super) workspaces: WorkspaceManager,
     pub(super) workspace_editor: Option<WorkspaceNameEditor>,
     pub(super) sidebar: SidebarState,
+    pub(super) sidebar_scroll: SidebarScrollHandles,
     pub(super) tab_bar_scroll: ScrollHandle,
     pub(super) file_table: Entity<TableState<FileTableDelegate>>,
     pub(super) folder_tree: Entity<FolderTreePanel>,
@@ -248,6 +250,7 @@ impl KuraApp {
             workspaces,
             workspace_editor: None,
             sidebar,
+            sidebar_scroll: SidebarScrollHandles::default(),
             tab_bar_scroll: ScrollHandle::new(),
             file_table,
             folder_tree,

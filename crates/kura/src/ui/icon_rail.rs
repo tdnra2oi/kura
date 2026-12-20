@@ -31,6 +31,7 @@ impl KuraApp {
         div()
             .id("icon-rail")
             .test_support()
+            .flex_shrink_0()
             .w(px(ICON_RAIL_WIDTH))
             .h_full()
             .py_2()

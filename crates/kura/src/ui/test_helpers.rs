@@ -170,6 +170,20 @@ pub(super) fn open_test_app_with_session(
     OpenedFiles,
     VisualTestContext,
 ) {
+    open_test_app_with_session_and_size(cx, session, drives, size(px(1180.0), px(760.0)))
+}
+
+pub(super) fn open_test_app_with_session_and_size(
+    cx: &mut TestAppContext,
+    session: SessionData,
+    drives: Vec<PathBuf>,
+    window_size: Size<Pixels>,
+) -> (
+    Entity<KuraApp>,
+    SavedSessions,
+    OpenedFiles,
+    VisualTestContext,
+) {
     cx.update(gpui_kit::init);
     let saved_sessions: Rc<RefCell<Vec<SessionData>>> = Rc::new(RefCell::new(Vec::new()));
     let saved_sessions_for_closure = Rc::clone(&saved_sessions);
@@ -178,7 +192,7 @@ pub(super) fn open_test_app_with_session(
     let app_slot: Rc<RefCell<Option<Entity<KuraApp>>>> = Rc::new(RefCell::new(None));
     let app_slot_for_closure = Rc::clone(&app_slot);
 
-    let window = cx.open_window(size(px(1180.0), px(760.0)), move |window, cx| {
+    let window = cx.open_window(window_size, move |window, cx| {
         let view = cx.new(|cx| {
             KuraApp::new_for_test_with_session(
                 session,
