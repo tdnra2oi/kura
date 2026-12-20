@@ -6,6 +6,7 @@ on:
     paths:
       - 'Cargo.toml'
       - 'Cargo.lock'
+      - 'clippy.toml'
       - 'crates/**'
       - 'assets/**'
       - '.cargo/**'
@@ -16,6 +17,7 @@ on:
     paths:
       - 'Cargo.toml'
       - 'Cargo.lock'
+      - 'clippy.toml'
       - 'crates/**'
       - 'assets/**'
       - '.cargo/**'

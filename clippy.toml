@@ -1,0 +1,4 @@
+disallowed-methods = [
+  { path = "scheduler::executor::Task::detach", reason = "Use detach_and_log_err(cx) for fallible tasks, or annotate infallible tasks with #[expect(clippy::disallowed_methods, reason = \"...\")]" },
+  { path = "scheduler::executor::FallibleTask::detach", reason = "Handle or log fallible task errors instead of detaching silently, or annotate with #[expect(clippy::disallowed_methods, reason = \"...\")]" },
+]

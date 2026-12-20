@@ -143,6 +143,10 @@ fn install_panic_hook(log_dir: Option<PathBuf>) {
         // Best-effort synchronous append ensures panic details reach disk even on
         // FFI or abort termination where the non_blocking worker thread cannot flush.
         if let Some(dir) = log_dir.as_deref() {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "best-effort write inside panic hook"
+            )]
             let _ = append_panic_record_to_dir(
                 dir,
                 Utc::now(),
@@ -222,7 +226,9 @@ mod tests {
                 id,
                 name
             ));
-            let _ = fs::remove_dir_all(&path);
+            if path.exists() {
+                fs::remove_dir_all(&path).expect("failed to clean stale temp test dir");
+            }
             fs::create_dir_all(&path).expect("failed to create temp test dir");
             Self(path)
         }
@@ -234,6 +240,10 @@ mod tests {
 
     impl Drop for TempTestDir {
         fn drop(&mut self) {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "best-effort cleanup in test fixture Drop"
+            )]
             let _ = fs::remove_dir_all(&self.0);
         }
     }

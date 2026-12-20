@@ -457,7 +457,9 @@ mod tests {
                 id,
                 name
             ));
-            let _ = fs::remove_dir_all(&path);
+            if path.exists() {
+                fs::remove_dir_all(&path).expect("failed to clean stale temp test dir");
+            }
             fs::create_dir_all(&path).expect("failed to create temp test dir");
             Self(path)
         }
@@ -469,6 +471,10 @@ mod tests {
 
     impl Drop for TempTestDir {
         fn drop(&mut self) {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "best-effort cleanup in test fixture Drop"
+            )]
             let _ = fs::remove_dir_all(&self.0);
         }
     }
