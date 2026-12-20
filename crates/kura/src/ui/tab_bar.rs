@@ -11,7 +11,6 @@ use gpui_kit::{
     TestSupportExt as _, div, px,
 };
 use kura_core::model::{Tab, TabId};
-use std::path::PathBuf;
 
 /// Outer height of the horizontal tab bar (4px top breathing room + 30px tab height).
 pub(super) const TAB_BAR_HEIGHT: f32 = 34.0;
@@ -22,15 +21,10 @@ const TAB_MAX_WIDTH: f32 = 200.0;
 
 impl KuraApp {
     pub(super) fn render_tab_bar(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let tabs = self.workspaces.tabs();
+        let tabs = self.workspaces().tabs();
         let tab_count = tabs.len();
-        let active_id = self.workspaces.active_tab_id();
+        let active_id = self.workspaces().active_tab_id();
         let can_close = tab_count > 1;
-        let current_path = self
-            .workspaces
-            .active_tab()
-            .map(|t| t.current_path.clone())
-            .unwrap_or_else(|| PathBuf::from("C:\\"));
 
         let tab_elements: Vec<AnyElement> = tabs
             .iter()
@@ -61,9 +55,8 @@ impl KuraApp {
                 section_header_icon_button("new-tab-btn", cx)
                     .aria_label("New tab")
                     .test_support()
-                    .on_click(cx.listener(move |this, _ev, _win, cx| {
-                        this.workspaces.open_new_tab(current_path.clone());
-                        this.persist_and_refresh(true, cx);
+                    .on_click(cx.listener(|this, _ev, _win, cx| {
+                        this.open_new_tab(cx);
                     }))
                     .child(ui_icon(IconName::Plus, Size::Small)),
             );
@@ -156,17 +149,11 @@ impl KuraApp {
             .child(all_tabs_menu)
     }
 
-    /// Switches focus to `tab_id`, persists the session, and reloads the active directory.
-    pub(super) fn select_tab(&mut self, tab_id: TabId, cx: &mut Context<Self>) {
-        self.workspaces.select_tab(tab_id);
-        self.persist_and_refresh(true, cx);
-    }
-
     /// Scrolls the horizontal tab strip so the currently active tab stays visible.
     pub(super) fn scroll_active_tab_into_view(&self) {
-        let active_id = self.workspaces.active_tab_id();
+        let active_id = self.workspaces().active_tab_id();
         if let Some(ix) = self
-            .workspaces
+            .workspaces()
             .tabs()
             .iter()
             .position(|tab| tab.id == active_id)
@@ -271,9 +258,7 @@ impl KuraApp {
                     })
                     .on_click(cx.listener(move |this, _ev, _win, cx| {
                         cx.stop_propagation();
-                        if this.workspaces.close_tab(tab_id) {
-                            this.persist_and_refresh(true, cx);
-                        }
+                        this.close_tab(tab_id, cx);
                     }))
                     .child(ui_icon(IconName::Close, Size::XSmall)),
             );
@@ -374,7 +359,7 @@ mod tests {
         let (app, saved_sessions, opened_files, mut vcx) = open_test_app_with_workspace(cx, ws);
 
         let (tab_a_id, tab_b_id) = vcx.update(|_window, cx| {
-            let tabs = app.read(cx).workspaces.tabs();
+            let tabs = app.read(cx).workspaces().tabs();
             (tabs[0].id, tabs[1].id)
         });
 
@@ -390,7 +375,7 @@ mod tests {
             // Click inactive tab_b -> activates tab_b and reloads directory
             window.click(("tab-item", tab_b_id.0), cx);
             window.render_frame(cx);
-            assert_eq!(app.read(cx).workspaces.active_tab_id(), tab_b_id);
+            assert_eq!(app.read(cx).workspaces().active_tab_id(), tab_b_id);
             assert_eq!(app.read(cx).file_table.read(cx).delegate().entries_len(), 1);
             assert_eq!(window.find(("tab-item", tab_b_id.0)).selected(), Some(true));
 
@@ -399,9 +384,9 @@ mod tests {
             window.render_frame(cx);
 
             let app_ref = app.read(cx);
-            assert_eq!(app_ref.workspaces.tab_count(), 1);
-            assert_eq!(app_ref.workspaces.active_tab_id(), tab_b_id);
-            assert!(app_ref.workspaces.is_bookmarked(dir_a.path()));
+            assert_eq!(app_ref.workspaces().tab_count(), 1);
+            assert_eq!(app_ref.workspaces().active_tab_id(), tab_b_id);
+            assert!(app_ref.workspaces().is_bookmarked(dir_a.path()));
             assert!(window.try_find(("tab-close", tab_b_id.0)).is_none());
             assert_eq!(saved_sessions.borrow().len(), 2);
             assert_eq!(saved_sessions.borrow()[1].workspaces[0].tabs.len(), 1);
@@ -423,13 +408,13 @@ mod tests {
             window.render_frame(cx);
 
             let app_ref = app.read(cx);
-            assert_eq!(app_ref.workspaces.tab_count(), 2);
+            assert_eq!(app_ref.workspaces().tab_count(), 2);
             assert!(paths_equal(
-                &app_ref.workspaces.tabs()[0].current_path,
+                &app_ref.workspaces().tabs()[0].current_path,
                 dir_a.path()
             ));
             assert!(paths_equal(
-                &app_ref.workspaces.tabs()[1].current_path,
+                &app_ref.workspaces().tabs()[1].current_path,
                 dir_a.path()
             ));
             assert_eq!(saved_sessions.borrow().len(), 1);
@@ -448,7 +433,7 @@ mod tests {
         );
 
         let (tab_a_id, tab_b_id) = vcx.update(|_window, cx| {
-            let tabs = app.read(cx).workspaces.tabs();
+            let tabs = app.read(cx).workspaces().tabs();
             (tabs[0].id, tabs[1].id)
         });
 
@@ -469,15 +454,15 @@ mod tests {
             // Switch tabs and open a new tab while sidebar stays collapsed.
             window.click(("tab-item", tab_b_id.0), cx);
             window.render_frame(cx);
-            assert_eq!(app.read(cx).workspaces.active_tab_id(), tab_b_id);
+            assert_eq!(app.read(cx).workspaces().active_tab_id(), tab_b_id);
 
             window.click("new-tab-btn", cx);
             window.render_frame(cx);
-            assert_eq!(app.read(cx).workspaces.tab_count(), 3);
+            assert_eq!(app.read(cx).workspaces().tab_count(), 3);
 
             window.click(("tab-close", tab_a_id.0), cx);
             window.render_frame(cx);
-            assert_eq!(app.read(cx).workspaces.tab_count(), 2);
+            assert_eq!(app.read(cx).workspaces().tab_count(), 2);
             assert_eq!(saved_sessions.borrow().len(), 4);
             assert!(opened_files.borrow().is_empty());
         });
@@ -496,7 +481,7 @@ mod tests {
             Vec::new(),
         );
         let (id1, id2) = vcx2.update(|_window, cx| {
-            let tabs = app2.read(cx).workspaces.tabs();
+            let tabs = app2.read(cx).workspaces().tabs();
             (tabs[0].id, tabs[1].id)
         });
         vcx2.update(|window, _cx| {
@@ -526,7 +511,7 @@ mod tests {
             open_test_app_with_session(cx, session_with_tabs(&six_paths, 0), Vec::new());
         let six_ids: Vec<_> = vcx6.update(|_window, cx| {
             app6.read(cx)
-                .workspaces
+                .workspaces()
                 .tabs()
                 .iter()
                 .map(|t| t.id)
@@ -566,7 +551,7 @@ mod tests {
         let (app12, saved12, opened12, mut vcx12) =
             open_test_app_with_session(cx, session_with_tabs(&twelve_paths, 0), Vec::new());
         let (first_id, last_id) = vcx12.update(|_window, cx| {
-            let tabs = app12.read(cx).workspaces.tabs();
+            let tabs = app12.read(cx).workspaces().tabs();
             (tabs[0].id, tabs[11].id)
         });
         vcx12.update(|window, cx| {
@@ -601,8 +586,8 @@ mod tests {
             // Clicking + Tab creates and scrolls the new active tab into view.
             window.click("new-tab-btn", cx);
             window.render_frame(cx);
-            let created_id = app12.read(cx).workspaces.active_tab_id();
-            assert_eq!(app12.read(cx).workspaces.tab_count(), 13);
+            let created_id = app12.read(cx).workspaces().active_tab_id();
+            assert_eq!(app12.read(cx).workspaces().tab_count(), 13);
             let created_bounds = window.find(("tab-item", created_id.0)).bounds();
             assert!(
                 created_bounds.right() <= viewport_bounds.right() + px(2.0),
@@ -623,7 +608,7 @@ mod tests {
             session_with_tabs(&[dir_a.path(), dir_b.path()], 0),
             Vec::new(),
         );
-        let tab_b_id = vcx.update(|_window, cx| app.read(cx).workspaces.tabs()[1].id);
+        let tab_b_id = vcx.update(|_window, cx| app.read(cx).workspaces().tabs()[1].id);
 
         vcx.update(|window, cx| {
             window.click("tab-bar-menu", cx);
@@ -637,7 +622,7 @@ mod tests {
         });
         vcx.update(|window, cx| {
             window.render_frame(cx);
-            assert_eq!(app.read(cx).workspaces.active_tab_id(), tab_b_id);
+            assert_eq!(app.read(cx).workspaces().active_tab_id(), tab_b_id);
             assert_eq!(saved_sessions.borrow().len(), 1);
             assert!(opened_files.borrow().is_empty());
         });
@@ -653,7 +638,7 @@ mod tests {
             Vec::new(),
         );
         let (tab_a_id, tab_b_id) = vcx.update(|_window, cx| {
-            let tabs = app.read(cx).workspaces.tabs();
+            let tabs = app.read(cx).workspaces().tabs();
             (tabs[0].id, tabs[1].id)
         });
 

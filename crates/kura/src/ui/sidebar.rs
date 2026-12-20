@@ -72,7 +72,7 @@ impl KuraApp {
         let show_drives = self.sidebar.is_visible(SidebarSection::Drives);
 
         let bookmark_items: Vec<AnyElement> = if show_bookmarks {
-            self.workspaces
+            self.workspaces()
                 .bookmarks()
                 .iter()
                 .enumerate()
@@ -92,8 +92,7 @@ impl KuraApp {
                     chip_button(("drive-chip", ix), cx)
                         .test_support()
                         .on_click(cx.listener(move |this, _ev, _win, cx| {
-                            this.workspaces.open_or_focus_path(target.clone());
-                            this.persist_and_refresh(true, cx);
+                            this.open_or_focus_path(target.clone(), cx);
                         }))
                         .child(ui_icon(IconName::HardDrive, Size::XSmall))
                         .child(label)
@@ -353,8 +352,7 @@ impl KuraApp {
             .justify_between()
             .gap_1()
             .on_click(cx.listener(move |this, _ev, _win, cx| {
-                this.workspaces.open_or_focus_path(target.clone());
-                this.persist_and_refresh(true, cx);
+                this.open_or_focus_path(target.clone(), cx);
             }))
             .child(
                 div()
@@ -382,9 +380,7 @@ impl KuraApp {
                     })
                     .on_click(cx.listener(move |this, _ev, _win, cx| {
                         cx.stop_propagation();
-                        if this.workspaces.remove_bookmark(&remove_target) {
-                            this.persist_and_refresh(false, cx);
-                        }
+                        this.remove_bookmark(&remove_target, cx);
                     }))
                     .child(ui_icon(IconName::Close, Size::XSmall)),
             )
@@ -499,7 +495,7 @@ mod tests {
     use kura_core::session::{
         DEFAULT_WORKSPACE_NAME, PersistedTab, PersistedWorkspace, SessionData,
     };
-    use kura_core::sidebar::{SidebarState, SidebarVisibility};
+    use kura_core::sidebar::{SidebarSection, SidebarState, SidebarVisibility};
     use std::fs;
     use std::path::PathBuf;
 
@@ -521,14 +517,14 @@ mod tests {
             window.render_frame(cx);
 
             let app_ref = app.read(cx);
-            assert_eq!(app_ref.workspaces.tab_count(), 2);
+            assert_eq!(app_ref.workspaces().tab_count(), 2);
             assert!(paths_equal(
-                &app_ref.workspaces.tabs()[0].current_path,
+                &app_ref.workspaces().tabs()[0].current_path,
                 dir_a.path()
             ));
             assert!(paths_equal(
                 &app_ref
-                    .workspaces
+                    .workspaces()
                     .active_tab()
                     .expect("active tab")
                     .current_path,
@@ -540,21 +536,21 @@ mod tests {
         });
 
         // Switch back to Tab 1, then click the same bookmark -> focuses Tab 2 without duplicating
-        let tab_a_id = vcx.update(|_window, cx| app.read(cx).workspaces.tabs()[0].id);
-        let tab_b_id = vcx.update(|_window, cx| app.read(cx).workspaces.tabs()[1].id);
+        let tab_a_id = vcx.update(|_window, cx| app.read(cx).workspaces().tabs()[0].id);
+        let tab_b_id = vcx.update(|_window, cx| app.read(cx).workspaces().tabs()[1].id);
         vcx.update(|window, cx| {
             window.click(("tab-item", tab_a_id.0), cx);
             window.render_frame(cx);
-            assert_eq!(app.read(cx).workspaces.active_tab_id(), tab_a_id);
+            assert_eq!(app.read(cx).workspaces().active_tab_id(), tab_a_id);
 
             window.click(("bookmark-item", 0usize), cx);
             window.render_frame(cx);
 
             let app_ref = app.read(cx);
-            assert_eq!(app_ref.workspaces.tab_count(), 2);
-            assert_eq!(app_ref.workspaces.active_tab_id(), tab_b_id);
+            assert_eq!(app_ref.workspaces().tab_count(), 2);
+            assert_eq!(app_ref.workspaces().active_tab_id(), tab_b_id);
             assert!(paths_equal(
-                &app_ref.workspaces.tabs()[0].current_path,
+                &app_ref.workspaces().tabs()[0].current_path,
                 dir_a.path()
             ));
             assert!(opened_files.borrow().is_empty());
@@ -577,15 +573,15 @@ mod tests {
             window.render_frame(cx);
 
             let app_ref = app.read(cx);
-            assert_eq!(app_ref.workspaces.bookmarks().len(), 1);
+            assert_eq!(app_ref.workspaces().bookmarks().len(), 1);
             assert!(paths_equal(
-                &app_ref.workspaces.bookmarks()[0],
+                &app_ref.workspaces().bookmarks()[0],
                 dir_a.path()
             ));
-            assert_eq!(app_ref.workspaces.tab_count(), 1);
+            assert_eq!(app_ref.workspaces().tab_count(), 1);
             assert!(paths_equal(
                 &app_ref
-                    .workspaces
+                    .workspaces()
                     .active_tab()
                     .expect("active tab")
                     .current_path,
@@ -599,11 +595,11 @@ mod tests {
             window.render_frame(cx);
 
             let app_ref = app.read(cx);
-            assert!(app_ref.workspaces.bookmarks().is_empty());
-            assert_eq!(app_ref.workspaces.tab_count(), 1);
+            assert!(app_ref.workspaces().bookmarks().is_empty());
+            assert_eq!(app_ref.workspaces().tab_count(), 1);
             assert!(paths_equal(
                 &app_ref
-                    .workspaces
+                    .workspaces()
                     .active_tab()
                     .expect("active tab")
                     .current_path,
@@ -840,12 +836,9 @@ mod tests {
         SessionData {
             workspaces,
             active_workspace_index: 0,
-            sidebar: SidebarState::new(SidebarVisibility {
-                workspaces: true,
-                bookmarks: true,
-                folders: folders_visible,
-                drives: true,
-            }),
+            sidebar: SidebarState::new(
+                SidebarVisibility::default().with_visible(SidebarSection::Folders, folders_visible),
+            ),
         }
     }
 
@@ -1061,7 +1054,7 @@ mod tests {
             );
 
             // Scroll Workspaces all the way down and select the last workspace.
-            let last_ws_id = app.read(cx).workspaces.workspaces()[19].id();
+            let last_ws_id = app.read(cx).workspaces().workspaces()[19].id();
             window.scroll(
                 "sidebar-workspaces-list",
                 ScrollDelta::Lines(point(0.0, -60.0)),
@@ -1085,7 +1078,7 @@ mod tests {
 
             window.click(("workspace-item", last_ws_id.0), cx);
             window.render_frame(cx);
-            assert_eq!(app.read(cx).workspaces.active_workspace_id(), last_ws_id);
+            assert_eq!(app.read(cx).workspaces().active_workspace_id(), last_ws_id);
             let bm_offset_after_ws_switch =
                 f32::from(app.read(cx).sidebar_scroll.bookmarks().offset().y);
             assert!(
@@ -1119,7 +1112,7 @@ mod tests {
             window.render_frame(cx);
             let active_path = app
                 .read(cx)
-                .workspaces
+                .workspaces()
                 .active_tab()
                 .expect("active tab")
                 .current_path
@@ -1168,7 +1161,7 @@ mod tests {
             window.render_frame(cx);
             let active_after_tree = app
                 .read(cx)
-                .workspaces
+                .workspaces()
                 .active_tab()
                 .expect("active tab")
                 .current_path
@@ -1310,7 +1303,7 @@ mod tests {
         vcx.update(|window, cx| {
             window.click("new-workspace-btn", cx);
             window.render_frame(cx);
-            let new_ws_id = app.read(cx).workspaces.active_workspace_id();
+            let new_ws_id = app.read(cx).workspaces().active_workspace_id();
             let vp_bounds = window.find("sidebar-workspaces-viewport").bounds();
             let rename_bounds = window.find(("workspace-rename-row", new_ws_id.0)).bounds();
             assert!(
@@ -1323,13 +1316,16 @@ mod tests {
         });
         vcx.update(|window, cx| {
             window.render_frame(cx);
-            assert_eq!(app.read(cx).workspaces.active_workspace().name(), "Created");
+            assert_eq!(
+                app.read(cx).workspaces().active_workspace().name(),
+                "Created"
+            );
 
             // 2. Adding a bookmark from the toolbar scrolls the Bookmarks list to the new item.
             window.click("toolbar-bookmark", cx);
             window.render_frame(cx);
             let bm_vp = window.find("sidebar-bookmarks-viewport").bounds();
-            let last_bm_ix = app.read(cx).workspaces.bookmarks().len() - 1;
+            let last_bm_ix = app.read(cx).workspaces().bookmarks().len() - 1;
             let last_bm_bounds = window.find(("bookmark-item", last_bm_ix)).bounds();
             assert!(
                 last_bm_bounds.bottom() <= bm_vp.bottom() + px(1.0)
@@ -1338,7 +1334,7 @@ mod tests {
             );
 
             // 3. Deleting the active workspace resets Bookmarks scroll offset to 0.
-            let active_ws_id = app.read(cx).workspaces.active_workspace_id();
+            let active_ws_id = app.read(cx).workspaces().active_workspace_id();
             window.click(("workspace-delete", active_ws_id.0), cx);
             window.render_frame(cx);
             let bm_offset = f32::from(app.read(cx).sidebar_scroll.bookmarks().offset().y);

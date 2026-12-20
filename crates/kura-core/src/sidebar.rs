@@ -33,6 +33,16 @@ pub struct SidebarVisibility {
 }
 
 impl SidebarVisibility {
+    /// Returns a visibility configuration with all sections visible.
+    pub const fn all_visible() -> Self {
+        Self {
+            workspaces: true,
+            bookmarks: true,
+            folders: true,
+            drives: true,
+        }
+    }
+
     /// Returns a visibility configuration with all sections hidden.
     pub const fn all_hidden() -> Self {
         Self {
@@ -41,6 +51,27 @@ impl SidebarVisibility {
             folders: false,
             drives: false,
         }
+    }
+
+    /// Returns a copy with `section` set to `visible`.
+    pub const fn with_visible(mut self, section: SidebarSection, visible: bool) -> Self {
+        match section {
+            SidebarSection::Workspaces => self.workspaces = visible,
+            SidebarSection::Bookmarks => self.bookmarks = visible,
+            SidebarSection::Folders => self.folders = visible,
+            SidebarSection::Drives => self.drives = visible,
+        }
+        self
+    }
+
+    /// Returns a copy with `section` visible.
+    pub const fn with(self, section: SidebarSection) -> Self {
+        self.with_visible(section, true)
+    }
+
+    /// Returns a copy with `section` hidden.
+    pub const fn without(self, section: SidebarSection) -> Self {
+        self.with_visible(section, false)
     }
 
     /// Returns whether `section` is currently visible.
@@ -71,12 +102,7 @@ impl SidebarVisibility {
 
 impl Default for SidebarVisibility {
     fn default() -> Self {
-        Self {
-            workspaces: true,
-            bookmarks: true,
-            folders: true,
-            drives: true,
-        }
+        Self::all_visible()
     }
 }
 
@@ -193,6 +219,37 @@ mod tests {
         for section in SidebarSection::ALL {
             assert!(state.is_visible(section));
         }
+    }
+
+    #[test]
+    fn visibility_builders_configure_sections_independently() {
+        assert_eq!(
+            SidebarVisibility::all_visible(),
+            SidebarVisibility::default()
+        );
+
+        let hidden_two = SidebarVisibility::default()
+            .without(SidebarSection::Bookmarks)
+            .without(SidebarSection::Drives);
+        assert!(hidden_two.is_visible(SidebarSection::Workspaces));
+        assert!(!hidden_two.is_visible(SidebarSection::Bookmarks));
+        assert!(hidden_two.is_visible(SidebarSection::Folders));
+        assert!(!hidden_two.is_visible(SidebarSection::Drives));
+
+        let shown_one = SidebarVisibility::all_hidden().with(SidebarSection::Folders);
+        assert!(!shown_one.is_visible(SidebarSection::Workspaces));
+        assert!(!shown_one.is_visible(SidebarSection::Bookmarks));
+        assert!(shown_one.is_visible(SidebarSection::Folders));
+        assert!(!shown_one.is_visible(SidebarSection::Drives));
+
+        let toggled = SidebarVisibility::all_visible()
+            .with_visible(SidebarSection::Workspaces, false)
+            .with_visible(SidebarSection::Workspaces, true)
+            .with_visible(SidebarSection::Folders, false);
+        assert!(toggled.is_visible(SidebarSection::Workspaces));
+        assert!(!toggled.is_visible(SidebarSection::Folders));
+        assert!(toggled.is_visible(SidebarSection::Bookmarks));
+        assert!(toggled.is_visible(SidebarSection::Drives));
     }
 
     #[test]

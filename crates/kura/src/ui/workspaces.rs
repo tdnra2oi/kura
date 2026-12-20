@@ -12,7 +12,6 @@ use gpui_kit::{
     Window, div,
 };
 use kura_core::model::WorkspaceId;
-use kura_core::session::default_initial_path;
 use kura_core::sidebar::SidebarSection;
 use kura_core::workspace::Workspace;
 
@@ -26,14 +25,24 @@ pub(super) struct WorkspaceNameEditor {
     _subscription: Subscription,
 }
 
+impl WorkspaceNameEditor {
+    pub(super) fn workspace_id(&self) -> WorkspaceId {
+        self.workspace_id
+    }
+
+    pub(super) fn value(&self, cx: &App) -> String {
+        self.input.read(cx).value().to_string()
+    }
+}
+
 impl KuraApp {
     pub(super) fn render_workspaces_section(
         &self,
         max_height_ratio: Option<f32>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let can_delete = self.workspaces.workspace_count() > 1;
-        let active_id = self.workspaces.active_workspace_id();
+        let can_delete = self.workspaces().workspace_count() > 1;
+        let active_id = self.workspaces().active_workspace_id();
 
         let new_workspace_btn = section_header_icon_button("new-workspace-btn", cx)
             .aria_label("New workspace")
@@ -45,7 +54,7 @@ impl KuraApp {
             .into_any_element();
 
         let workspace_items: Vec<AnyElement> = self
-            .workspaces
+            .workspaces()
             .workspaces()
             .iter()
             .map(|ws| self.render_workspace_row(ws, ws.id() == active_id, can_delete, cx))
@@ -76,49 +85,18 @@ impl KuraApp {
             .into_any_element()
     }
 
-    pub(super) fn select_workspace(&mut self, id: WorkspaceId, cx: &mut Context<Self>) {
-        let renamed = self.commit_workspace_rename_value(cx);
-        let switched = self.workspaces.select_workspace(id);
-        if switched {
-            self.sidebar_scroll.reset_bookmarks();
-        }
-        if switched || renamed {
-            self.persist_and_refresh(switched, cx);
-        } else {
-            cx.notify();
-        }
-    }
-
-    pub(super) fn create_new_workspace(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.commit_workspace_rename_value(cx);
-        let initial_path = self
-            .workspaces
-            .active_tab()
-            .map(|t| t.current_path.clone())
-            .unwrap_or_else(default_initial_path);
-        let id = self.workspaces.create_workspace(None, initial_path);
-        self.persist_and_refresh(true, cx);
-        self.start_workspace_rename(id, window, cx);
-        self.sidebar_scroll.reset_bookmarks();
-        // Scroll to the bottom after starting rename so the input row and bottom padding stay visible.
-        self.sidebar_scroll.scroll_workspaces_to_bottom();
-    }
-
     pub(super) fn start_workspace_rename(
         &mut self,
         id: WorkspaceId,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let renamed_prev = self.commit_workspace_rename_value(cx);
+        self.commit_workspace_rename(cx);
         let Some(current_name) = self
-            .workspaces
+            .workspaces()
             .workspace(id)
             .map(|ws| ws.name().to_string())
         else {
-            if renamed_prev {
-                self.persist_and_refresh(false, cx);
-            }
             return;
         };
 
@@ -136,70 +114,14 @@ impl KuraApp {
             _subscription: subscription,
         });
         if let Some(ix) = self
-            .workspaces
+            .workspaces()
             .workspaces()
             .iter()
             .position(|ws| ws.id() == id)
         {
             self.sidebar_scroll.scroll_workspace_into_view(ix);
         }
-        if renamed_prev {
-            self.persist_and_refresh(false, cx);
-        } else {
-            cx.notify();
-        }
-    }
-
-    pub(super) fn delete_workspace(&mut self, id: WorkspaceId, cx: &mut Context<Self>) {
-        let was_editing_target = self
-            .workspace_editor
-            .as_ref()
-            .is_some_and(|editor| editor.workspace_id == id);
-        let renamed_other = if was_editing_target {
-            self.workspace_editor = None;
-            false
-        } else {
-            self.commit_workspace_rename_value(cx)
-        };
-
-        let deleted = self.workspaces.delete_workspace(id);
-        if deleted {
-            self.sidebar_scroll.reset_bookmarks();
-            let active_id = self.workspaces.active_workspace_id();
-            if let Some(ix) = self
-                .workspaces
-                .workspaces()
-                .iter()
-                .position(|ws| ws.id() == active_id)
-            {
-                self.sidebar_scroll.scroll_workspace_into_view(ix);
-            }
-        }
-        if deleted || renamed_other {
-            self.persist_and_refresh(deleted, cx);
-        } else if was_editing_target {
-            cx.notify();
-        }
-    }
-
-    pub(super) fn commit_workspace_rename_value(&mut self, cx: &App) -> bool {
-        let Some(editor) = self.workspace_editor.take() else {
-            return false;
-        };
-        let next_name = editor.input.read(cx).value().to_string();
-        self.workspaces
-            .rename_workspace(editor.workspace_id, next_name)
-    }
-
-    fn commit_workspace_rename(&mut self, cx: &mut Context<Self>) {
-        if self.workspace_editor.is_none() {
-            return;
-        }
-        if self.commit_workspace_rename_value(cx) {
-            self.persist_and_refresh(false, cx);
-        } else {
-            cx.notify();
-        }
+        cx.notify();
     }
 
     fn cancel_workspace_rename(&mut self, cx: &mut Context<Self>) {
@@ -425,7 +347,7 @@ mod tests {
             open_test_app_with_session(cx, session, Vec::new());
 
         let (ws1_id, ws2_id) = vcx.update(|_window, cx| {
-            let list = app.read(cx).workspaces.workspaces();
+            let list = app.read(cx).workspaces().workspaces();
             (list[0].id(), list[1].id())
         });
 
@@ -445,7 +367,7 @@ mod tests {
             window.render_frame(cx);
 
             let app_ref = app.read(cx);
-            let active = app_ref.workspaces.active_tab().expect("ws1 active tab");
+            let active = app_ref.workspaces().active_tab().expect("ws1 active tab");
             assert!(paths_equal(&active.current_path, &dir_a_sub));
             assert_eq!(active.back_stack.len(), 1);
             assert_eq!(active.forward_stack.len(), 1);
@@ -455,16 +377,16 @@ mod tests {
             window.render_frame(cx);
 
             let app_ref = app.read(cx);
-            assert_eq!(app_ref.workspaces.active_workspace_id(), ws2_id);
-            assert_eq!(app_ref.workspaces.bookmarks().len(), 1);
+            assert_eq!(app_ref.workspaces().active_workspace_id(), ws2_id);
+            assert_eq!(app_ref.workspaces().bookmarks().len(), 1);
             assert!(paths_equal(
-                &app_ref.workspaces.bookmarks()[0],
+                &app_ref.workspaces().bookmarks()[0],
                 dir_b.path()
             ));
-            assert_eq!(app_ref.workspaces.tab_count(), 1);
+            assert_eq!(app_ref.workspaces().tab_count(), 1);
             assert!(paths_equal(
                 &app_ref
-                    .workspaces
+                    .workspaces()
                     .active_tab()
                     .expect("ws2 tab")
                     .current_path,
@@ -487,13 +409,13 @@ mod tests {
             window.render_frame(cx);
 
             let app_ref = app.read(cx);
-            assert_eq!(app_ref.workspaces.active_workspace_id(), ws1_id);
-            let restored = app_ref.workspaces.active_tab().expect("ws1 restored tab");
+            assert_eq!(app_ref.workspaces().active_workspace_id(), ws1_id);
+            let restored = app_ref.workspaces().active_tab().expect("ws1 restored tab");
             assert!(paths_equal(&restored.current_path, &dir_a_sub));
             assert_eq!(restored.back_stack.len(), 1);
             assert_eq!(restored.forward_stack.len(), 1);
             assert!(paths_equal(
-                &app_ref.workspaces.bookmarks()[0],
+                &app_ref.workspaces().bookmarks()[0],
                 dir_a.path()
             ));
             assert_eq!(app_ref.file_table.read(cx).delegate().entries_len(), 2);
@@ -524,17 +446,17 @@ mod tests {
             window.click("new-workspace-btn", cx);
             window.render_frame(cx);
 
-            let ws2_id = app.read(cx).workspaces.active_workspace_id();
-            assert_eq!(app.read(cx).workspaces.workspace_count(), 2);
+            let ws2_id = app.read(cx).workspaces().active_workspace_id();
+            assert_eq!(app.read(cx).workspaces().workspace_count(), 2);
             assert_eq!(
-                app.read(cx).workspaces.active_workspace().name(),
+                app.read(cx).workspaces().active_workspace().name(),
                 "Workspace 2"
             );
-            assert!(app.read(cx).workspaces.bookmarks().is_empty());
-            assert_eq!(app.read(cx).workspaces.tab_count(), 1);
+            assert!(app.read(cx).workspaces().bookmarks().is_empty());
+            assert_eq!(app.read(cx).workspaces().tab_count(), 1);
             assert!(paths_equal(
                 &app.read(cx)
-                    .workspaces
+                    .workspaces()
                     .active_tab()
                     .expect("ws2 tab")
                     .current_path,
@@ -552,7 +474,7 @@ mod tests {
             window.render_frame(cx);
             let app_ref = app.read(cx);
             assert!(app_ref.workspace_editor.is_none());
-            assert_eq!(app_ref.workspaces.active_workspace().name(), "経理・書類");
+            assert_eq!(app_ref.workspaces().active_workspace().name(), "経理・書類");
             assert!(window.find_by_label("経理・書類").visible());
             let last_saved = saved_sessions
                 .borrow()
@@ -584,7 +506,7 @@ mod tests {
             open_test_app_with_session(cx, session, Vec::new());
 
         let (ws1_id, ws2_id) = vcx.update(|_window, cx| {
-            let list = app.read(cx).workspaces.workspaces();
+            let list = app.read(cx).workspaces().workspaces();
             (list[0].id(), list[1].id())
         });
 
@@ -601,7 +523,7 @@ mod tests {
             window.render_frame(cx);
             assert!(app.read(cx).workspace_editor.is_none());
             assert_eq!(
-                app.read(cx).workspaces.workspace(ws1_id).unwrap().name(),
+                app.read(cx).workspaces().workspace(ws1_id).unwrap().name(),
                 "Alpha"
             );
             assert!(saved_sessions.borrow().is_empty());
@@ -620,7 +542,7 @@ mod tests {
             window.render_frame(cx);
             assert!(app.read(cx).workspace_editor.is_none());
             assert_eq!(
-                app.read(cx).workspaces.workspace(ws2_id).unwrap().name(),
+                app.read(cx).workspaces().workspace(ws2_id).unwrap().name(),
                 "Beta"
             );
         });
@@ -635,7 +557,7 @@ mod tests {
         vcx.update(|window, cx| {
             window.render_frame(cx);
             assert_eq!(
-                app.read(cx).workspaces.workspace(ws2_id).unwrap().name(),
+                app.read(cx).workspaces().workspace(ws2_id).unwrap().name(),
                 "Projects"
             );
             assert!(window.find_by_label("Projects").visible());
@@ -681,7 +603,7 @@ mod tests {
             open_test_app_with_session(cx, session, Vec::new());
 
         let (ws1_id, ws2_id, ws3_id) = vcx.update(|_window, cx| {
-            let list = app.read(cx).workspaces.workspaces();
+            let list = app.read(cx).workspaces().workspaces();
             (list[0].id(), list[1].id(), list[2].id())
         });
 
@@ -689,8 +611,8 @@ mod tests {
             // Delete inactive ws1 -> stays on ws3
             window.click(("workspace-delete", ws1_id.0), cx);
             window.render_frame(cx);
-            assert_eq!(app.read(cx).workspaces.workspace_count(), 2);
-            assert_eq!(app.read(cx).workspaces.active_workspace_id(), ws3_id);
+            assert_eq!(app.read(cx).workspaces().workspace_count(), 2);
+            assert_eq!(app.read(cx).workspaces().active_workspace_id(), ws3_id);
             assert_eq!(
                 app.read(cx)
                     .file_table
@@ -705,8 +627,8 @@ mod tests {
             window.click(("workspace-delete", ws3_id.0), cx);
             window.render_frame(cx);
             let app_ref = app.read(cx);
-            assert_eq!(app_ref.workspaces.workspace_count(), 1);
-            assert_eq!(app_ref.workspaces.active_workspace_id(), ws2_id);
+            assert_eq!(app_ref.workspaces().workspace_count(), 1);
+            assert_eq!(app_ref.workspaces().active_workspace_id(), ws2_id);
             assert_eq!(
                 app_ref
                     .file_table
@@ -742,7 +664,7 @@ mod tests {
             open_test_app_with_session(cx, session, vec![shared_drive.path().to_path_buf()]);
 
         let (ws1_id, ws2_id) = vcx.update(|_window, cx| {
-            let list = app.read(cx).workspaces.workspaces();
+            let list = app.read(cx).workspaces().workspaces();
             (list[0].id(), list[1].id())
         });
 
@@ -752,11 +674,17 @@ mod tests {
             window.render_frame(cx);
 
             let app_ref = app.read(cx);
-            assert_eq!(app_ref.workspaces.workspace(ws1_id).unwrap().tab_count(), 2);
-            assert_eq!(app_ref.workspaces.workspace(ws2_id).unwrap().tab_count(), 1);
+            assert_eq!(
+                app_ref.workspaces().workspace(ws1_id).unwrap().tab_count(),
+                2
+            );
+            assert_eq!(
+                app_ref.workspaces().workspace(ws2_id).unwrap().tab_count(),
+                1
+            );
             assert!(paths_equal(
                 &app_ref
-                    .workspaces
+                    .workspaces()
                     .active_tab()
                     .expect("active tab")
                     .current_path,
@@ -767,10 +695,10 @@ mod tests {
             window.click(("workspace-item", ws2_id.0), cx);
             window.render_frame(cx);
             assert!(window.find(("drive-chip", 0usize)).visible());
-            assert_eq!(app.read(cx).workspaces.tab_count(), 1);
+            assert_eq!(app.read(cx).workspaces().tab_count(), 1);
             assert!(paths_equal(
                 &app.read(cx)
-                    .workspaces
+                    .workspaces()
                     .active_tab()
                     .expect("ws2 tab")
                     .current_path,
@@ -794,12 +722,9 @@ mod tests {
                 active_index: 0,
             }],
             active_workspace_index: 0,
-            sidebar: SidebarState::new(SidebarVisibility {
-                workspaces: true,
-                bookmarks: true,
-                folders: true,
-                drives: false,
-            }),
+            sidebar: SidebarState::new(
+                SidebarVisibility::default().without(SidebarSection::Drives),
+            ),
         };
 
         let (app1, saved_sessions_1, opened1, mut vcx1) =
@@ -815,10 +740,8 @@ mod tests {
             window.render_frame(cx);
             // Open dir_b in Docs workspace and bookmark it
             app1.update(cx, |app, cx| {
-                app.workspaces
-                    .open_or_focus_path(dir_b.path().to_path_buf());
-                app.workspaces.add_bookmark(dir_b.path().to_path_buf());
-                app.persist_and_refresh(true, cx);
+                app.open_or_focus_path(dir_b.path().to_path_buf(), cx);
+                app.toggle_active_bookmark(cx);
             });
             window.render_frame(cx);
             assert!(opened1.borrow().is_empty());
@@ -834,16 +757,16 @@ mod tests {
             open_test_app_with_session(cx, saved, Vec::new());
         vcx2.update(|window, cx| {
             let app_ref = app2.read(cx);
-            assert_eq!(app_ref.workspaces.workspace_count(), 2);
-            assert_eq!(app_ref.workspaces.active_workspace().name(), "Docs");
-            assert_eq!(app_ref.workspaces.bookmarks().len(), 1);
+            assert_eq!(app_ref.workspaces().workspace_count(), 2);
+            assert_eq!(app_ref.workspaces().active_workspace().name(), "Docs");
+            assert_eq!(app_ref.workspaces().bookmarks().len(), 1);
             assert!(paths_equal(
-                &app_ref.workspaces.bookmarks()[0],
+                &app_ref.workspaces().bookmarks()[0],
                 dir_b.path()
             ));
             assert!(paths_equal(
                 &app_ref
-                    .workspaces
+                    .workspaces()
                     .active_tab()
                     .expect("active tab")
                     .current_path,
@@ -876,7 +799,7 @@ mod tests {
             open_test_app_with_session(cx, session, Vec::new());
 
         let (ws1_id, ws2_id) = vcx.update(|_window, cx| {
-            let list = app.read(cx).workspaces.workspaces();
+            let list = app.read(cx).workspaces().workspaces();
             (list[0].id(), list[1].id())
         });
 

@@ -501,12 +501,9 @@ mod tests {
                 },
             ],
             active_workspace_index: 1,
-            sidebar: SidebarState::new(SidebarVisibility {
-                workspaces: true,
-                bookmarks: false,
-                folders: true,
-                drives: true,
-            }),
+            sidebar: SidebarState::new(
+                SidebarVisibility::default().without(SidebarSection::Bookmarks),
+            ),
         };
 
         save_session_to(&session_path, &expected).expect("save_session_to should succeed");
@@ -879,12 +876,11 @@ mod tests {
         let temp = TempTestDir::new("sidebar_round_trip");
         let session_path = temp.path().join("session.json");
 
-        let mut partial_sidebar = SidebarState::new(SidebarVisibility {
-            workspaces: true,
-            bookmarks: false,
-            folders: true,
-            drives: false,
-        });
+        let mut partial_sidebar = SidebarState::new(
+            SidebarVisibility::default()
+                .without(SidebarSection::Bookmarks)
+                .without(SidebarSection::Drives),
+        );
         let expected_partial = single_ws_session(
             vec![PathBuf::from("workspace/docs")],
             vec![PersistedTab {

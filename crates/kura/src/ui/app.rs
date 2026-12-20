@@ -9,8 +9,8 @@ use gpui_kit::{
     App, AppContext, Context, Entity, IntoElement, Render, ScrollHandle, Subscription,
     TestSupportExt as _, Window, div,
 };
-use kura_core::model::{FileEntry, available_drives, read_directory};
-use kura_core::session::{SessionData, load_session, save_session};
+use kura_core::model::{FileEntry, TabId, WorkspaceId, available_drives, read_directory};
+use kura_core::session::{SessionData, default_initial_path, load_session, save_session};
 use kura_core::sidebar::{SidebarSection, SidebarState};
 use kura_core::workspace::WorkspaceManager;
 use std::path::{Path, PathBuf};
@@ -20,7 +20,7 @@ type FileOpener = Box<dyn Fn(&Path) -> std::io::Result<()>>;
 
 /// Root GPUI view for Kura's single-window tabbed file explorer.
 pub struct KuraApp {
-    pub(super) workspaces: WorkspaceManager,
+    workspaces: WorkspaceManager,
     pub(super) workspace_editor: Option<WorkspaceNameEditor>,
     pub(super) sidebar: SidebarState,
     pub(super) sidebar_scroll: SidebarScrollHandles,
@@ -104,10 +104,32 @@ impl KuraApp {
         )
     }
 
-    pub(super) fn reload_active_directory(&mut self, cx: &mut Context<Self>) {
-        self.reload_active_file_table(cx);
-        if self.sidebar.is_visible(SidebarSection::Folders) {
-            self.sync_folder_tree_to_active_tab(cx);
+    /// Returns read-only access to the multi-workspace domain state.
+    pub(super) fn workspaces(&self) -> &WorkspaceManager {
+        &self.workspaces
+    }
+
+    pub(super) fn navigate_active(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        if self.workspaces.navigate_active(path) {
+            self.persist_and_refresh(true, cx);
+        }
+    }
+
+    pub(super) fn go_back(&mut self, cx: &mut Context<Self>) {
+        if self.workspaces.go_back() {
+            self.persist_and_refresh(true, cx);
+        }
+    }
+
+    pub(super) fn go_forward(&mut self, cx: &mut Context<Self>) {
+        if self.workspaces.go_forward() {
+            self.persist_and_refresh(true, cx);
+        }
+    }
+
+    pub(super) fn go_up(&mut self, cx: &mut Context<Self>) {
+        if self.workspaces.go_up() {
+            self.persist_and_refresh(true, cx);
         }
     }
 
@@ -125,44 +147,46 @@ impl KuraApp {
         cx.notify();
     }
 
-    fn reload_active_file_table(&mut self, cx: &mut Context<Self>) {
-        let (entries, error_message) = match self.workspaces.active_tab() {
-            None => {
-                tracing::warn!("Attempted to reload directory with no active tab");
-                (Vec::new(), Some("No active tab".to_string()))
-            }
-            Some(tab) => match read_directory(&tab.current_path) {
-                Ok(entries) => {
-                    tracing::debug!(
-                        tab_id = tab.id.0,
-                        path = %tab.current_path.display(),
-                        entry_count = entries.len(),
-                        "Loaded directory"
-                    );
-                    (entries, None)
-                }
-                Err(err) => {
-                    tracing::warn!(tab_id = tab.id.0, error = %err, "Failed to read active directory");
-                    (Vec::new(), Some(err))
-                }
-            },
-        };
-
-        self.file_table.update(cx, |table, cx| {
-            table.delegate_mut().set_data(entries, error_message);
-            table.clear_selection(cx);
-        });
-        self.scroll_active_tab_into_view();
+    pub(super) fn open_or_focus_path(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        self.workspaces.open_or_focus_path(path);
+        self.persist_and_refresh(true, cx);
     }
 
-    pub(super) fn persist_and_refresh(&mut self, reload_dir: bool, cx: &mut Context<Self>) {
-        if let Err(err) = (self.session_saver)(&self.current_session()) {
-            tracing::error!(error = %err, "Failed to save session");
+    pub(super) fn open_new_tab(&mut self, cx: &mut Context<Self>) {
+        let current_path = self
+            .workspaces
+            .active_tab()
+            .map(|t| t.current_path.clone())
+            .unwrap_or_else(default_initial_path);
+        self.workspaces.open_new_tab(current_path);
+        self.persist_and_refresh(true, cx);
+    }
+
+    /// Switches focus to `tab_id`, persists the session, and reloads the active directory.
+    pub(super) fn select_tab(&mut self, tab_id: TabId, cx: &mut Context<Self>) {
+        self.workspaces.select_tab(tab_id);
+        self.persist_and_refresh(true, cx);
+    }
+
+    pub(super) fn close_tab(&mut self, tab_id: TabId, cx: &mut Context<Self>) {
+        if self.workspaces.close_tab(tab_id) {
+            self.persist_and_refresh(true, cx);
         }
-        if reload_dir {
-            self.reload_active_directory(cx);
+    }
+
+    pub(super) fn toggle_active_bookmark(&mut self, cx: &mut Context<Self>) {
+        if let Some(added) = self.workspaces.toggle_active_bookmark() {
+            if added {
+                self.sidebar_scroll.scroll_bookmarks_to_bottom();
+            }
+            self.persist_and_refresh(false, cx);
         }
-        cx.notify();
+    }
+
+    pub(super) fn remove_bookmark(&mut self, path: &Path, cx: &mut Context<Self>) {
+        if self.workspaces.remove_bookmark(path) {
+            self.persist_and_refresh(false, cx);
+        }
     }
 
     pub(super) fn toggle_sidebar_section(
@@ -204,9 +228,131 @@ impl KuraApp {
         self.persist_and_refresh(false, cx);
     }
 
-    pub(super) fn open_folder_in_new_tab(&mut self, path: PathBuf, cx: &mut Context<Self>) {
-        self.workspaces.open_or_focus_path(path);
+    pub(super) fn select_workspace(&mut self, id: WorkspaceId, cx: &mut Context<Self>) {
+        let renamed = self.commit_workspace_rename_value(cx);
+        let switched = self.workspaces.select_workspace(id);
+        if switched {
+            self.sidebar_scroll.reset_bookmarks();
+        }
+        if switched || renamed {
+            self.persist_and_refresh(switched, cx);
+        } else {
+            cx.notify();
+        }
+    }
+
+    pub(super) fn create_new_workspace(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.commit_workspace_rename_value(cx);
+        let initial_path = self
+            .workspaces
+            .active_tab()
+            .map(|t| t.current_path.clone())
+            .unwrap_or_else(default_initial_path);
+        let id = self.workspaces.create_workspace(None, initial_path);
         self.persist_and_refresh(true, cx);
+        self.start_workspace_rename(id, window, cx);
+        self.sidebar_scroll.reset_bookmarks();
+        // Scroll to the bottom after starting rename so the input row and bottom padding stay visible.
+        self.sidebar_scroll.scroll_workspaces_to_bottom();
+    }
+
+    pub(super) fn delete_workspace(&mut self, id: WorkspaceId, cx: &mut Context<Self>) {
+        let was_editing_target = self
+            .workspace_editor
+            .as_ref()
+            .is_some_and(|editor| editor.workspace_id() == id);
+        let renamed_other = if was_editing_target {
+            self.workspace_editor = None;
+            false
+        } else {
+            self.commit_workspace_rename_value(cx)
+        };
+
+        let deleted = self.workspaces.delete_workspace(id);
+        if deleted {
+            self.sidebar_scroll.reset_bookmarks();
+            let active_id = self.workspaces.active_workspace_id();
+            if let Some(ix) = self
+                .workspaces
+                .workspaces()
+                .iter()
+                .position(|ws| ws.id() == active_id)
+            {
+                self.sidebar_scroll.scroll_workspace_into_view(ix);
+            }
+        }
+        if deleted || renamed_other {
+            self.persist_and_refresh(deleted, cx);
+        } else if was_editing_target {
+            cx.notify();
+        }
+    }
+
+    pub(super) fn commit_workspace_rename(&mut self, cx: &mut Context<Self>) {
+        if self.workspace_editor.is_none() {
+            return;
+        }
+        if self.commit_workspace_rename_value(cx) {
+            self.persist_and_refresh(false, cx);
+        } else {
+            cx.notify();
+        }
+    }
+
+    fn commit_workspace_rename_value(&mut self, cx: &App) -> bool {
+        let Some(editor) = self.workspace_editor.take() else {
+            return false;
+        };
+        let next_name = editor.value(cx);
+        self.workspaces
+            .rename_workspace(editor.workspace_id(), next_name)
+    }
+
+    fn reload_active_directory(&mut self, cx: &mut Context<Self>) {
+        self.reload_active_file_table(cx);
+        if self.sidebar.is_visible(SidebarSection::Folders) {
+            self.sync_folder_tree_to_active_tab(cx);
+        }
+    }
+
+    fn reload_active_file_table(&mut self, cx: &mut Context<Self>) {
+        let (entries, error_message) = match self.workspaces.active_tab() {
+            None => {
+                tracing::warn!("Attempted to reload directory with no active tab");
+                (Vec::new(), Some("No active tab".to_string()))
+            }
+            Some(tab) => match read_directory(&tab.current_path) {
+                Ok(entries) => {
+                    tracing::debug!(
+                        tab_id = tab.id.0,
+                        path = %tab.current_path.display(),
+                        entry_count = entries.len(),
+                        "Loaded directory"
+                    );
+                    (entries, None)
+                }
+                Err(err) => {
+                    tracing::warn!(tab_id = tab.id.0, error = %err, "Failed to read active directory");
+                    (Vec::new(), Some(err))
+                }
+            },
+        };
+
+        self.file_table.update(cx, |table, cx| {
+            table.delegate_mut().set_data(entries, error_message);
+            table.clear_selection(cx);
+        });
+        self.scroll_active_tab_into_view();
+    }
+
+    fn persist_and_refresh(&mut self, reload_dir: bool, cx: &mut Context<Self>) {
+        if let Err(err) = (self.session_saver)(&self.current_session()) {
+            tracing::error!(error = %err, "Failed to save session");
+        }
+        if reload_dir {
+            self.reload_active_directory(cx);
+        }
+        cx.notify();
     }
 
     fn current_session(&self) -> SessionData {
@@ -289,9 +435,7 @@ impl KuraApp {
         cx: &mut Context<Self>,
     ) {
         let FolderTreeEvent::Navigate(path) = event;
-        if self.workspaces.navigate_active(path.clone()) {
-            self.persist_and_refresh(true, cx);
-        }
+        self.navigate_active(path.clone(), cx);
     }
 
     fn on_file_table_event(
@@ -310,9 +454,7 @@ impl KuraApp {
 
     fn activate_entry(&mut self, entry: FileEntry, cx: &mut Context<Self>) {
         if entry.is_dir {
-            if self.workspaces.navigate_active(entry.path) {
-                self.persist_and_refresh(true, cx);
-            }
+            self.navigate_active(entry.path, cx);
         } else if let Err(err) = (self.file_opener)(&entry.path) {
             tracing::error!(
                 error = %err,
