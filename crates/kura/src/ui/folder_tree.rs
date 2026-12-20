@@ -1,6 +1,7 @@
+use super::icons::{IconName, ui_icon};
 use gpui_kit::base::{Tree, TreeEvent, TreeItem, TreeState};
-use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::scroll::ScrollableElement as _;
+use gpui_kit::component::{ActiveTheme as _, Colorize as _, Size};
 use gpui_kit::prelude::*;
 use gpui_kit::{
     Context, Entity, EventEmitter, IntoElement, MouseButton, Render, ScrollStrategy, SharedString,
@@ -14,10 +15,6 @@ use std::rc::Rc;
 pub(super) const TREE_ROW_HEIGHT: f32 = 26.0;
 const TREE_INDENT_PX: f32 = 12.0;
 const CHEVRON_SIZE_PX: f32 = 18.0;
-
-// Provisional text/Unicode glyphs until Issue #40 introduces unified `gpui-kit` `Icon` assets.
-const EXPANDED_GLYPH: &str = "▾";
-const COLLAPSED_GLYPH: &str = "▸";
 
 /// Event emitted by [`FolderTreePanel`] when the user activates a folder row.
 #[derive(Debug, Clone)]
@@ -240,6 +237,23 @@ fn render_folder_row(
     };
     let chevron_color = theme.muted_foreground;
     let chevron_hover_fg = theme.sidebar_foreground;
+    let chevron_hover_bg = if theme.is_dark() {
+        hover_bg.lighten(0.35)
+    } else {
+        hover_bg.darken(0.07)
+    };
+    let node_icon = if node.depth == 0 {
+        IconName::HardDrive
+    } else if node.expanded {
+        IconName::FolderOpen
+    } else {
+        IconName::Folder
+    };
+    let node_icon_color = if is_selected {
+        theme.blue
+    } else {
+        theme.muted_foreground
+    };
     let indent = 4.0 + (node.depth as f32) * TREE_INDENT_PX;
     let row_path = node.path.clone();
 
@@ -251,10 +265,10 @@ fn render_folder_row(
         } else {
             format!("Expand {}", node.label)
         };
-        let glyph = if node.expanded {
-            EXPANDED_GLYPH
+        let chevron_icon = if node.expanded {
+            IconName::ChevronDown
         } else {
-            COLLAPSED_GLYPH
+            IconName::ChevronRight
         };
         div()
             .id(("folder-tree-toggle", ix))
@@ -269,7 +283,7 @@ fn render_folder_row(
             .justify_center()
             .text_xs()
             .text_color(chevron_color)
-            .hover(move |s| s.text_color(chevron_hover_fg))
+            .hover(move |s| s.bg(chevron_hover_bg).text_color(chevron_hover_fg))
             .cursor_pointer()
             .on_mouse_down(MouseButton::Left, |_ev, _win, cx| {
                 cx.stop_propagation();
@@ -282,7 +296,7 @@ fn render_folder_row(
                     });
                 }
             })
-            .child(glyph)
+            .child(ui_icon(chevron_icon, Size::XSmall))
             .into_any_element()
     } else {
         div()
@@ -318,6 +332,7 @@ fn render_folder_row(
             }
         })
         .child(chevron)
+        .child(ui_icon(node_icon, Size::Small).text_color(node_icon_color))
         .child(
             div()
                 .flex_1()

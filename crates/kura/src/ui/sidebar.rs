@@ -1,8 +1,8 @@
 use super::app::KuraApp;
-use super::icon_rail::SECTION_MINIMIZE_GLYPH;
+use super::icons::{IconName, ui_icon};
 use super::theme::{chip_button, ghost_action_button, section_header_icon_button, surface_colors};
-use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::scroll::Scrollbar;
+use gpui_kit::component::{ActiveTheme as _, Size};
 use gpui_kit::prelude::*;
 use gpui_kit::{
     AnyElement, Context, Div, FontWeight, IntoElement, MouseButton, Point, ScrollHandle, Stateful,
@@ -95,6 +95,7 @@ impl KuraApp {
                             this.workspaces.open_or_focus_path(target.clone());
                             this.persist_and_refresh(true, cx);
                         }))
+                        .child(ui_icon(IconName::HardDrive, Size::XSmall))
                         .child(label)
                         .into_any_element()
                 })
@@ -317,7 +318,7 @@ impl KuraApp {
             .on_click(cx.listener(move |this, _ev, _win, cx| {
                 this.minimize_sidebar_section(section, cx);
             }))
-            .child(SECTION_MINIMIZE_GLYPH)
+            .child(ui_icon(IconName::Minus, Size::XSmall))
             .into_any_element()
     }
 
@@ -334,6 +335,7 @@ impl KuraApp {
         let theme = cx.theme();
         let hover_bg = theme.sidebar_accent;
         let label_color = theme.sidebar_foreground;
+        let icon_color = theme.muted_foreground;
 
         div()
             .id(("bookmark-item", ix))
@@ -358,10 +360,19 @@ impl KuraApp {
                 div()
                     .flex_1()
                     .min_w_0()
-                    .truncate()
-                    .text_sm()
-                    .text_color(label_color)
-                    .child(title_text),
+                    .flex()
+                    .items_center()
+                    .gap_1p5()
+                    .child(ui_icon(IconName::StarFill, Size::Small).text_color(icon_color))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_sm()
+                            .text_color(label_color)
+                            .child(title_text),
+                    ),
             )
             .child(
                 ghost_action_button(("bookmark-remove", ix), cx)
@@ -375,7 +386,7 @@ impl KuraApp {
                             this.persist_and_refresh(false, cx);
                         }
                     }))
-                    .child("×"),
+                    .child(ui_icon(IconName::Close, Size::XSmall)),
             )
             .into_any_element()
     }

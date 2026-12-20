@@ -1,6 +1,7 @@
 use super::app::KuraApp;
-use super::theme::{chip_toggle_button, icon_button, surface_colors};
-use gpui_kit::component::ActiveTheme as _;
+use super::icons::{IconName, ui_icon};
+use super::theme::{icon_button, icon_toggle_button, surface_colors};
+use gpui_kit::component::{ActiveTheme as _, Size};
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, Context, IntoElement, TestSupportExt as _, div};
 use kura_core::model::path_breadcrumbs;
@@ -32,10 +33,8 @@ impl KuraApp {
                 let mut parts: Vec<AnyElement> = Vec::new();
                 if ix > 0 {
                     parts.push(
-                        div()
-                            .text_xs()
+                        ui_icon(IconName::ChevronRight, Size::XSmall)
                             .text_color(dim_fg)
-                            .child(">")
                             .into_any_element(),
                     );
                 }
@@ -76,35 +75,38 @@ impl KuraApp {
             // Back
             .child(
                 icon_button("nav-back", can_back, cx)
+                    .aria_label("Back")
                     .test_support()
                     .on_click(cx.listener(|this, _ev, _win, cx| {
                         if this.workspaces.go_back() {
                             this.persist_and_refresh(true, cx);
                         }
                     }))
-                    .child("←"),
+                    .child(ui_icon(IconName::ArrowLeft, Size::Medium)),
             )
             // Forward
             .child(
                 icon_button("nav-forward", can_forward, cx)
+                    .aria_label("Forward")
                     .test_support()
                     .on_click(cx.listener(|this, _ev, _win, cx| {
                         if this.workspaces.go_forward() {
                             this.persist_and_refresh(true, cx);
                         }
                     }))
-                    .child("→"),
+                    .child(ui_icon(IconName::ArrowRight, Size::Medium)),
             )
             // Up
             .child(
                 icon_button("nav-up", can_up, cx)
+                    .aria_label("Up")
                     .test_support()
                     .on_click(cx.listener(|this, _ev, _win, cx| {
                         if this.workspaces.go_up() {
                             this.persist_and_refresh(true, cx);
                         }
                     }))
-                    .child("↑"),
+                    .child(ui_icon(IconName::ArrowUp, Size::Medium)),
             )
             // Breadcrumbs
             .child(
@@ -125,12 +127,12 @@ impl KuraApp {
             )
             // Bookmark toggle for active folder
             .child({
-                let label = if is_bookmarked {
-                    "★ Bookmarked"
+                let (icon, label) = if is_bookmarked {
+                    (IconName::StarFill, "Bookmarked")
                 } else {
-                    "☆ Bookmark"
+                    (IconName::Star, "Bookmark")
                 };
-                chip_toggle_button("toolbar-bookmark", is_bookmarked, cx)
+                icon_toggle_button("toolbar-bookmark", is_bookmarked, cx)
                     .aria_label(label)
                     .test_support()
                     .on_click(cx.listener(|this, _ev, _win, cx| {
@@ -141,16 +143,17 @@ impl KuraApp {
                             this.persist_and_refresh(false, cx);
                         }
                     }))
-                    .child(label)
+                    .child(ui_icon(icon, Size::Small))
             })
             // Refresh
             .child(
                 icon_button("toolbar-refresh", true, cx)
+                    .aria_label("Refresh")
                     .test_support()
                     .on_click(cx.listener(|this, _ev, _win, cx| {
                         this.refresh_active_directory(cx);
                     }))
-                    .child("↻"),
+                    .child(ui_icon(IconName::RefreshCw, Size::Small)),
             )
             .into_any_element()
     }
@@ -180,7 +183,7 @@ mod tests {
 
         vcx.update(|window, cx| {
             assert!(window.find("toolbar-bookmark").visible());
-            assert!(window.find_by_label("☆ Bookmark").visible());
+            assert!(window.find_by_label("Bookmark").visible());
             assert!(window.find("bookmarks-empty").visible());
 
             // Click to add current folder to Bookmarks
@@ -196,7 +199,7 @@ mod tests {
             ));
             assert_eq!(app_ref.workspaces.tab_count(), 2);
             assert_eq!(app_ref.workspaces.active_tab_id(), initial_tab_id);
-            assert!(window.find_by_label("★ Bookmarked").visible());
+            assert!(window.find_by_label("Bookmarked").visible());
             assert!(window.find(("bookmark-item", 0usize)).visible());
             assert_eq!(saved_sessions.borrow().len(), 1);
             assert_eq!(saved_sessions.borrow()[0].workspaces[0].bookmarks.len(), 1);
@@ -218,7 +221,7 @@ mod tests {
                     .current_path,
                 dir_a.path()
             ));
-            assert!(window.find_by_label("☆ Bookmark").visible());
+            assert!(window.find_by_label("Bookmark").visible());
             assert!(window.find("bookmarks-empty").visible());
             assert_eq!(saved_sessions.borrow().len(), 2);
             assert!(
@@ -240,7 +243,7 @@ mod tests {
         let (app, saved_sessions, opened_files, mut vcx) = open_test_app_with_workspace(cx, ws);
 
         vcx.update(|window, cx| {
-            assert!(window.find_by_label("★ Bookmarked").visible());
+            assert!(window.find_by_label("Bookmarked").visible());
             assert!(window.try_find("toolbar-home").is_none());
 
             // Double-click nested directory row 0 to navigate away from bookmarked root
@@ -260,7 +263,7 @@ mod tests {
                 &child
             ));
             assert!(!app_ref.workspaces.is_active_bookmarked());
-            assert!(window.find_by_label("☆ Bookmark").visible());
+            assert!(window.find_by_label("Bookmark").visible());
             assert!(window.try_find("toolbar-home").is_none());
 
             // Go back -> returns to bookmarked root and toolbar shows Bookmarked again
@@ -268,7 +271,7 @@ mod tests {
             window.render_frame(cx);
 
             assert!(app.read(cx).workspaces.is_active_bookmarked());
-            assert!(window.find_by_label("★ Bookmarked").visible());
+            assert!(window.find_by_label("Bookmarked").visible());
             assert_eq!(saved_sessions.borrow().len(), 2);
             assert!(opened_files.borrow().is_empty());
         });

@@ -1,7 +1,8 @@
 use super::app::KuraApp;
+use super::icons::{IconName, ui_icon};
 use super::theme::{pill_action_button, surface_colors};
 use gpui_kit::component::table::{Column, DataTable, TableDelegate, TableState};
-use gpui_kit::component::{ActiveTheme as _, Sizable as _};
+use gpui_kit::component::{ActiveTheme as _, Sizable as _, Size};
 use gpui_kit::prelude::*;
 use gpui_kit::{
     App, Context, Div, FontWeight, IntoElement, MouseButton, Pixels, SharedString, Stateful,
@@ -202,15 +203,17 @@ impl TableDelegate for FileTableDelegate {
 
         match col {
             FileColumn::Type => {
-                let icon = if entry.is_dir { "[DIR]" } else { "" };
+                let (icon, color) = if entry.is_dir {
+                    (IconName::Folder, dir_fg)
+                } else {
+                    (IconName::File, muted_fg)
+                };
                 div()
                     .w_full()
                     .h_full()
                     .flex()
                     .items_center()
-                    .text_xs()
-                    .text_color(if entry.is_dir { dir_fg } else { muted_fg })
-                    .child(icon)
+                    .child(ui_icon(icon, Size::Medium).text_color(color))
                     .into_any_element()
             }
             FileColumn::Name => {
@@ -261,7 +264,8 @@ impl TableDelegate for FileTableDelegate {
                                     });
                                 }
                             })
-                            .child("+Tab"),
+                            .child(ui_icon(IconName::Plus, Size::XSmall))
+                            .child("Tab"),
                     );
                 }
 

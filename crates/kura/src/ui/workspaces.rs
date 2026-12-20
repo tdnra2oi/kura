@@ -1,10 +1,11 @@
 use super::app::KuraApp;
+use super::icons::{IconName, ui_icon};
 use super::sidebar::{
     SectionHeaderConfig, apply_sidebar_section_height, render_scrollable_section_body,
 };
-use super::theme::{ghost_action_button, section_header_action_button};
+use super::theme::{ghost_action_button, section_header_icon_button};
 use gpui_kit::component::input::{Escape, Input, InputEvent, InputState};
-use gpui_kit::component::{ActiveTheme as _, Sizable as _};
+use gpui_kit::component::{ActiveTheme as _, Sizable as _, Size};
 use gpui_kit::prelude::*;
 use gpui_kit::{
     AnyElement, App, ClickEvent, Context, Entity, MouseButton, Subscription, TestSupportExt as _,
@@ -14,9 +15,6 @@ use kura_core::model::WorkspaceId;
 use kura_core::session::default_initial_path;
 use kura_core::sidebar::SidebarSection;
 use kura_core::workspace::Workspace;
-
-// Provisional text/Unicode glyph until Issue #40 introduces unified `gpui-kit` `Icon` assets.
-const WORKSPACE_RENAME_GLYPH: &str = "✎";
 
 /// Holds the transient single-line input state for inline workspace renaming.
 ///
@@ -37,13 +35,13 @@ impl KuraApp {
         let can_delete = self.workspaces.workspace_count() > 1;
         let active_id = self.workspaces.active_workspace_id();
 
-        let new_workspace_btn = section_header_action_button("new-workspace-btn", cx)
+        let new_workspace_btn = section_header_icon_button("new-workspace-btn", cx)
             .aria_label("New workspace")
             .test_support()
             .on_click(cx.listener(|this, _ev, window, cx| {
                 this.create_new_workspace(window, cx);
             }))
-            .child("+ New")
+            .child(ui_icon(IconName::Plus, Size::Small))
             .into_any_element();
 
         let workspace_items: Vec<AnyElement> = self
@@ -271,6 +269,11 @@ impl KuraApp {
         } else {
             theme.muted_foreground
         };
+        let icon_color = if is_active {
+            theme.blue
+        } else {
+            theme.muted_foreground
+        };
         let name = ws.name().to_string();
 
         let mut actions = div().flex().items_center().gap_0p5().flex_shrink_0().child(
@@ -284,7 +287,7 @@ impl KuraApp {
                     cx.stop_propagation();
                     this.start_workspace_rename(ws_id, window, cx);
                 }))
-                .child(WORKSPACE_RENAME_GLYPH),
+                .child(ui_icon(IconName::Pencil, Size::XSmall)),
         );
 
         if can_delete {
@@ -299,7 +302,7 @@ impl KuraApp {
                         cx.stop_propagation();
                         this.delete_workspace(ws_id, cx);
                     }))
-                    .child("×"),
+                    .child(ui_icon(IconName::Close, Size::XSmall)),
             );
         }
 
@@ -329,10 +332,19 @@ impl KuraApp {
                 div()
                     .flex_1()
                     .min_w_0()
-                    .truncate()
-                    .text_sm()
-                    .text_color(label_color)
-                    .child(name),
+                    .flex()
+                    .items_center()
+                    .gap_1p5()
+                    .child(ui_icon(IconName::Box, Size::Small).text_color(icon_color))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_sm()
+                            .text_color(label_color)
+                            .child(name),
+                    ),
             )
             .child(actions)
             .into_any_element()

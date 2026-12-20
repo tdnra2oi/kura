@@ -1,14 +1,12 @@
 use super::app::KuraApp;
+use super::icons::{IconName, ui_icon};
 use super::theme::{rail_action_button, rail_icon_button, surface_colors};
-use gpui_kit::component::ActiveTheme as _;
+use gpui_kit::component::{ActiveTheme as _, Size};
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, Context, IntoElement, TestSupportExt as _, div, px};
 use kura_core::sidebar::SidebarSection;
 
 pub(super) const ICON_RAIL_WIDTH: f32 = 40.0;
-
-// Provisional text/Unicode glyphs until Issue #40 introduces unified `gpui-kit` `Icon` assets.
-pub(super) const SECTION_MINIMIZE_GLYPH: &str = "−";
 
 impl KuraApp {
     pub(super) fn render_icon_rail(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -57,7 +55,7 @@ impl KuraApp {
                     .on_click(cx.listener(|this, _ev, _win, cx| {
                         this.toggle_all_sidebar_sections(cx);
                     }))
-                    .child(collapse_all_glyph(any_visible)),
+                    .child(ui_icon(collapse_all_icon(any_visible), Size::Medium)),
             )
     }
 
@@ -73,22 +71,26 @@ impl KuraApp {
             .on_click(cx.listener(move |this, _ev, _win, cx| {
                 this.toggle_sidebar_section(section, cx);
             }))
-            .child(section_rail_glyph(section))
+            .child(ui_icon(section_rail_icon(section), Size::Medium))
             .into_any_element()
     }
 }
 
-fn section_rail_glyph(section: SidebarSection) -> &'static str {
+fn section_rail_icon(section: SidebarSection) -> IconName {
     match section {
-        SidebarSection::Workspaces => "W",
-        SidebarSection::Bookmarks => "★",
-        SidebarSection::Folders => "F",
-        SidebarSection::Drives => "D",
+        SidebarSection::Workspaces => IconName::SquareStack,
+        SidebarSection::Bookmarks => IconName::Star,
+        SidebarSection::Folders => IconName::FolderTree,
+        SidebarSection::Drives => IconName::HardDrive,
     }
 }
 
-fn collapse_all_glyph(any_visible: bool) -> &'static str {
-    if any_visible { "«" } else { "»" }
+fn collapse_all_icon(any_visible: bool) -> IconName {
+    if any_visible {
+        IconName::PanelLeftClose
+    } else {
+        IconName::PanelLeftOpen
+    }
 }
 
 fn section_rail_id(section: SidebarSection) -> &'static str {
