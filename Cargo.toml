@@ -17,3 +17,8 @@ chrono = "0.4"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "chrono"] }
 tracing-appender = "0.2"
+
+[workspace.lints.clippy]
+mod_module_files = "warn"
+wildcard_imports = "warn"
+let_underscore_must_use = "warn"

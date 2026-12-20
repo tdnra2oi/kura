@@ -30,7 +30,9 @@ impl TempFixtureDir {
             id,
             name
         ));
-        let _ = fs::remove_dir_all(&path);
+        if path.exists() {
+            fs::remove_dir_all(&path).expect("failed to clean stale temp fixture dir");
+        }
         fs::create_dir_all(&path).expect("failed to create temp fixture dir");
         Self(path)
     }
@@ -42,6 +44,10 @@ impl TempFixtureDir {
 
 impl Drop for TempFixtureDir {
     fn drop(&mut self) {
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "best-effort cleanup in test fixture Drop"
+        )]
         let _ = fs::remove_dir_all(&self.0);
     }
 }
