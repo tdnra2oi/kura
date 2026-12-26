@@ -8,7 +8,9 @@ targets = [
 
 [advisories]
 unmaintained = "workspace"
-ignore = []
+ignore = [
+    { id = "RUSTSEC-2026-0543", reason = "chrono is marked unmaintained (not a vulnerability); keep ignored until migrated to jiff/time" },
+]
 
 [licenses]
 confidence-threshold = 0.8
@@ -17,7 +19,6 @@ allow = [
     "Apache-2.0",
     "BSD-2-Clause",
     "BSD-3-Clause",
-    "ISC",
     "Unicode-3.0",
     "Zlib",
     "BSL-1.0",
