@@ -6,33 +6,38 @@ Designed to avoid scattered file explorer windows and organize folders by work c
 
 ## Features
 
+### Workspaces, Tabs & Sidebar
+
 - Multiple `Workspaces` to organize and switch independent sets of `Bookmarks` and `Tabs` per task (create, inline rename, and delete with last-workspace protection)
 - Horizontal tab bar at the top of the main area (directly above the toolbar) with tab switching (preserving per-tab selection and scroll position), close with last-tab protection, explicit new tab, duplicate tab prevention (focusing an already-open folder instead of spawning another tab), shrink-to-fit / horizontal scroll overflow, and an all-tabs dropdown menu
 - Left vertical sidebar separated into `Workspaces`, `Bookmarks` (fixed folder shortcuts), `Folders` (lazily loaded folder tree synchronized with the active tab), and shared `Drives`
 - Far-left vertical icon rail to minimize `Workspaces`, `Bookmarks`, `Folders`, and `Drives` individually or collapse the entire sidebar for full-width browsing while keeping the horizontal tab bar accessible
 - Toolbar bookmark toggle for the active folder
 - Automatic multi-workspace session save and restore across restarts (including sidebar visibility state)
+
+### Navigation & File Browsing
+
 - Virtualized 4-column file list (`Type`, `Name`, `Modified`, `Size`) with folder/file icons, double-click folder navigation, and opening files in the OS default app
 - Back / Forward / Up history, clickable breadcrumbs (with overflow menu for deep paths), manual refresh, and quick drive switching
 - Keyboard-driven file list navigation (`↑` / `↓` with scroll follow, `Enter` to open folders or launch files), history/parent navigation (`Backspace` / `Alt+↑`, `Alt+←` / `Alt+→`), and tab shortcuts (`Ctrl+T`, `Ctrl+W`, `Ctrl+Tab` / `Ctrl+Shift+Tab`)
+
+### Appearance
+
 - Unified vector icons across the icon rail, sidebar, tab bar, toolbar, and file list
 - Light and dark themes synced with Windows system appearance
 
 ## Roadmap
 
-### Workspace & Navigation
+### Navigation & File Operations
 
 - Direct path input in the address bar (`Ctrl+L`) and quick tab/folder switcher (`Ctrl+K`)
-
-### File Browsing & Operations
-
 - Resizable and reorderable file list columns
 - Incremental filename filtering within the current folder
 - Asynchronous directory loading and automatic reload on filesystem changes
 - Create folder, rename, copy/move, and safe delete to the Windows Recycle Bin
 - Context menu actions to open folders or files in external tools (editor, terminal, or system file explorer)
 
-### Desktop Integration & Polish
+### Desktop Integration
 
 - Single-instance window reuse (routing external folder arguments to the existing window)
 - Optional system tray residency on window close
