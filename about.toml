@@ -1,0 +1,29 @@
+# Configuration for `cargo-about` to generate THIRD_PARTY_LICENSES.txt for binary releases.
+# Generate locally or in CI release packaging with:
+#   cargo about generate --fail about.hbs -o THIRD_PARTY_LICENSES.txt
+#
+# Keep `accepted` aligned with the license allowlist enforced in CI (`cargo-deny`).
+
+targets = [
+    "x86_64-pc-windows-msvc",
+]
+
+ignore-build-dependencies = true
+ignore-dev-dependencies = true
+
+accepted = [
+    "MIT",
+    "Apache-2.0",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "ISC",
+    "Unicode-3.0",
+    "Zlib",
+    "BSL-1.0",
+    "0BSD",
+    "CC0-1.0",
+    "Unlicense",
+    # File-level weak copyleft (e.g., `option-ext` via `dirs`): compatible with MIT;
+    # the generated attribution includes the crate source URL and MPL-2.0 text.
+    "MPL-2.0",
+]

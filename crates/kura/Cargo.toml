@@ -2,6 +2,7 @@
 name = "kura"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
 description = "Single-window tabbed file explorer with a left vertical sidebar for Windows built with GPUI"
 
 [dependencies]
