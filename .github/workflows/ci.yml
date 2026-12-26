@@ -83,8 +83,8 @@ jobs:
             set_result "true" "Failed to query associated pull requests for ${HEAD_SHA}"
           fi
 
-          PR_HEAD_SHA=$(echo "${PR_JSON}" | jq -r --arg sha "${HEAD_SHA}" '(([.[] | select(.merge_commit_sha == $sha)] | first) // first) | .head.sha // empty')
-          PR_NUMBER=$(echo "${PR_JSON}" | jq -r --arg sha "${HEAD_SHA}" '(([.[] | select(.merge_commit_sha == $sha)] | first) // first) | .number // empty')
+          PR_HEAD_SHA=$(echo "${PR_JSON}" | jq -r --arg sha "${HEAD_SHA}" '([.[] | select(.merge_commit_sha == $sha and .merged_at != null)] | first) | .head.sha // empty')
+          PR_NUMBER=$(echo "${PR_JSON}" | jq -r --arg sha "${HEAD_SHA}" '([.[] | select(.merge_commit_sha == $sha and .merged_at != null)] | first) | .number // empty')
 
           if [[ -z "${PR_HEAD_SHA}" ]]; then
             set_result "true" "Commit ${HEAD_SHA} is not associated with a merged PR"
@@ -136,9 +136,6 @@ jobs:
         uses: Swatinem/rust-cache@v2
         with:
           cache-bin: false
-          workspaces: |
-            . -> target
-            . -> target/llvm-cov-target
 
       - name: Check formatting
         run: cargo fmt --all -- --check
