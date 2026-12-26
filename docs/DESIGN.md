@@ -69,7 +69,7 @@ flowchart LR
             Sidebar["ui/sidebar.rs (サイドバー共通ヘッダー・ブックマーク・Folders・ドライブ)"]
             FolderTreeUI["ui/folder_tree.rs (FolderTreePanel: 仮想スクロール対応フォルダツリー)"]
             TabBar["ui/tab_bar.rs (横タブバー・スクロール追従・全タブ一覧メニュー)"]
-            Toolbar["ui/toolbar.rs (ナビゲーション・パンくず・ブックマーク・更新)"]
+            Toolbar["ui/toolbar.rs (ナビゲーション・パンくず・アドレス直接入力・ブックマーク・更新)"]
             FileList["ui/file_list.rs (ファイル一覧・DataTable / FileTableDelegate)"]
             Shortcuts["ui/shortcuts.rs (キーボードショートカット・アクション登録・フォーカス復帰)"]
 
@@ -93,8 +93,8 @@ flowchart LR
         FolderTreeCore["folder_tree.rs (FolderTree: 遅延読込・祖先自動展開・リフレッシュ)"]
         Session["session.rs (JSON 保存・復元・移行)"]
         Model["model.rs (ドメイン型: WorkspaceId / TabId / Tab / FileEntry)"]
-        PathCore["path.rs (パス正規化・比較・表示名・パンくず)"]
-        FsCore["fs.rs (ディレクトリ読込・ドライブ検出)"]
+        PathCore["path.rs (パス正規化・比較・表示名・パンくず・入力パース)"]
+        FsCore["fs.rs (ディレクトリ読込・検証・ドライブ検出)"]
         FormatCore["format.rs (サイズ・更新日時の表示整形)"]
 
         WS --> Session
@@ -127,6 +127,7 @@ flowchart LR
     FolderTreeUI --> FolderTreeCore
     FileList --> FormatCore
     Toolbar --> PathCore
+    Toolbar --> FsCore
     Sidebar --> PathCore
     Session --> JSON
     FsCore --> FS
@@ -142,14 +143,14 @@ flowchart LR
 | `src/main.rs` | ログ初期化の保持・`gpui-kit` の初期化（`KuraAssets` 登録・`gpui_kit::init`・OS 外観同期）と `Root` ラッパー付きメインウィンドウの生成 |
 | `src/logging.rs` | `tracing` subscriber 初期化（日次ファイル出力＋デバッグ時コンソール併用）、`WorkerGuard` 管理、`std::panic::set_hook` による未捕捉パニック記録 |
 | `src/ui.rs` | `crate::ui` モジュール定義 |
-| `src/ui/app.rs` | `KuraApp` の状態管理（`WorkspaceManager`・`WorkspaceNameEditor`・`SidebarState`・`SidebarScrollHandles`・`tab_bar_scroll`・`folder_tree`）・OS 外観変更の追従・`TableEvent` / `FolderTreeEvent` 購読とファイル起動・セッション永続化連携・ステータスバー描画・ルート `Render` 実装（横タブバー → ツールバー → ファイル一覧 → ステータスバー） |
+| `src/ui/app.rs` | `KuraApp` の状態管理（`WorkspaceManager`・`WorkspaceNameEditor`・`AddressBarEditor`・`SidebarState`・`SidebarScrollHandles`・`tab_bar_scroll`・`folder_tree`）・OS 外観変更の追従・`TableEvent` / `FolderTreeEvent` 購読とファイル起動・セッション永続化連携・ステータスバー描画・ルート `Render` 実装（横タブバー → ツールバー → ファイル一覧 → ステータスバー） |
 | `src/ui/icons.rs` | `gpui_kit::assets::Assets` と `icon_assets!`（`Box` / `FolderTree` / `Pencil` / `SquareStack`）を合成する `KuraAssets` およびサイズ付き `Icon` ヘルパー `ui_icon` |
 | `src/ui/icon_rail.rs` | ウィンドウ左端の縦アイコンレール（各セクションの個別トグル・一括最小化／復元）の描画・入力処理 |
 | `src/ui/workspaces.rs` | `Workspaces` セクション（切替・`+ New`・削除・行ダブルクリック／編集ボタン）および一時編集状態 `WorkspaceNameEditor`（`gpui-kit` `Input` によるインライン名前変更）の描画・入力処理 |
 | `src/ui/sidebar.rs` | 左サイドバー（`Workspaces` / `Bookmarks` / `Folders` / `Drives`）の各セクション表示制御・共通パネルヘッダーバー・最小化ボタン・`SidebarScrollHandles` と独立縦スクロール／デフォルト割合上限配分およびブックマーク行・共有ドライブチップの描画・入力処理 |
 | `src/ui/folder_tree.rs` | `Folders` セクション専用 View `Entity<FolderTreePanel>`（`gpui_kit::base::Tree` + `TreeState` + `ScrollableElement::vertical_scrollbar` による仮想スクロール・展開矢印とフォルダ名クリックの分離・アクティブタブ自動追従） |
 | `src/ui/tab_bar.rs` | メイン領域最上部の横タブバー（`gpui_kit::base::{Tabs, Tab}` + `ScrollableMask::vertical_wheel` によるタブ切替・閉じる・`+ Tab`・均等縮小／横スクロール・アクティブタブ自動追従・`▾` 全タブ一覧メニュー）の描画・入力処理 |
-| `src/ui/toolbar.rs` | 履歴ナビゲーション・パンくず・現在フォルダのブックマーク切替・更新ボタンの描画・入力処理（アクティブタブと同一サーフェスで接続） |
+| `src/ui/toolbar.rs` | 履歴ナビゲーション・パンくず・`AddressBarEditor` によるアドレスバー直接パス入力（インラインエラー表示含む）・現在フォルダのブックマーク切替・更新ボタンの描画・入力処理（アクティブタブと同一サーフェスで接続） |
 | `src/ui/file_list.rs` | `FileTableDelegate` 実装と `gpui-kit` `DataTable`（`TableState`）による 4 列ファイル一覧・空／エラー表示・行内 `+Tab` アクションの描画 |
 | `src/ui/shortcuts.rs` | アプリケーション全体のキーボードショートカット定義・キーコンテキスト別バインド登録（`DataTable` / `KuraApp`・`Input` / `Tree` / `PopupMenu` 非競合）およびアクションハンドラ・フォーカス復帰ヘルパー |
 | `src/ui/theme.rs` | `ActiveTheme`（`cx.theme()`）と連携する 3 段階サーフェス配色・共通ボタンスタイル用ヘルパー関数 |
@@ -164,8 +165,8 @@ flowchart LR
 | `src/folder_tree.rs` | フォルダツリー状態管理（`FolderTree` / `FolderNode` / `VisibleFolderNode`：ドライブ一覧ルート構築、純粋オンデマンド遅延読込、アクセス拒否スキップ、祖先自動展開 `reveal_path`、展開ノード再読込）と単体テスト |
 | `src/session.rs` | 複数 Workspace セッション（`workspaces` / `active_workspace_index` / `sidebar`）の JSON シリアライズ／デシリアライズ、単一 Workspace 形式および旧形式（`pinned` / `home_path` や `sidebar.workspaces`・`sidebar.folders` 欠落）からのマイグレーション、初回起動時・破損時のフォールバック生成 |
 | `src/model.rs` | ドメイン型定義（`WorkspaceId`, `TabId`, `Tab`, `FileEntry`） |
-| `src/path.rs` | パス正規化・プラットフォーム別比較・表示名抽出・パンくず生成（`normalize_path`, `paths_equal`, `display_name_for_path`, `path_breadcrumbs`）と単体テスト |
-| `src/fs.rs` | ディレクトリ読込・ソートおよびドライブ検出（`read_directory`, `available_drives`）と単体テスト |
+| `src/path.rs` | パス正規化・プラットフォーム別比較・表示名抽出・パンくず生成・アドレスバー入力パース（`normalize_path`, `paths_equal`, `display_name_for_path`, `path_breadcrumbs`, `parse_address_input`）と単体テスト |
+| `src/fs.rs` | ディレクトリ読込・ソート・移動先ディレクトリ検証およびドライブ検出（`read_directory`, `validate_directory_path`, `available_drives`）と単体テスト |
 | `src/format.rs` | ファイルサイズ・更新日時の表示整形（`format_size`, `format_modified`）と単体テスト |
 
 ---

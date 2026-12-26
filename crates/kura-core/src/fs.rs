@@ -1,6 +1,48 @@
 use crate::model::FileEntry;
+use crate::path::normalize_path;
+use std::fmt;
 use std::fs;
+use std::io;
 use std::path::{Path, PathBuf};
+
+/// Failure reasons returned when validating an address bar navigation target.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AddressTargetError {
+    NotFound(PathBuf),
+    NotADirectory(PathBuf),
+    Io { path: PathBuf, message: String },
+}
+
+impl fmt::Display for AddressTargetError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NotFound(path) => write!(f, "Folder not found: {}", path.display()),
+            Self::NotADirectory(path) => write!(f, "Path is not a folder: {}", path.display()),
+            Self::Io { path, message } => {
+                write!(f, "Cannot access '{}': {}", path.display(), message)
+            }
+        }
+    }
+}
+
+impl std::error::Error for AddressTargetError {}
+
+/// Validates that `path` exists and refers to a directory, returning its
+/// lexically normalized form on success.
+pub fn validate_directory_path(path: &Path) -> Result<PathBuf, AddressTargetError> {
+    let normalized = normalize_path(path);
+    match fs::metadata(&normalized) {
+        Ok(meta) if meta.is_dir() => Ok(normalized),
+        Ok(_) => Err(AddressTargetError::NotADirectory(normalized)),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => {
+            Err(AddressTargetError::NotFound(normalized))
+        }
+        Err(err) => Err(AddressTargetError::Io {
+            path: normalized,
+            message: err.to_string(),
+        }),
+    }
+}
 
 /// Reads a directory and returns entries sorted with directories first, then case-insensitive name.
 pub fn read_directory(path: &Path) -> Result<Vec<FileEntry>, String> {
@@ -120,5 +162,36 @@ mod tests {
         let missing = read_directory(&temp.path().join("does_not_exist"));
         assert!(missing.is_err());
         assert!(missing.unwrap_err().contains("Failed to read"));
+    }
+
+    #[test]
+    fn validate_directory_path_accepts_existing_dir_and_rejects_missing_or_file() {
+        let temp = TempDir::new().expect("failed to create temp test dir");
+        let sub = temp.path().join("sub");
+        fs::create_dir(&sub).expect("create sub");
+        let file = temp.path().join("note.txt");
+        fs::write(&file, b"hello").expect("write note.txt");
+        let missing = temp.path().join("missing_dir");
+
+        let unnormalized = temp.path().join("sub").join("..").join("sub");
+        assert_eq!(
+            validate_directory_path(&unnormalized),
+            Ok(normalize_path(&sub))
+        );
+
+        let missing_err =
+            validate_directory_path(&missing).expect_err("missing directory must fail");
+        assert_eq!(
+            missing_err,
+            AddressTargetError::NotFound(normalize_path(&missing))
+        );
+        assert!(missing_err.to_string().contains("Folder not found:"));
+
+        let file_err = validate_directory_path(&file).expect_err("regular file must fail");
+        assert_eq!(
+            file_err,
+            AddressTargetError::NotADirectory(normalize_path(&file))
+        );
+        assert!(file_err.to_string().contains("Path is not a folder:"));
     }
 }
