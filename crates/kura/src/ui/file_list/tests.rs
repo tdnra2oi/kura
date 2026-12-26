@@ -1,10 +1,11 @@
 use super::{
     COL_MODIFIED_WIDTH, COL_NAME_WIDTH, COL_SIZE_WIDTH, COL_TYPE_WIDTH, FileColumn,
-    FileTableDelegate,
+    FileTableDelegate, TabFileViewState, TabViewStateStore,
 };
 use crate::ui::app::KuraApp;
 use crate::ui::test_helpers::{
-    open_test_app, open_test_app_with_options, open_test_app_with_session, temp_fixture_dir,
+    open_test_app, open_test_app_with_options, open_test_app_with_session,
+    open_test_app_with_session_and_size, temp_fixture_dir,
 };
 use gpui_kit::component::table::TableDelegate as _;
 use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
@@ -12,7 +13,7 @@ use gpui_kit::{
     App, Entity, InputEvent, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
     Pixels, Point, TestAppContext, Window, px, size,
 };
-use kura_core::model::FileEntry;
+use kura_core::model::{FileEntry, TabId};
 use kura_core::path::{display_name_for_path, paths_equal};
 use kura_core::session::{PersistedTab, PersistedWorkspace, SessionData};
 use kura_core::sidebar::SidebarState;
@@ -64,6 +65,76 @@ fn delegate_updates_entries_and_error_state() {
     delegate.set_data(Vec::new(), Some("Access denied".to_string()));
     assert_eq!(delegate.entries_len(), 0);
     assert_eq!(delegate.error_message(), Some("Access denied"));
+}
+
+#[test]
+fn delegate_find_row_by_path_matches_normalized_paths() {
+    let mut delegate = FileTableDelegate::new_detached();
+    delegate.set_data(
+        vec![
+            FileEntry {
+                name: "alpha".to_string(),
+                path: PathBuf::from("fixtures/alpha"),
+                is_dir: true,
+                size: 0,
+                modified: None,
+            },
+            FileEntry {
+                name: "notes.txt".to_string(),
+                path: PathBuf::from("fixtures/notes.txt"),
+                is_dir: false,
+                size: 42,
+                modified: None,
+            },
+        ],
+        None,
+    );
+
+    assert_eq!(
+        delegate.find_row_by_path(Path::new("fixtures/./notes.txt")),
+        Some(1)
+    );
+    assert_eq!(
+        delegate.find_row_by_path(Path::new("fixtures/missing")),
+        None
+    );
+
+    #[cfg(windows)]
+    assert_eq!(
+        delegate.find_row_by_path(Path::new(r"FIXTURES\NOTES.TXT")),
+        Some(1)
+    );
+}
+
+#[test]
+fn tab_view_state_store_saves_reads_and_cleans_up_entries() {
+    let mut store = TabViewStateStore::default();
+    assert_eq!(store.len(), 0);
+
+    let t1 = TabId(1);
+    let t2 = TabId(2);
+    let t3 = TabId(3);
+    let state1 = TabFileViewState {
+        selected_path: Some(PathBuf::from("a/file.txt")),
+        scroll_offset: Point {
+            x: px(-40.0),
+            y: px(-240.0),
+        },
+    };
+    store.save(t1, state1.clone());
+    store.save(t2, TabFileViewState::default());
+    store.save(t3, TabFileViewState::default());
+
+    assert_eq!(store.len(), 3);
+    assert_eq!(store.get(t1), Some(&state1));
+    assert!(store.contains(t2));
+
+    store.remove(t1);
+    assert!(!store.contains(t1));
+    assert_eq!(store.len(), 2);
+
+    store.remove_all([t2, t3]);
+    assert_eq!(store.len(), 0);
 }
 
 #[gpui_kit::test]
@@ -738,6 +809,11 @@ fn file_table_horizontal_offset_x(app: &Entity<KuraApp>, cx: &App) -> Pixels {
         .x
 }
 
+fn select_file_table_row(app: &Entity<KuraApp>, row_ix: usize, cx: &mut App) {
+    let table = app.read(cx).file_table.clone();
+    table.update(cx, |table, cx| table.set_selected_row(row_ix, cx));
+}
+
 fn scroll_file_table(
     app: &Entity<KuraApp>,
     y: Pixels,
@@ -835,7 +911,7 @@ fn folder_navigation_resets_scroll_position_including_empty_and_error(cx: &mut T
 }
 
 #[gpui_kit::test]
-fn tab_and_workspace_switches_reset_scroll_while_background_ops_preserve_it(
+fn tab_and_workspace_switches_restore_saved_scroll_while_new_views_start_at_top(
     cx: &mut TestAppContext,
 ) {
     let dir_a = temp_fixture_dir("scroll_tab_a");
@@ -896,62 +972,68 @@ fn tab_and_workspace_switches_reset_scroll_while_background_ops_preserve_it(
         assert_eq!(file_table_vertical_offset_y(&app, cx), scrolled_y);
         assert_eq!(saved_sessions.borrow().len(), saves_before);
 
-        // Switching to Tab B resets scroll to top and persists the session.
+        // Switching to unvisited Tab B starts at top and saves Tab A's scroll.
         app.update(cx, |app, cx| app.select_tab(tab_b_id, cx));
         window.render_frame(cx);
         assert_eq!(file_table_vertical_offset_y(&app, cx), px(0.0));
         assert_eq!(saved_sessions.borrow().len(), saves_before + 1);
+        assert!(app.read(cx).tab_view_states.contains(tab_a_id));
         assert!(window.find(("file-row", 0usize)).visible());
 
-        // Opening a new tab resets scroll to top.
-        scroll_file_table(&app, px(-600.0), px(0.0), window, cx);
-        assert!(file_table_vertical_offset_y(&app, cx) < px(0.0));
+        // Opening a new tab starts at top while saving Tab B's scroll.
+        scroll_file_table(&app, px(-540.0), px(0.0), window, cx);
+        let scrolled_b_y = file_table_vertical_offset_y(&app, cx);
+        assert!(scrolled_b_y < px(0.0));
         app.update(cx, |app, cx| app.open_new_tab(cx));
         window.render_frame(cx);
         assert_eq!(file_table_vertical_offset_y(&app, cx), px(0.0));
         let tab_c_id = app.read(cx).workspaces().active_tab_id();
 
-        // Closing an inactive background tab preserves the active tab's scroll.
-        scroll_file_table(&app, px(-600.0), px(0.0), window, cx);
+        // Closing inactive Tab A preserves Tab C's scroll and discards Tab A's saved state.
+        scroll_file_table(&app, px(-480.0), px(0.0), window, cx);
         let scrolled_c_y = file_table_vertical_offset_y(&app, cx);
         assert!(scrolled_c_y < px(0.0));
         app.update(cx, |app, cx| app.close_tab(tab_a_id, cx));
         window.render_frame(cx);
         assert_eq!(file_table_vertical_offset_y(&app, cx), scrolled_c_y);
+        assert!(!app.read(cx).tab_view_states.contains(tab_a_id));
 
-        // Closing the active tab switches to Tab B and resets scroll to top.
+        // Closing active Tab C switches back to Tab B, restores Tab B's scroll, and does not leak Tab C.
         app.update(cx, |app, cx| app.close_tab(tab_c_id, cx));
         window.render_frame(cx);
         assert_eq!(app.read(cx).workspaces().active_tab_id(), tab_b_id);
-        assert_eq!(file_table_vertical_offset_y(&app, cx), px(0.0));
+        assert_eq!(file_table_vertical_offset_y(&app, cx), scrolled_b_y);
+        assert!(!app.read(cx).tab_view_states.contains(tab_c_id));
 
-        // Switching workspace resets scroll to top.
-        scroll_file_table(&app, px(-600.0), px(0.0), window, cx);
-        assert!(file_table_vertical_offset_y(&app, cx) < px(0.0));
+        // Switching workspace to unvisited WS2 starts at top and saves Tab B's state.
         app.update(cx, |app, cx| app.select_workspace(ws2_id, cx));
         window.render_frame(cx);
         assert_eq!(file_table_vertical_offset_y(&app, cx), px(0.0));
+        assert!(app.read(cx).tab_view_states.contains(tab_b_id));
 
-        // Deleting an inactive workspace preserves the active workspace's scroll.
+        // Deleting inactive WS1 preserves WS2's scroll and cleans up WS1's tab view state.
         scroll_file_table(&app, px(-600.0), px(0.0), window, cx);
         let scrolled_ws2_y = file_table_vertical_offset_y(&app, cx);
         assert!(scrolled_ws2_y < px(0.0));
         app.update(cx, |app, cx| app.delete_workspace(ws1_id, cx));
         window.render_frame(cx);
         assert_eq!(file_table_vertical_offset_y(&app, cx), scrolled_ws2_y);
+        assert!(!app.read(cx).tab_view_states.contains(tab_b_id));
 
-        // Creating a workspace resets scroll; deleting that active workspace switches back and resets scroll.
+        // Creating WS3 starts at top; deleting active WS3 switches back to WS2 and restores WS2's scroll.
         app.update(cx, |app, cx| app.create_new_workspace(window, cx));
         window.render_frame(cx);
         assert_eq!(file_table_vertical_offset_y(&app, cx), px(0.0));
         let ws3_id = app.read(cx).workspaces().active_workspace_id();
+        let ws3_tab_id = app.read(cx).workspaces().active_tab_id();
 
-        scroll_file_table(&app, px(-600.0), px(0.0), window, cx);
+        scroll_file_table(&app, px(-360.0), px(0.0), window, cx);
         assert!(file_table_vertical_offset_y(&app, cx) < px(0.0));
         app.update(cx, |app, cx| app.delete_workspace(ws3_id, cx));
         window.render_frame(cx);
         assert_eq!(app.read(cx).workspaces().active_workspace_id(), ws2_id);
-        assert_eq!(file_table_vertical_offset_y(&app, cx), px(0.0));
+        assert_eq!(file_table_vertical_offset_y(&app, cx), scrolled_ws2_y);
+        assert!(!app.read(cx).tab_view_states.contains(ws3_tab_id));
         assert!(opened_files.borrow().is_empty());
     });
 }
@@ -1009,6 +1091,494 @@ fn refresh_preserves_scroll_clamps_on_shrink_and_resets_after_empty(cx: &mut Tes
         window.render_frame(cx);
         assert_eq!(file_table_vertical_offset_y(&app, cx), px(0.0));
         assert!(window.find(("file-row", 0usize)).visible());
+        assert!(opened_files.borrow().is_empty());
+    });
+}
+
+#[gpui_kit::test]
+fn tab_switches_preserve_and_restore_selection_and_both_scroll_axes(cx: &mut TestAppContext) {
+    let dir_a = temp_fixture_dir("restore_tab_a");
+    let dir_b = temp_fixture_dir("restore_tab_b");
+    populate_numbered_files(dir_a.path(), "a", 60);
+    populate_numbered_files(dir_b.path(), "b", 60);
+
+    let (app, opened_files, mut vcx) = open_test_app_with_options(
+        cx,
+        &[dir_a.path(), dir_b.path()],
+        size(px(700.0), px(500.0)),
+        false,
+    );
+
+    let (tab_a_id, tab_b_id) = vcx.update(|_window, cx| {
+        let tabs = app.read(cx).workspaces().tabs();
+        (tabs[0].id, tabs[1].id)
+    });
+
+    vcx.update(|window, cx| {
+        // Tab A: select row 18 (`a_18.txt`) and scroll both axes.
+        select_file_table_row(&app, 18, cx);
+        scroll_file_table(&app, px(-420.0), px(-160.0), window, cx);
+        let a_y = file_table_vertical_offset_y(&app, cx);
+        let a_x = file_table_horizontal_offset_x(&app, cx);
+        assert!(a_y < px(0.0));
+        assert!(a_x < px(0.0));
+
+        // Switch to Tab B via select_tab -> unvisited tab starts at origin with no selection.
+        app.update(cx, |app, cx| app.select_tab(tab_b_id, cx));
+        window.render_frame(cx);
+        assert_eq!(app.read(cx).file_table.read(cx).selected_row(), None);
+        assert_eq!(file_table_vertical_offset_y(&app, cx), px(0.0));
+        assert_eq!(file_table_horizontal_offset_x(&app, cx), px(0.0));
+
+        // Tab B: select row 32 (`b_32.txt`) and scroll both axes differently.
+        select_file_table_row(&app, 32, cx);
+        scroll_file_table(&app, px(-700.0), px(-120.0), window, cx);
+        let b_y = file_table_vertical_offset_y(&app, cx);
+        let b_x = file_table_horizontal_offset_x(&app, cx);
+        assert!(b_y < px(0.0));
+        assert!(b_x < px(0.0));
+        assert_ne!(b_y, a_y);
+        assert_ne!(b_x, a_x);
+
+        // Return to Tab A via Ctrl+Tab -> restores row 18 (`a_18.txt`) and both scroll axes.
+        window.press("ctrl-tab", cx);
+        window.render_frame(cx);
+        assert_eq!(app.read(cx).workspaces().active_tab_id(), tab_a_id);
+        let table = app.read(cx).file_table.read(cx);
+        assert_eq!(table.selected_row(), Some(18));
+        assert_eq!(
+            table.delegate().entry(18).map(|e| e.name.as_str()),
+            Some("a_18.txt")
+        );
+        assert_eq!(file_table_vertical_offset_y(&app, cx), a_y);
+        assert_eq!(file_table_horizontal_offset_x(&app, cx), a_x);
+
+        // Return to Tab B via open_or_focus_path -> restores row 32 (`b_32.txt`) and both scroll axes.
+        app.update(cx, |app, cx| {
+            app.open_or_focus_path(dir_b.path().to_path_buf(), cx);
+        });
+        window.render_frame(cx);
+        assert_eq!(app.read(cx).workspaces().active_tab_id(), tab_b_id);
+        let table = app.read(cx).file_table.read(cx);
+        assert_eq!(table.selected_row(), Some(32));
+        assert_eq!(
+            table.delegate().entry(32).map(|e| e.name.as_str()),
+            Some("b_32.txt")
+        );
+        assert_eq!(file_table_vertical_offset_y(&app, cx), b_y);
+        assert_eq!(file_table_horizontal_offset_x(&app, cx), b_x);
+        assert!(opened_files.borrow().is_empty());
+    });
+}
+
+#[gpui_kit::test]
+fn workspace_switches_preserve_and_restore_selection_and_scroll(cx: &mut TestAppContext) {
+    let dir_a = temp_fixture_dir("restore_ws_a");
+    let dir_b = temp_fixture_dir("restore_ws_b");
+    populate_numbered_files(dir_a.path(), "ws1", 60);
+    populate_numbered_files(dir_b.path(), "ws2", 60);
+
+    let persisted_tab = |path: &Path| PersistedTab {
+        title: display_name_for_path(path),
+        current_path: path.to_path_buf(),
+    };
+    let session = SessionData {
+        workspaces: vec![
+            PersistedWorkspace {
+                name: "Dev".to_string(),
+                bookmarks: Vec::new(),
+                tabs: vec![persisted_tab(dir_a.path())],
+                active_index: 0,
+            },
+            PersistedWorkspace {
+                name: "Docs".to_string(),
+                bookmarks: Vec::new(),
+                tabs: vec![persisted_tab(dir_b.path())],
+                active_index: 0,
+            },
+        ],
+        active_workspace_index: 0,
+        sidebar: SidebarState::default(),
+    };
+
+    let (app, _saved, opened_files, mut vcx) =
+        open_test_app_with_session_and_size(cx, session, Vec::new(), size(px(700.0), px(500.0)));
+    let (ws1_id, ws2_id) = vcx.update(|_window, cx| {
+        let list = app.read(cx).workspaces().workspaces();
+        (list[0].id(), list[1].id())
+    });
+
+    vcx.update(|window, cx| {
+        select_file_table_row(&app, 14, cx);
+        scroll_file_table(&app, px(-360.0), px(-110.0), window, cx);
+        let ws1_y = file_table_vertical_offset_y(&app, cx);
+        let ws1_x = file_table_horizontal_offset_x(&app, cx);
+
+        app.update(cx, |app, cx| app.select_workspace(ws2_id, cx));
+        window.render_frame(cx);
+        assert_eq!(app.read(cx).file_table.read(cx).selected_row(), None);
+        assert_eq!(file_table_vertical_offset_y(&app, cx), px(0.0));
+
+        select_file_table_row(&app, 27, cx);
+        scroll_file_table(&app, px(-620.0), px(-150.0), window, cx);
+        let ws2_y = file_table_vertical_offset_y(&app, cx);
+        let ws2_x = file_table_horizontal_offset_x(&app, cx);
+
+        // Switch back to WS1 -> restores WS1 selection and scroll.
+        app.update(cx, |app, cx| app.select_workspace(ws1_id, cx));
+        window.render_frame(cx);
+        assert_eq!(app.read(cx).file_table.read(cx).selected_row(), Some(14));
+        assert_eq!(file_table_vertical_offset_y(&app, cx), ws1_y);
+        assert_eq!(file_table_horizontal_offset_x(&app, cx), ws1_x);
+
+        // Switch back to WS2 -> restores WS2 selection and scroll.
+        app.update(cx, |app, cx| app.select_workspace(ws2_id, cx));
+        window.render_frame(cx);
+        assert_eq!(app.read(cx).file_table.read(cx).selected_row(), Some(27));
+        assert_eq!(file_table_vertical_offset_y(&app, cx), ws2_y);
+        assert_eq!(file_table_horizontal_offset_x(&app, cx), ws2_x);
+        assert!(opened_files.borrow().is_empty());
+    });
+}
+
+#[gpui_kit::test]
+fn in_tab_navigation_resets_view_state_without_resurrecting_stale_snapshot(
+    cx: &mut TestAppContext,
+) {
+    let dir_a = temp_fixture_dir("nav_reset_a");
+    let sub_a = dir_a.path().join("sub_a");
+    fs::create_dir(&sub_a).expect("create sub_a");
+    populate_numbered_files(dir_a.path(), "root", 60);
+    populate_numbered_files(&sub_a, "child", 60);
+
+    let dir_b = temp_fixture_dir("nav_reset_b");
+    populate_numbered_files(dir_b.path(), "b", 10);
+
+    let (app, opened_files, mut vcx) = open_test_app_with_options(
+        cx,
+        &[dir_a.path(), dir_b.path()],
+        size(px(700.0), px(500.0)),
+        false,
+    );
+
+    let (tab_a_id, tab_b_id) = vcx.update(|_window, cx| {
+        let tabs = app.read(cx).workspaces().tabs();
+        (tabs[0].id, tabs[1].id)
+    });
+
+    vcx.update(|window, cx| {
+        // Save a non-zero view state for Tab A by switching away and back.
+        select_file_table_row(&app, 12, cx);
+        scroll_file_table(&app, px(-450.0), px(-120.0), window, cx);
+        app.update(cx, |app, cx| app.select_tab(tab_b_id, cx));
+        window.render_frame(cx);
+        app.update(cx, |app, cx| app.select_tab(tab_a_id, cx));
+        window.render_frame(cx);
+        assert_eq!(app.read(cx).file_table.read(cx).selected_row(), Some(12));
+        assert!(app.read(cx).tab_view_states.contains(tab_a_id));
+
+        // Navigate into sub_a -> resets selection & scroll and clears Tab A's stale snapshot.
+        app.update(cx, |app, cx| app.navigate_active(sub_a.clone(), cx));
+        window.render_frame(cx);
+        assert_eq!(app.read(cx).file_table.read(cx).selected_row(), None);
+        assert_eq!(file_table_vertical_offset_y(&app, cx), px(0.0));
+        assert_eq!(file_table_horizontal_offset_x(&app, cx), px(0.0));
+        assert!(!app.read(cx).tab_view_states.contains(tab_a_id));
+
+        // Go Back -> resets again even if sub_a was selected/scrolled.
+        select_file_table_row(&app, 8, cx);
+        scroll_file_table(&app, px(-300.0), px(-90.0), window, cx);
+        app.update(cx, |app, cx| app.go_back(cx));
+        window.render_frame(cx);
+        assert_eq!(app.read(cx).file_table.read(cx).selected_row(), None);
+        assert_eq!(file_table_vertical_offset_y(&app, cx), px(0.0));
+        assert_eq!(file_table_horizontal_offset_x(&app, cx), px(0.0));
+
+        // Go Forward -> resets again.
+        select_file_table_row(&app, 5, cx);
+        scroll_file_table(&app, px(-240.0), px(-80.0), window, cx);
+        app.update(cx, |app, cx| app.go_forward(cx));
+        window.render_frame(cx);
+        assert_eq!(app.read(cx).file_table.read(cx).selected_row(), None);
+        assert_eq!(file_table_vertical_offset_y(&app, cx), px(0.0));
+        assert_eq!(file_table_horizontal_offset_x(&app, cx), px(0.0));
+
+        // Go Up -> resets again.
+        select_file_table_row(&app, 7, cx);
+        scroll_file_table(&app, px(-240.0), px(-80.0), window, cx);
+        app.update(cx, |app, cx| app.go_up(cx));
+        window.render_frame(cx);
+        assert_eq!(app.read(cx).file_table.read(cx).selected_row(), None);
+        assert_eq!(file_table_vertical_offset_y(&app, cx), px(0.0));
+        assert_eq!(file_table_horizontal_offset_x(&app, cx), px(0.0));
+
+        // Switching away and back now restores the post-navigation clean state, not row 12.
+        app.update(cx, |app, cx| app.select_tab(tab_b_id, cx));
+        window.render_frame(cx);
+        app.update(cx, |app, cx| app.select_tab(tab_a_id, cx));
+        window.render_frame(cx);
+        assert_eq!(app.read(cx).file_table.read(cx).selected_row(), None);
+        assert_eq!(file_table_vertical_offset_y(&app, cx), px(0.0));
+        assert_eq!(file_table_horizontal_offset_x(&app, cx), px(0.0));
+        assert!(opened_files.borrow().is_empty());
+    });
+}
+
+#[gpui_kit::test]
+fn restoring_tab_tracks_selected_path_across_mutations_and_clears_when_missing(
+    cx: &mut TestAppContext,
+) {
+    let dir_a = temp_fixture_dir("path_track_a");
+    let dir_b = temp_fixture_dir("path_track_b");
+    populate_numbered_files(dir_a.path(), "m", 25);
+    populate_numbered_files(dir_b.path(), "b", 5);
+
+    let (app, opened_files, mut vcx) = open_test_app(cx, &[dir_a.path(), dir_b.path()]);
+    let (tab_a_id, tab_b_id) = vcx.update(|_window, cx| {
+        let tabs = app.read(cx).workspaces().tabs();
+        (tabs[0].id, tabs[1].id)
+    });
+
+    vcx.update(|window, cx| {
+        // Select `m_10.txt` (row 10) on Tab A, then switch to Tab B.
+        select_file_table_row(&app, 10, cx);
+        assert_eq!(
+            app.read(cx)
+                .file_table
+                .read(cx)
+                .delegate()
+                .entry(10)
+                .map(|e| e.name.as_str()),
+            Some("m_10.txt")
+        );
+        app.update(cx, |app, cx| app.select_tab(tab_b_id, cx));
+        window.render_frame(cx);
+
+        // Insert two files sorting before `m_10.txt` while Tab B is active.
+        fs::write(dir_a.path().join("a_00_inserted.txt"), b"x").expect("write inserted 1");
+        fs::write(dir_a.path().join("a_01_inserted.txt"), b"x").expect("write inserted 2");
+
+        // Return to Tab A -> `m_10.txt` is re-selected at its new row index (12).
+        app.update(cx, |app, cx| app.select_tab(tab_a_id, cx));
+        window.render_frame(cx);
+        let table = app.read(cx).file_table.read(cx);
+        assert_eq!(table.selected_row(), Some(12));
+        assert_eq!(
+            table.delegate().entry(12).map(|e| e.name.as_str()),
+            Some("m_10.txt")
+        );
+
+        // Switch to Tab B, delete `m_10.txt`, then return to Tab A -> selection clears cleanly.
+        app.update(cx, |app, cx| app.select_tab(tab_b_id, cx));
+        window.render_frame(cx);
+        fs::remove_file(dir_a.path().join("m_10.txt")).expect("remove m_10.txt");
+
+        app.update(cx, |app, cx| app.select_tab(tab_a_id, cx));
+        window.render_frame(cx);
+        assert_eq!(app.read(cx).file_table.read(cx).selected_row(), None);
+        assert!(opened_files.borrow().is_empty());
+    });
+}
+
+#[gpui_kit::test]
+fn restoring_tab_clamps_scroll_on_shrink_and_resets_on_empty_or_error(cx: &mut TestAppContext) {
+    let dir_a = temp_fixture_dir("clamp_a");
+    let removable_a = dir_a.path().join("sub");
+    fs::create_dir(&removable_a).expect("create sub");
+    populate_numbered_files(&removable_a, "item", 60);
+
+    let dir_b = temp_fixture_dir("clamp_b");
+    populate_numbered_files(dir_b.path(), "b", 5);
+
+    let (app, opened_files, mut vcx) = open_test_app_with_options(
+        cx,
+        &[removable_a.as_path(), dir_b.path()],
+        size(px(700.0), px(500.0)),
+        false,
+    );
+    let (tab_a_id, tab_b_id) = vcx.update(|_window, cx| {
+        let tabs = app.read(cx).workspaces().tabs();
+        (tabs[0].id, tabs[1].id)
+    });
+
+    vcx.update(|window, cx| {
+        // Scroll deep on Tab A (60 items), switch to Tab B.
+        scroll_file_table(&app, px(-1200.0), px(-150.0), window, cx);
+        let deep_y = file_table_vertical_offset_y(&app, cx);
+        assert!(deep_y < px(-500.0));
+        app.update(cx, |app, cx| app.select_tab(tab_b_id, cx));
+        window.render_frame(cx);
+
+        // Partial shrink (60 -> 25 items): returning clamps vertical offset to the new valid max.
+        for i in 25..60 {
+            fs::remove_file(removable_a.join(format!("item_{i:02}.txt"))).expect("remove file");
+        }
+        app.update(cx, |app, cx| app.select_tab(tab_a_id, cx));
+        window.render_frame(cx);
+        let clamped_y = file_table_vertical_offset_y(&app, cx);
+        let max_y = app
+            .read(cx)
+            .file_table
+            .read(cx)
+            .vertical_scroll_handle
+            .0
+            .borrow()
+            .base_handle
+            .max_offset()
+            .y;
+        assert!(max_y > px(0.0));
+        assert!(
+            clamped_y < px(0.0) && clamped_y >= -max_y && clamped_y > deep_y,
+            "expected clamped offset in [-{max_y:?}, 0) above {deep_y:?}, got {clamped_y:?}"
+        );
+
+        // Full shrink below viewport (25 -> 3 items): returning clamps vertical offset to 0.
+        app.update(cx, |app, cx| app.select_tab(tab_b_id, cx));
+        window.render_frame(cx);
+        for i in 3..25 {
+            fs::remove_file(removable_a.join(format!("item_{i:02}.txt"))).expect("remove file");
+        }
+        app.update(cx, |app, cx| app.select_tab(tab_a_id, cx));
+        window.render_frame(cx);
+        assert_eq!(file_table_vertical_offset_y(&app, cx), px(0.0));
+
+        // Repopulate, select & scroll, then empty folder while away -> returning resets to 0 & None.
+        populate_numbered_files(&removable_a, "item", 60);
+        app.update(cx, |app, cx| app.refresh_active_directory(cx));
+        window.render_frame(cx);
+        select_file_table_row(&app, 10, cx);
+        scroll_file_table(&app, px(-600.0), px(-150.0), window, cx);
+        app.update(cx, |app, cx| app.select_tab(tab_b_id, cx));
+        window.render_frame(cx);
+
+        for i in 0..60 {
+            fs::remove_file(removable_a.join(format!("item_{i:02}.txt"))).expect("remove all");
+        }
+        app.update(cx, |app, cx| app.select_tab(tab_a_id, cx));
+        window.render_frame(cx);
+        assert!(window.find("file-list-empty").visible());
+        assert_eq!(app.read(cx).file_table.read(cx).selected_row(), None);
+        assert_eq!(file_table_vertical_offset_y(&app, cx), px(0.0));
+        assert_eq!(file_table_horizontal_offset_x(&app, cx), px(0.0));
+
+        // Repopulate, select & scroll, then delete folder (error view) while away -> resets to 0 & None.
+        populate_numbered_files(&removable_a, "item", 60);
+        app.update(cx, |app, cx| app.refresh_active_directory(cx));
+        window.render_frame(cx);
+        select_file_table_row(&app, 5, cx);
+        scroll_file_table(&app, px(-500.0), px(-150.0), window, cx);
+        app.update(cx, |app, cx| app.select_tab(tab_b_id, cx));
+        window.render_frame(cx);
+
+        fs::remove_dir_all(&removable_a).expect("remove dir");
+        app.update(cx, |app, cx| app.select_tab(tab_a_id, cx));
+        window.render_frame(cx);
+        assert!(window.find("file-list-error").visible());
+        assert_eq!(app.read(cx).file_table.read(cx).selected_row(), None);
+        assert_eq!(file_table_vertical_offset_y(&app, cx), px(0.0));
+        assert_eq!(file_table_horizontal_offset_x(&app, cx), px(0.0));
+        assert!(opened_files.borrow().is_empty());
+    });
+}
+
+#[gpui_kit::test]
+fn tab_view_state_is_not_persisted_across_restart(cx: &mut TestAppContext) {
+    let dir_a = temp_fixture_dir("volatile_a");
+    let dir_b = temp_fixture_dir("volatile_b");
+    populate_numbered_files(dir_a.path(), "a", 60);
+    populate_numbered_files(dir_b.path(), "b", 60);
+
+    let persisted_tab = |path: &Path| PersistedTab {
+        title: display_name_for_path(path),
+        current_path: path.to_path_buf(),
+    };
+    let initial = SessionData {
+        workspaces: vec![PersistedWorkspace {
+            name: "Default".to_string(),
+            bookmarks: Vec::new(),
+            tabs: vec![persisted_tab(dir_a.path()), persisted_tab(dir_b.path())],
+            active_index: 0,
+        }],
+        active_workspace_index: 0,
+        sidebar: SidebarState::default(),
+    };
+
+    let (app1, saved_sessions, opened1, mut vcx1) =
+        open_test_app_with_session_and_size(cx, initial, Vec::new(), size(px(700.0), px(500.0)));
+    let tab_b_id = vcx1.update(|_window, cx| app1.read(cx).workspaces().tabs()[1].id);
+
+    vcx1.update(|window, cx| {
+        select_file_table_row(&app1, 15, cx);
+        scroll_file_table(&app1, px(-480.0), px(-140.0), window, cx);
+        // Switch to Tab B to persist session.
+        app1.update(cx, |app, cx| app.select_tab(tab_b_id, cx));
+        window.render_frame(cx);
+        assert!(opened1.borrow().is_empty());
+    });
+
+    let saved = saved_sessions
+        .borrow()
+        .last()
+        .expect("saved session")
+        .clone();
+
+    let (app2, _saved2, opened2, mut vcx2) =
+        open_test_app_with_session_and_size(cx, saved, Vec::new(), size(px(700.0), px(500.0)));
+    let restored_tab_a_id = vcx2.update(|_window, cx| app2.read(cx).workspaces().tabs()[0].id);
+
+    vcx2.update(|window, cx| {
+        assert_eq!(app2.read(cx).file_table.read(cx).selected_row(), None);
+        assert_eq!(file_table_vertical_offset_y(&app2, cx), px(0.0));
+        assert_eq!(file_table_horizontal_offset_x(&app2, cx), px(0.0));
+
+        // Switching back to Tab A in the restarted app also starts clean at origin.
+        app2.update(cx, |app, cx| app.select_tab(restored_tab_a_id, cx));
+        window.render_frame(cx);
+        assert_eq!(app2.read(cx).file_table.read(cx).selected_row(), None);
+        assert_eq!(file_table_vertical_offset_y(&app2, cx), px(0.0));
+        assert_eq!(file_table_horizontal_offset_x(&app2, cx), px(0.0));
+        assert!(opened2.borrow().is_empty());
+    });
+}
+
+#[gpui_kit::test]
+fn refresh_preserves_selection_by_path_across_row_shift_and_clears_when_deleted(
+    cx: &mut TestAppContext,
+) {
+    let fixture = temp_fixture_dir("refresh_path_sel");
+    populate_numbered_files(fixture.path(), "item", 20);
+
+    let (app, opened_files, mut vcx) = open_test_app(cx, &[fixture.path()]);
+
+    vcx.update(|window, cx| {
+        select_file_table_row(&app, 10, cx);
+        assert_eq!(
+            app.read(cx)
+                .file_table
+                .read(cx)
+                .delegate()
+                .entry(10)
+                .map(|e| e.name.as_str()),
+            Some("item_10.txt")
+        );
+
+        // Add a file sorting before `item_10.txt` and refresh -> selection follows `item_10.txt` to row 11.
+        fs::write(fixture.path().join("aaa_before.txt"), b"x").expect("write aaa_before.txt");
+        app.update(cx, |app, cx| app.refresh_active_directory(cx));
+        window.render_frame(cx);
+
+        let table = app.read(cx).file_table.read(cx);
+        assert_eq!(table.selected_row(), Some(11));
+        assert_eq!(
+            table.delegate().entry(11).map(|e| e.name.as_str()),
+            Some("item_10.txt")
+        );
+
+        // Delete `item_10.txt` and refresh -> selection clears without mis-selecting row 11.
+        fs::remove_file(fixture.path().join("item_10.txt")).expect("remove item_10.txt");
+        app.update(cx, |app, cx| app.refresh_active_directory(cx));
+        window.render_frame(cx);
+        assert_eq!(app.read(cx).file_table.read(cx).selected_row(), None);
         assert!(opened_files.borrow().is_empty());
     });
 }
