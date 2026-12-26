@@ -9,8 +9,11 @@ use gpui_kit::{
     TestSupportExt as _, WeakEntity, Window, div, px,
 };
 use kura_core::format::{format_modified, format_size};
-use kura_core::model::FileEntry;
+use kura_core::model::{FileEntry, TabId};
+use kura_core::path::paths_equal;
 use std::cell::Cell;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 const COL_TYPE_WIDTH: f32 = 60.0;
@@ -104,6 +107,13 @@ impl FileTableDelegate {
     /// Returns the entry at `row_ix`, if in bounds.
     pub(super) fn entry(&self, row_ix: usize) -> Option<&FileEntry> {
         self.entries.get(row_ix)
+    }
+
+    /// Returns the row index matching `path` using Kura's platform path equality rules.
+    pub(super) fn find_row_by_path(&self, path: &Path) -> Option<usize> {
+        self.entries
+            .iter()
+            .position(|entry| paths_equal(&entry.path, path))
     }
 
     #[cfg(test)]
@@ -360,19 +370,120 @@ impl TableDelegate for FileTableDelegate {
     }
 }
 
-/// Resets the file table's vertical and horizontal scroll positions to the origin
-/// and cancels any queued deferred vertical scroll.
-pub(super) fn reset_file_table_scroll(table: &mut TableState<FileTableDelegate>) {
-    reset_file_table_vertical_scroll(table);
-    table.horizontal_scroll_handle.set_offset(Point::default());
+/// Ephemeral per-tab file list view state preserved across tab and workspace switches.
+///
+/// Kept strictly in memory (never written to `session.json`). Stores a path rather than
+/// a row index so selection restoration stays accurate if entries are added or removed
+/// while another tab is active.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub(super) struct TabFileViewState {
+    pub(super) selected_path: Option<PathBuf>,
+    pub(super) scroll_offset: Point<Pixels>,
 }
 
-/// Resets only the file table's vertical scroll position and clears any deferred
-/// scroll request (used when an in-place refresh transitions to an empty/error view).
-pub(super) fn reset_file_table_vertical_scroll(table: &mut TableState<FileTableDelegate>) {
+/// In-memory map from globally unique `TabId` to its ephemeral file list view state.
+#[derive(Debug, Default)]
+pub(super) struct TabViewStateStore {
+    states: HashMap<TabId, TabFileViewState>,
+}
+
+impl TabViewStateStore {
+    pub(super) fn save(&mut self, tab_id: TabId, state: TabFileViewState) {
+        self.states.insert(tab_id, state);
+    }
+
+    pub(super) fn get(&self, tab_id: TabId) -> Option<&TabFileViewState> {
+        self.states.get(&tab_id)
+    }
+
+    pub(super) fn remove(&mut self, tab_id: TabId) {
+        self.states.remove(&tab_id);
+    }
+
+    pub(super) fn remove_all(&mut self, tab_ids: impl IntoIterator<Item = TabId>) {
+        for tab_id in tab_ids {
+            self.states.remove(&tab_id);
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn len(&self) -> usize {
+        self.states.len()
+    }
+
+    #[cfg(test)]
+    pub(super) fn contains(&self, tab_id: TabId) -> bool {
+        self.states.contains_key(&tab_id)
+    }
+}
+
+/// Captures the active selection path and vertical/horizontal scroll offsets from `table`.
+pub(super) fn capture_file_table_view_state(
+    table: &TableState<FileTableDelegate>,
+) -> TabFileViewState {
+    let selected_path = table
+        .selected_row()
+        .and_then(|row_ix| table.delegate().entry(row_ix))
+        .map(|entry| entry.path.clone());
+    let scroll_y = table
+        .vertical_scroll_handle
+        .0
+        .borrow()
+        .base_handle
+        .offset()
+        .y;
+    let scroll_x = table.horizontal_scroll_handle.offset().x;
+    TabFileViewState {
+        selected_path,
+        scroll_offset: Point {
+            x: scroll_x,
+            y: scroll_y,
+        },
+    }
+}
+
+/// Restores `state` onto `table`, or resets selection and scroll to origin when `state`
+/// is `None` or the table currently has no entries (empty folder or read error).
+pub(super) fn apply_file_table_view_state(
+    table: &mut TableState<FileTableDelegate>,
+    state: Option<&TabFileViewState>,
+    cx: &mut Context<TableState<FileTableDelegate>>,
+) {
+    let Some(state) = state.filter(|_| table.delegate().entries_len() > 0) else {
+        table.clear_selection(cx);
+        reset_file_table_scroll(table);
+        return;
+    };
+
+    let matched_row = state
+        .selected_path
+        .as_deref()
+        .and_then(|path| table.delegate().find_row_by_path(path));
+    if let Some(row_ix) = matched_row {
+        table.set_selected_row(row_ix, cx);
+    } else {
+        table.clear_selection(cx);
+    }
+
+    let mut vertical = table.vertical_scroll_handle.0.borrow_mut();
+    vertical.deferred_scroll_to_item = None;
+    vertical.base_handle.set_offset(Point {
+        x: px(0.0),
+        y: state.scroll_offset.y,
+    });
+    drop(vertical);
+    table.horizontal_scroll_handle.set_offset(Point {
+        x: state.scroll_offset.x,
+        y: px(0.0),
+    });
+}
+
+fn reset_file_table_scroll(table: &mut TableState<FileTableDelegate>) {
     let mut vertical = table.vertical_scroll_handle.0.borrow_mut();
     vertical.deferred_scroll_to_item = None;
     vertical.base_handle.set_offset(Point::default());
+    drop(vertical);
+    table.horizontal_scroll_handle.set_offset(Point::default());
 }
 
 impl KuraApp {

@@ -1,5 +1,6 @@
 use super::file_list::{
-    FileTableDelegate, reset_file_table_scroll, reset_file_table_vertical_scroll,
+    FileTableDelegate, TabViewStateStore, apply_file_table_view_state,
+    capture_file_table_view_state,
 };
 use super::folder_tree::{FolderTreeEvent, FolderTreePanel};
 use super::shortcuts::APP_KEY_CONTEXT;
@@ -22,6 +23,16 @@ use std::path::{Path, PathBuf};
 type SessionSaver = Box<dyn Fn(&SessionData) -> Result<(), String>>;
 type FileOpener = Box<dyn Fn(&Path) -> std::io::Result<()>>;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FileListReloadMode {
+    /// Reset selection and scroll to origin (startup and in-tab folder navigation).
+    Reset,
+    /// Restore the active tab's saved view state, or reset when none is recorded.
+    RestoreTab,
+    /// Capture live view state before reloading and restore it by path/offset (manual Refresh).
+    RefreshInPlace,
+}
+
 /// Root GPUI view for Kura's single-window tabbed file explorer.
 pub struct KuraApp {
     workspaces: WorkspaceManager,
@@ -29,6 +40,7 @@ pub struct KuraApp {
     pub(super) sidebar: SidebarState,
     pub(super) sidebar_scroll: SidebarScrollHandles,
     pub(super) tab_bar_scroll: ScrollHandle,
+    pub(super) tab_view_states: TabViewStateStore,
     pub(super) file_table: Entity<TableState<FileTableDelegate>>,
     pub(super) folder_tree: Entity<FolderTreePanel>,
     pub(super) drives: Vec<PathBuf>,
@@ -116,30 +128,34 @@ impl KuraApp {
 
     pub(super) fn navigate_active(&mut self, path: PathBuf, cx: &mut Context<Self>) {
         if self.workspaces.navigate_active(path) {
-            self.persist_and_refresh(true, cx);
+            self.tab_view_states.remove(self.workspaces.active_tab_id());
+            self.persist_and_refresh(Some(FileListReloadMode::Reset), cx);
         }
     }
 
     pub(super) fn go_back(&mut self, cx: &mut Context<Self>) {
         if self.workspaces.go_back() {
-            self.persist_and_refresh(true, cx);
+            self.tab_view_states.remove(self.workspaces.active_tab_id());
+            self.persist_and_refresh(Some(FileListReloadMode::Reset), cx);
         }
     }
 
     pub(super) fn go_forward(&mut self, cx: &mut Context<Self>) {
         if self.workspaces.go_forward() {
-            self.persist_and_refresh(true, cx);
+            self.tab_view_states.remove(self.workspaces.active_tab_id());
+            self.persist_and_refresh(Some(FileListReloadMode::Reset), cx);
         }
     }
 
     pub(super) fn go_up(&mut self, cx: &mut Context<Self>) {
         if self.workspaces.go_up() {
-            self.persist_and_refresh(true, cx);
+            self.tab_view_states.remove(self.workspaces.active_tab_id());
+            self.persist_and_refresh(Some(FileListReloadMode::Reset), cx);
         }
     }
 
     pub(super) fn refresh_active_directory(&mut self, cx: &mut Context<Self>) {
-        self.reload_active_file_table(false, cx);
+        self.reload_active_file_table(FileListReloadMode::RefreshInPlace, cx);
         if self.sidebar.is_visible(SidebarSection::Folders) {
             let active_path = self
                 .workspaces
@@ -156,7 +172,8 @@ impl KuraApp {
         let prev_active = self.workspaces.active_tab_id();
         let target_tab = self.workspaces.open_or_focus_path(path);
         if target_tab != prev_active {
-            self.persist_and_refresh(true, cx);
+            self.save_tab_view_state(prev_active, cx);
+            self.persist_and_refresh(Some(FileListReloadMode::RestoreTab), cx);
         } else {
             self.scroll_active_tab_into_view();
             cx.notify();
@@ -164,13 +181,15 @@ impl KuraApp {
     }
 
     pub(super) fn open_new_tab(&mut self, cx: &mut Context<Self>) {
+        let prev_active = self.workspaces.active_tab_id();
         let current_path = self
             .workspaces
             .active_tab()
             .map(|t| t.current_path.clone())
             .unwrap_or_else(default_initial_path);
+        self.save_tab_view_state(prev_active, cx);
         self.workspaces.open_new_tab(current_path);
-        self.persist_and_refresh(true, cx);
+        self.persist_and_refresh(Some(FileListReloadMode::RestoreTab), cx);
     }
 
     /// Switches focus to `tab_id`, persists the session, and reloads the active directory.
@@ -178,7 +197,8 @@ impl KuraApp {
         let prev_active = self.workspaces.active_tab_id();
         self.workspaces.select_tab(tab_id);
         if self.workspaces.active_tab_id() != prev_active {
-            self.persist_and_refresh(true, cx);
+            self.save_tab_view_state(prev_active, cx);
+            self.persist_and_refresh(Some(FileListReloadMode::RestoreTab), cx);
         } else {
             self.scroll_active_tab_into_view();
             cx.notify();
@@ -188,8 +208,10 @@ impl KuraApp {
     pub(super) fn close_tab(&mut self, tab_id: TabId, cx: &mut Context<Self>) {
         let prev_active = self.workspaces.active_tab_id();
         if self.workspaces.close_tab(tab_id) {
-            let active_changed = self.workspaces.active_tab_id() != prev_active;
-            self.persist_and_refresh(active_changed, cx);
+            self.tab_view_states.remove(tab_id);
+            let reload_mode = (self.workspaces.active_tab_id() != prev_active)
+                .then_some(FileListReloadMode::RestoreTab);
+            self.persist_and_refresh(reload_mode, cx);
         }
     }
 
@@ -199,14 +221,18 @@ impl KuraApp {
     }
 
     pub(super) fn select_next_tab(&mut self, cx: &mut Context<Self>) {
+        let prev_active = self.workspaces.active_tab_id();
         if self.workspaces.select_next_tab() {
-            self.persist_and_refresh(true, cx);
+            self.save_tab_view_state(prev_active, cx);
+            self.persist_and_refresh(Some(FileListReloadMode::RestoreTab), cx);
         }
     }
 
     pub(super) fn select_prev_tab(&mut self, cx: &mut Context<Self>) {
+        let prev_active = self.workspaces.active_tab_id();
         if self.workspaces.select_prev_tab() {
-            self.persist_and_refresh(true, cx);
+            self.save_tab_view_state(prev_active, cx);
+            self.persist_and_refresh(Some(FileListReloadMode::RestoreTab), cx);
         }
     }
 
@@ -227,13 +253,13 @@ impl KuraApp {
             if added {
                 self.sidebar_scroll.scroll_bookmarks_to_bottom();
             }
-            self.persist_and_refresh(false, cx);
+            self.persist_and_refresh(None, cx);
         }
     }
 
     pub(super) fn remove_bookmark(&mut self, path: &Path, cx: &mut Context<Self>) {
         if self.workspaces.remove_bookmark(path) {
-            self.persist_and_refresh(false, cx);
+            self.persist_and_refresh(None, cx);
         }
     }
 
@@ -249,7 +275,7 @@ impl KuraApp {
         if section == SidebarSection::Folders && self.sidebar.is_visible(SidebarSection::Folders) {
             self.sync_folder_tree_to_active_tab(cx);
         }
-        self.persist_and_refresh(false, cx);
+        self.persist_and_refresh(None, cx);
     }
 
     pub(super) fn minimize_sidebar_section(
@@ -261,7 +287,7 @@ impl KuraApp {
             if !self.sidebar.is_visible(SidebarSection::Workspaces) {
                 self.commit_workspace_rename_value(cx);
             }
-            self.persist_and_refresh(false, cx);
+            self.persist_and_refresh(None, cx);
         }
     }
 
@@ -273,17 +299,20 @@ impl KuraApp {
         if self.sidebar.is_visible(SidebarSection::Folders) {
             self.sync_folder_tree_to_active_tab(cx);
         }
-        self.persist_and_refresh(false, cx);
+        self.persist_and_refresh(None, cx);
     }
 
     pub(super) fn select_workspace(&mut self, id: WorkspaceId, cx: &mut Context<Self>) {
         let renamed = self.commit_workspace_rename_value(cx);
+        let prev_active_tab = self.workspaces.active_tab_id();
         let switched = self.workspaces.select_workspace(id);
         if switched {
+            self.save_tab_view_state(prev_active_tab, cx);
             self.sidebar_scroll.reset_bookmarks();
         }
         if switched || renamed {
-            self.persist_and_refresh(switched, cx);
+            let reload_mode = switched.then_some(FileListReloadMode::RestoreTab);
+            self.persist_and_refresh(reload_mode, cx);
         } else {
             cx.notify();
         }
@@ -291,13 +320,15 @@ impl KuraApp {
 
     pub(super) fn create_new_workspace(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.commit_workspace_rename_value(cx);
+        let prev_active_tab = self.workspaces.active_tab_id();
         let initial_path = self
             .workspaces
             .active_tab()
             .map(|t| t.current_path.clone())
             .unwrap_or_else(default_initial_path);
+        self.save_tab_view_state(prev_active_tab, cx);
         let id = self.workspaces.create_workspace(None, initial_path);
-        self.persist_and_refresh(true, cx);
+        self.persist_and_refresh(Some(FileListReloadMode::RestoreTab), cx);
         self.start_workspace_rename(id, window, cx);
         self.sidebar_scroll.reset_bookmarks();
         // Scroll to the bottom after starting rename so the input row and bottom padding stay visible.
@@ -316,10 +347,16 @@ impl KuraApp {
             self.commit_workspace_rename_value(cx)
         };
 
+        let removed_tab_ids: Vec<TabId> = self
+            .workspaces
+            .workspace(id)
+            .map(|ws| ws.tabs().iter().map(|tab| tab.id).collect())
+            .unwrap_or_default();
         let prev_active_ws = self.workspaces.active_workspace_id();
         let deleted = self.workspaces.delete_workspace(id);
         let active_changed = deleted && self.workspaces.active_workspace_id() != prev_active_ws;
         if deleted {
+            self.tab_view_states.remove_all(removed_tab_ids);
             if active_changed {
                 self.sidebar_scroll.reset_bookmarks();
             }
@@ -334,7 +371,8 @@ impl KuraApp {
             }
         }
         if deleted || renamed_other {
-            self.persist_and_refresh(active_changed, cx);
+            let reload_mode = active_changed.then_some(FileListReloadMode::RestoreTab);
+            self.persist_and_refresh(reload_mode, cx);
         } else if was_editing_target {
             cx.notify();
         }
@@ -345,7 +383,7 @@ impl KuraApp {
             return;
         }
         if self.commit_workspace_rename_value(cx) {
-            self.persist_and_refresh(false, cx);
+            self.persist_and_refresh(None, cx);
         } else {
             cx.notify();
         }
@@ -360,18 +398,23 @@ impl KuraApp {
             .rename_workspace(editor.workspace_id(), next_name)
     }
 
-    fn reload_active_directory(&mut self, cx: &mut Context<Self>) {
-        self.reload_active_file_table(true, cx);
+    fn save_tab_view_state(&mut self, tab_id: TabId, cx: &App) {
+        let state = capture_file_table_view_state(self.file_table.read(cx));
+        self.tab_view_states.save(tab_id, state);
+    }
+
+    fn reload_active_directory(&mut self, mode: FileListReloadMode, cx: &mut Context<Self>) {
+        self.reload_active_file_table(mode, cx);
         if self.sidebar.is_visible(SidebarSection::Folders) {
             self.sync_folder_tree_to_active_tab(cx);
         }
     }
 
-    fn reload_active_file_table(&mut self, reset_scroll: bool, cx: &mut Context<Self>) {
-        let (entries, error_message) = match self.workspaces.active_tab() {
+    fn reload_active_file_table(&mut self, mode: FileListReloadMode, cx: &mut Context<Self>) {
+        let (active_tab_id, entries, error_message) = match self.workspaces.active_tab() {
             None => {
                 tracing::warn!("Attempted to reload directory with no active tab");
-                (Vec::new(), Some("No active tab".to_string()))
+                (None, Vec::new(), Some("No active tab".to_string()))
             }
             Some(tab) => match read_directory(&tab.current_path) {
                 Ok(entries) => {
@@ -381,34 +424,42 @@ impl KuraApp {
                         entry_count = entries.len(),
                         "Loaded directory"
                     );
-                    (entries, None)
+                    (Some(tab.id), entries, None)
                 }
                 Err(err) => {
                     tracing::warn!(tab_id = tab.id.0, error = %err, "Failed to read active directory");
-                    (Vec::new(), Some(err))
+                    (Some(tab.id), Vec::new(), Some(err))
                 }
             },
         };
 
-        let is_empty = entries.is_empty();
+        let target_state = match mode {
+            FileListReloadMode::Reset => None,
+            FileListReloadMode::RestoreTab => {
+                active_tab_id.and_then(|id| self.tab_view_states.get(id).cloned())
+            }
+            FileListReloadMode::RefreshInPlace => {
+                Some(capture_file_table_view_state(self.file_table.read(cx)))
+            }
+        };
+
         self.file_table.update(cx, |table, cx| {
             table.delegate_mut().set_data(entries, error_message);
-            table.clear_selection(cx);
-            if reset_scroll {
-                reset_file_table_scroll(table);
-            } else if is_empty {
-                reset_file_table_vertical_scroll(table);
-            }
+            apply_file_table_view_state(table, target_state.as_ref(), cx);
         });
         self.scroll_active_tab_into_view();
     }
 
-    fn persist_and_refresh(&mut self, reload_dir: bool, cx: &mut Context<Self>) {
+    fn persist_and_refresh(
+        &mut self,
+        reload_mode: Option<FileListReloadMode>,
+        cx: &mut Context<Self>,
+    ) {
         if let Err(err) = (self.session_saver)(&self.current_session()) {
             tracing::error!(error = %err, "Failed to save session");
         }
-        if reload_dir {
-            self.reload_active_directory(cx);
+        if let Some(mode) = reload_mode {
+            self.reload_active_directory(mode, cx);
         }
         cx.notify();
     }
@@ -458,6 +509,7 @@ impl KuraApp {
             sidebar,
             sidebar_scroll: SidebarScrollHandles::default(),
             tab_bar_scroll: ScrollHandle::new(),
+            tab_view_states: TabViewStateStore::default(),
             file_table,
             folder_tree,
             drives,
@@ -475,7 +527,7 @@ impl KuraApp {
             drive_count = app.drives.len(),
             "Workspaces initialized"
         );
-        app.reload_active_directory(cx);
+        app.reload_active_directory(FileListReloadMode::Reset, cx);
         app.focus_file_table(window, cx);
         app
     }
