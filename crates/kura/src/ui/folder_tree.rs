@@ -568,14 +568,13 @@ mod tests {
             active_workspace_index: 0,
             sidebar: SidebarState::default(),
         };
-        // Use a wide window so every breadcrumb segment under the temp fixture path stays visible.
         cx.update(gpui_kit::init);
         let opened_files = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
         let opened_files_for_closure = std::rc::Rc::clone(&opened_files);
         let app_slot = std::rc::Rc::new(std::cell::RefCell::new(None));
         let app_slot_for_closure = std::rc::Rc::clone(&app_slot);
         let drives = vec![drive_a.path().to_path_buf(), drive_b.path().to_path_buf()];
-        let window = cx.open_window(size(px(1600.0), px(760.0)), move |window, cx| {
+        let window = cx.open_window(size(px(1180.0), px(760.0)), move |window, cx| {
             let view = cx.new(|cx| {
                 crate::ui::app::KuraApp::new_for_test_with_session(
                     session,

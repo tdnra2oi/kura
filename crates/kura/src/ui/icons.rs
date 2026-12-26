@@ -49,6 +49,7 @@ mod tests {
         IconName::ChevronDown,
         IconName::ChevronRight,
         IconName::Close,
+        IconName::Ellipsis,
         IconName::File,
         IconName::Folder,
         IconName::FolderOpen,
