@@ -49,3 +49,7 @@ Designed to avoid scattered file explorer windows and organize folders by work c
 cargo test
 cargo run
 ```
+
+## License
+
+Licensed under the [MIT License](LICENSE). Third-party dependency notices for binary distributions are generated with `cargo-about` using `about.toml` and `about.hbs`.

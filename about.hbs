@@ -1,0 +1,19 @@
+Third-Party Licenses
+====================
+
+This binary distribution of Kura includes third-party Rust crates.
+The licenses and source locations for each included dependency are listed below.
+
+{{#each licenses}}
+================================================================================
+{{{name}}} ({{{id}}})
+================================================================================
+
+Used by:
+{{#each used_by}}
+- {{{crate.name}}} {{{crate.version}}} ({{#if crate.repository}}{{{crate.repository}}}{{else}}https://crates.io/crates/{{{crate.name}}}{{/if}})
+{{/each}}
+
+{{{text}}}
+
+{{/each}}
