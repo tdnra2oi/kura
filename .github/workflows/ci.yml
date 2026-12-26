@@ -31,14 +31,92 @@ permissions:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+  cancel-in-progress: true
 
 env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  check:
-    name: Format, Clippy & Test (Windows)
+  preflight:
+    name: Check if main push needs CI
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: read
+    outputs:
+      should_run: ${{ steps.check.outputs.should_run }}
+    steps:
+      - name: Decide whether to run Windows CI
+        id: check
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          HEAD_SHA: ${{ github.sha }}
+          BEFORE_SHA: ${{ github.event.before }}
+        run: |
+          set -euo pipefail
+
+          set_result() {
+            local value="$1"
+            local reason="$2"
+            echo "should_run=${value}" >> "$GITHUB_OUTPUT"
+            echo "${reason} -> should_run=${value}"
+            exit 0
+          }
+
+          if [[ -z "${BEFORE_SHA}" || "${BEFORE_SHA}" == "0000000000000000000000000000000000000000" ]]; then
+            set_result "true" "No previous commit on main"
+          fi
+
+          if ! CHANGED_FILES=$(gh api "repos/${REPO}/compare/${BEFORE_SHA}...${HEAD_SHA}" --jq '.files[].filename'); then
+            set_result "true" "Failed to inspect changed files between ${BEFORE_SHA} and ${HEAD_SHA}"
+          fi
+
+          if echo "${CHANGED_FILES}" | grep -Eq '(^|/)Cargo\.(toml|lock)$|^rust-toolchain'; then
+            set_result "true" "Dependency or toolchain files changed (refreshing main cache)"
+          fi
+
+          if ! PR_JSON=$(gh api "repos/${REPO}/commits/${HEAD_SHA}/pulls"); then
+            set_result "true" "Failed to query associated pull requests for ${HEAD_SHA}"
+          fi
+
+          PR_HEAD_SHA=$(echo "${PR_JSON}" | jq -r --arg sha "${HEAD_SHA}" '([.[] | select(.merge_commit_sha == $sha and .merged_at != null)] | first) | .head.sha // empty')
+          PR_NUMBER=$(echo "${PR_JSON}" | jq -r --arg sha "${HEAD_SHA}" '([.[] | select(.merge_commit_sha == $sha and .merged_at != null)] | first) | .number // empty')
+
+          if [[ -z "${PR_HEAD_SHA}" ]]; then
+            set_result "true" "Commit ${HEAD_SHA} is not associated with a merged PR"
+          fi
+
+          if ! COMPARE_STATUS=$(gh api "repos/${REPO}/compare/${BEFORE_SHA}...${PR_HEAD_SHA}" --jq '.status'); then
+            set_result "true" "Failed to compare ${BEFORE_SHA}...${PR_HEAD_SHA} for PR #${PR_NUMBER}"
+          fi
+
+          if [[ "${COMPARE_STATUS}" != "ahead" && "${COMPARE_STATUS}" != "identical" ]]; then
+            set_result "true" "PR #${PR_NUMBER} (${PR_HEAD_SHA}) did not include latest main ${BEFORE_SHA} (status=${COMPARE_STATUS})"
+          fi
+
+          if ! PASSED_RUN_ID=$(gh api "repos/${REPO}/actions/workflows/ci.yml/runs?head_sha=${PR_HEAD_SHA}&event=pull_request&status=completed&per_page=20" --jq '[.workflow_runs[] | select(.conclusion == "success")] | first | .id // empty'); then
+            set_result "true" "Failed to query CI workflow runs for PR #${PR_NUMBER} (${PR_HEAD_SHA})"
+          fi
+
+          if [[ -z "${PASSED_RUN_ID}" ]]; then
+            set_result "true" "No passing pull_request CI run found for PR #${PR_NUMBER} (${PR_HEAD_SHA})"
+          fi
+
+          set_result "false" "PR #${PR_NUMBER} (${PR_HEAD_SHA}) already includes ${BEFORE_SHA} (status=${COMPARE_STATUS}) and passed CI run ${PASSED_RUN_ID}"
+
+  ci:
+    name: Format, Clippy, Test & Coverage (Windows)
+    needs: preflight
+    if: >-
+      !cancelled() && (
+        github.event_name != 'push' ||
+        needs.preflight.result != 'success' ||
+        needs.preflight.outputs.should_run == 'true'
+      )
     runs-on: windows-latest
     steps:
       - name: Checkout repository
@@ -47,31 +125,7 @@ jobs:
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
         with:
-          components: rustfmt, clippy
-
-      - name: Cache Cargo artifacts
-        uses: Swatinem/rust-cache@v2
-
-      - name: Check formatting
-        run: cargo fmt --all -- --check
-
-      - name: Run clippy
-        run: cargo clippy --workspace --all-targets -- -D warnings
-
-      - name: Run tests
-        run: cargo test --workspace
-
-  coverage:
-    name: Test Coverage (Windows)
-    runs-on: windows-latest
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v7
-
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          components: llvm-tools
+          components: rustfmt, clippy, llvm-tools
 
       - name: Install cargo-llvm-cov
         uses: taiki-e/install-action@v2
@@ -82,8 +136,12 @@ jobs:
         uses: Swatinem/rust-cache@v2
         with:
           cache-bin: false
-          workspaces: |
-            . -> target/llvm-cov-target
+
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+
+      - name: Run clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
 
       - name: Clean coverage artifacts
         run: cargo llvm-cov clean --workspace
