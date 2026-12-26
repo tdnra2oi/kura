@@ -13,7 +13,7 @@ Designed to avoid scattered file explorer windows and organize folders by work c
 - Toolbar bookmark toggle for the active folder
 - Automatic multi-workspace session save and restore across restarts (including sidebar visibility state)
 - Virtualized 4-column file list (`Type`, `Name`, `Modified`, `Size`) with folder/file icons, double-click folder navigation, and opening files in the OS default app
-- Back / Forward / Up history, clickable breadcrumbs, manual refresh, and quick drive switching
+- Back / Forward / Up history, clickable breadcrumbs (with overflow menu for deep paths), manual refresh, and quick drive switching
 - Keyboard-driven file list navigation (`↑` / `↓` with scroll follow, `Enter` to open folders or launch files), history/parent navigation (`Backspace` / `Alt+↑`, `Alt+←` / `Alt+→`), and tab shortcuts (`Ctrl+T`, `Ctrl+W`, `Ctrl+Tab` / `Ctrl+Shift+Tab`)
 - Unified vector icons across the icon rail, sidebar, tab bar, toolbar, and file list
 - Light and dark themes synced with Windows system appearance

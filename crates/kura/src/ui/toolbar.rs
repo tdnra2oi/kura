@@ -1,10 +1,18 @@
 use super::app::KuraApp;
 use super::icons::{IconName, ui_icon};
 use super::theme::{icon_button, icon_toggle_button, surface_colors};
-use gpui_kit::component::{ActiveTheme as _, Size};
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
+use gpui_kit::component::{ActiveTheme as _, Sizable as _, Size};
 use gpui_kit::prelude::*;
-use gpui_kit::{AnyElement, Context, IntoElement, TestSupportExt as _, div};
+use gpui_kit::{
+    Anchor, AnyElement, App, AvailableSpace, Bounds, Context, Element, ElementId, GlobalElementId,
+    InspectorElementId, IntoElement, LayoutId, Pixels, SharedString, Style, TestSupportExt as _,
+    TextRun, WeakEntity, Window, div, px, relative, rems, size,
+};
 use kura_core::path::path_breadcrumbs;
+use std::panic::Location;
+use std::path::PathBuf;
 
 impl KuraApp {
     pub(super) fn render_toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -17,47 +25,12 @@ impl KuraApp {
         let can_up = self.workspaces().can_go_up();
         let is_bookmarked = self.workspaces().is_active_bookmarked();
         let breadcrumbs = path_breadcrumbs(&active.current_path);
+        let app_weak = cx.weak_entity();
 
         let theme = cx.theme();
         let toolbar_bg = surface_colors(cx).tab_active;
         let border = theme.border;
         let main_bg = theme.background;
-        let fg = theme.foreground;
-        let dim_fg = theme.muted_foreground.opacity(0.6);
-        let hover_bg = theme.list_hover;
-
-        let crumb_elements: Vec<AnyElement> = breadcrumbs
-            .into_iter()
-            .enumerate()
-            .flat_map(|(ix, (label, path))| {
-                let mut parts: Vec<AnyElement> = Vec::new();
-                if ix > 0 {
-                    parts.push(
-                        ui_icon(IconName::ChevronRight, Size::XSmall)
-                            .text_color(dim_fg)
-                            .into_any_element(),
-                    );
-                }
-                parts.push(
-                    div()
-                        .id(("crumb", ix))
-                        .test_support()
-                        .px_1p5()
-                        .py_0p5()
-                        .rounded_sm()
-                        .hover(move |s| s.bg(hover_bg))
-                        .cursor_pointer()
-                        .text_sm()
-                        .text_color(fg)
-                        .on_click(cx.listener(move |this, _ev, _win, cx| {
-                            this.navigate_active(path.clone(), cx);
-                        }))
-                        .child(label)
-                        .into_any_element(),
-                );
-                parts
-            })
-            .collect();
 
         div()
             .id("toolbar")
@@ -103,6 +76,8 @@ impl KuraApp {
             // Breadcrumbs
             .child(
                 div()
+                    .id("breadcrumb-bar")
+                    .test_support()
                     .flex_1()
                     .min_w_0()
                     .overflow_hidden()
@@ -114,8 +89,10 @@ impl KuraApp {
                     .border_color(border)
                     .flex()
                     .items_center()
-                    .gap_1()
-                    .children(crumb_elements),
+                    .child(BreadcrumbRow {
+                        breadcrumbs,
+                        app_weak,
+                    }),
             )
             // Bookmark toggle for active folder
             .child({
@@ -146,21 +123,335 @@ impl KuraApp {
     }
 }
 
+/// Single-pass breadcrumb row that collapses leading segments into an overflow
+/// dropdown menu based on the actual resolved container width during prepaint.
+struct BreadcrumbRow {
+    breadcrumbs: Vec<(String, PathBuf)>,
+    app_weak: WeakEntity<KuraApp>,
+}
+
+impl Element for BreadcrumbRow {
+    type RequestLayoutState = ();
+    type PrepaintState = AnyElement;
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, Self::RequestLayoutState) {
+        let mut style = Style {
+            flex_grow: 1.0,
+            flex_shrink: 1.0,
+            ..Default::default()
+        };
+        style.min_size.width = px(0.0).into();
+        style.size.width = relative(1.0).into();
+        style.size.height = rems(1.5).into();
+        (window.request_layout(style, [], cx), ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _request_layout: &mut Self::RequestLayoutState,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Self::PrepaintState {
+        let available_width = f32::from(bounds.size.width);
+        let rem = f32::from(window.rem_size());
+        let font_size = px(0.875 * rem);
+        let font = window.text_style().font();
+        let color = cx.theme().foreground;
+        // Horizontal padding (`px_1p5` = 0.375rem each side) plus 1px rounding buffer.
+        let pill_padding_x = 0.75 * rem + 1.0;
+
+        let segment_widths: Vec<f32> = self
+            .breadcrumbs
+            .iter()
+            .map(|(label, _)| {
+                let run = TextRun {
+                    len: label.len(),
+                    font: font.clone(),
+                    color,
+                    background_color: None,
+                    underline: None,
+                    strikethrough: None,
+                };
+                let shaped =
+                    window
+                        .text_system()
+                        .shape_line(label.clone().into(), font_size, &[run], None);
+                f32::from(shaped.width).ceil() + pill_padding_x
+            })
+            .collect();
+
+        // Separator (`ChevronRight` Size::XSmall = 0.75rem) plus both `gap_1` (0.25rem) margins.
+        let separator_width = 1.25 * rem;
+        // Overflow button (`Button::small` icon-only = `size_6` = 1.5rem).
+        let overflow_button_width = 1.5 * rem;
+        let collapsed_count = compute_collapsed_count(
+            &segment_widths,
+            available_width,
+            separator_width,
+            overflow_button_width,
+        );
+
+        let mut row = build_breadcrumb_row(&self.breadcrumbs, collapsed_count, &self.app_weak, cx);
+        row.layout_as_root(
+            size(
+                AvailableSpace::Definite(bounds.size.width),
+                AvailableSpace::Definite(bounds.size.height),
+            ),
+            window,
+            cx,
+        );
+        row.prepaint_at(bounds.origin, window, cx);
+        row
+    }
+
+    fn paint(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        _bounds: Bounds<Pixels>,
+        _request_layout: &mut Self::RequestLayoutState,
+        row: &mut Self::PrepaintState,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        row.paint(window, cx);
+    }
+}
+
+fn build_breadcrumb_row(
+    breadcrumbs: &[(String, PathBuf)],
+    collapsed_count: usize,
+    app_weak: &WeakEntity<KuraApp>,
+    cx: &App,
+) -> AnyElement {
+    let theme = cx.theme();
+    let fg = theme.foreground;
+    let dim_fg = theme.muted_foreground.opacity(0.6);
+    let hover_bg = theme.list_hover;
+    let total = breadcrumbs.len();
+
+    let mut children: Vec<AnyElement> = Vec::new();
+
+    if collapsed_count > 0 {
+        let collapsed_items: Vec<(SharedString, PathBuf)> = breadcrumbs[..collapsed_count]
+            .iter()
+            .map(|(label, path)| (label.clone().into(), path.clone()))
+            .collect();
+        let app_weak_for_menu = app_weak.clone();
+
+        children.push(
+            div()
+                .flex_shrink_0()
+                .flex()
+                .items_center()
+                .child(
+                    Button::new("crumb-overflow")
+                        .small()
+                        .ghost()
+                        .icon(IconName::Ellipsis)
+                        .dropdown_menu(move |mut menu, _window, _cx| {
+                            menu = menu.scrollable(true);
+                            for (label, path) in &collapsed_items {
+                                let path = path.clone();
+                                let app_weak = app_weak_for_menu.clone();
+                                menu = menu.item(PopupMenuItem::new(label.clone()).on_click(
+                                    move |_ev, _win, cx| {
+                                        if let Some(app) = app_weak.upgrade() {
+                                            app.update(cx, |app, cx| {
+                                                app.navigate_active(path.clone(), cx);
+                                            });
+                                        }
+                                    },
+                                ));
+                            }
+                            menu
+                        })
+                        .anchor(Anchor::TopLeft),
+                )
+                .into_any_element(),
+        );
+        children.push(
+            div()
+                .flex_shrink_0()
+                .flex()
+                .items_center()
+                .child(ui_icon(IconName::ChevronRight, Size::XSmall).text_color(dim_fg))
+                .into_any_element(),
+        );
+    }
+
+    for (ix, (label, path)) in breadcrumbs.iter().enumerate().skip(collapsed_count) {
+        if ix > collapsed_count {
+            children.push(
+                div()
+                    .flex_shrink_0()
+                    .flex()
+                    .items_center()
+                    .child(ui_icon(IconName::ChevronRight, Size::XSmall).text_color(dim_fg))
+                    .into_any_element(),
+            );
+        }
+
+        let is_last = ix + 1 == total;
+        let path = path.clone();
+        let app_weak = app_weak.clone();
+        let mut crumb = div()
+            .id(("crumb", ix))
+            .px_1p5()
+            .py_0p5()
+            .rounded_sm()
+            .hover(move |s| s.bg(hover_bg))
+            .cursor_pointer()
+            .text_sm()
+            .text_color(fg)
+            .on_click(move |_ev, _win, cx| {
+                if let Some(app) = app_weak.upgrade() {
+                    app.update(cx, |app, cx| {
+                        app.navigate_active(path.clone(), cx);
+                    });
+                }
+            });
+
+        if is_last {
+            crumb = crumb
+                .min_w_0()
+                .flex_shrink(1.0)
+                .child(div().min_w_0().truncate().child(label.clone()));
+        } else {
+            crumb = crumb
+                .flex_shrink_0()
+                .whitespace_nowrap()
+                .child(label.clone());
+        }
+
+        children.push(crumb.test_support().into_any_element());
+    }
+
+    div()
+        .w_full()
+        .h_full()
+        .min_w_0()
+        .overflow_hidden()
+        .flex()
+        .items_center()
+        .gap_1()
+        .children(children)
+        .into_any_element()
+}
+
+/// Computes how many leading breadcrumb segments must be collapsed into the
+/// overflow menu so that the remaining trailing segments fit in `available_width`.
+///
+/// Always keeps at least the trailing segment (current folder) visible, returning
+/// `0` when all segments fit or when fewer than 2 segments exist.
+fn compute_collapsed_count(
+    segment_widths: &[f32],
+    available_width: f32,
+    separator_width: f32,
+    overflow_button_width: f32,
+) -> usize {
+    let n = segment_widths.len();
+    if n <= 1 {
+        return 0;
+    }
+
+    let total_all: f32 =
+        segment_widths.iter().sum::<f32>() + separator_width * (n.saturating_sub(1) as f32);
+    if total_all <= available_width {
+        return 0;
+    }
+
+    let mut used = overflow_button_width + separator_width + segment_widths[n - 1];
+    let mut first_visible = n - 1;
+
+    for i in (1..n - 1).rev() {
+        let candidate = used + separator_width + segment_widths[i];
+        if candidate <= available_width {
+            used = candidate;
+            first_visible = i;
+        } else {
+            break;
+        }
+    }
+
+    first_visible
+}
+
 #[cfg(test)]
 mod tests {
+    use super::compute_collapsed_count;
     use crate::ui::test_helpers::{
-        open_test_app_with_session_and_size, open_test_app_with_workspace, temp_fixture_dir,
-        workspace_from_paths,
+        open_test_app_with_session, open_test_app_with_session_and_size,
+        open_test_app_with_workspace, temp_fixture_dir, workspace_from_paths,
     };
     use gpui_kit::component::{Theme, ThemeMode};
-    use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
-    use gpui_kit::{TestAppContext, px, size};
+    use gpui_kit::test::{TestEventExt as _, TestQueryExt as _, TestWindowExt as _};
+    use gpui_kit::{MouseButton, TestAppContext, px, size};
     use kura_core::path::{display_name_for_path, path_breadcrumbs, paths_equal};
     use kura_core::session::{
         DEFAULT_WORKSPACE_NAME, PersistedTab, PersistedWorkspace, SessionData,
     };
     use kura_core::sidebar::SidebarState;
     use std::fs;
+
+    #[test]
+    fn compute_collapsed_count_handles_empty_single_fit_overflow_and_narrow_widths() {
+        let sep = 20.0;
+        let overflow_btn = 24.0;
+
+        assert_eq!(compute_collapsed_count(&[], 300.0, sep, overflow_btn), 0);
+        assert_eq!(
+            compute_collapsed_count(&[500.0], 100.0, sep, overflow_btn),
+            0
+        );
+
+        // Exact fit for 3 segments: 40 + 20 + 60 + 20 + 80 = 220.
+        let widths = [40.0, 60.0, 80.0];
+        assert_eq!(
+            compute_collapsed_count(&widths, 220.0, sep, overflow_btn),
+            0
+        );
+
+        // 1px short -> collapse first segment: 24 + 20 + 60 + 20 + 80 = 204 <= 219.
+        assert_eq!(
+            compute_collapsed_count(&widths, 219.0, sep, overflow_btn),
+            1
+        );
+
+        // Too narrow for 2 visible segments (204px) -> collapse first 2, keep last.
+        assert_eq!(
+            compute_collapsed_count(&widths, 200.0, sep, overflow_btn),
+            2
+        );
+
+        // Even narrower than `[...] > last` -> still collapses all ancestors (returns n - 1).
+        assert_eq!(compute_collapsed_count(&widths, 50.0, sep, overflow_btn), 2);
+
+        // When first segment is narrower than `[...]` (e.g. 16px vs 24px), collapsing only
+        // segment 0 still overflows, so segment 1 must also be collapsed.
+        let narrow_root = [16.0, 80.0, 80.0]; // total = 216; with [...] + 80 + 80 = 224
+        assert_eq!(
+            compute_collapsed_count(&narrow_root, 215.0, sep, overflow_btn),
+            2
+        );
+    }
 
     #[gpui_kit::test]
     fn bookmark_toggle_adds_and_removes_active_folder_without_moving_or_closing_tab(
@@ -522,16 +813,18 @@ mod tests {
             active_workspace_index: 0,
             sidebar: SidebarState::default(),
         };
-        let (app, saved_sessions, opened_files, mut vcx) = open_test_app_with_session_and_size(
-            cx,
-            session,
-            Vec::new(),
-            size(px(1600.0), px(760.0)),
-        );
+        let (app, saved_sessions, opened_files, mut vcx) =
+            open_test_app_with_session(cx, session, Vec::new());
 
         vcx.update(|window, cx| {
+            let bar_bounds = window.find("breadcrumb-bar").bounds();
+            let last_bounds = window.find(("crumb", last_ix)).bounds();
             assert!(window.find(("crumb", root_ix)).visible());
             assert!(window.find(("crumb", last_ix)).visible());
+            assert!(
+                last_bounds.right() <= bar_bounds.right() + px(1.0),
+                "expected trailing crumb within breadcrumb-bar ({last_bounds:?} vs {bar_bounds:?})"
+            );
 
             // Clicking the current folder's own trailing breadcrumb is a no-op.
             window.click(("crumb", last_ix), cx);
@@ -645,6 +938,7 @@ mod tests {
     #[gpui_kit::test]
     fn toolbar_renders_all_controls_in_light_and_dark_themes(cx: &mut TestAppContext) {
         let dir_a = temp_fixture_dir("tb_themes");
+        let last_ix = path_breadcrumbs(dir_a.path()).len() - 1;
         let ws = workspace_from_paths(&[], &[dir_a.path()]);
         let (_app, saved_sessions, opened_files, mut vcx) = open_test_app_with_workspace(cx, ws);
 
@@ -654,14 +948,224 @@ mod tests {
                 window.render_frame(cx);
 
                 assert!(window.find("toolbar").visible());
+                assert!(window.find("breadcrumb-bar").visible());
                 assert!(window.find("nav-back").visible());
                 assert!(window.find("nav-forward").visible());
                 assert!(window.find("nav-up").visible());
-                assert!(window.find(("crumb", 0usize)).visible());
+                assert!(window.find(("crumb", last_ix)).visible());
                 assert!(window.find("toolbar-bookmark").visible());
                 assert!(window.find("toolbar-refresh").visible());
             }
             assert!(saved_sessions.borrow().is_empty());
+            assert!(opened_files.borrow().is_empty());
+        });
+    }
+
+    #[gpui_kit::test]
+    fn breadcrumb_overflow_keeps_trailing_crumb_visible_and_navigates_collapsed_ancestors_at_standard_width(
+        cx: &mut TestAppContext,
+    ) {
+        let root = temp_fixture_dir("tb_overflow");
+        let level1 = root.path().join("workspace_alpha_long_segment");
+        let level2 = level1.join("subsystem_beta_long_segment");
+        let level3 = level2.join("module_gamma_long_segment");
+        let level4 = level3.join("feature_delta_long_segment");
+        let leaf = level4.join("current_leaf_folder");
+        fs::create_dir_all(&leaf).expect("create deep nested folders");
+        fs::write(level1.join("level1_marker.txt"), b"l1").expect("write level1_marker");
+        fs::write(leaf.join("leaf_marker.txt"), b"leaf").expect("write leaf_marker");
+
+        let crumbs = path_breadcrumbs(&leaf);
+        let last_ix = crumbs.len() - 1;
+
+        let session = SessionData {
+            workspaces: vec![PersistedWorkspace {
+                name: DEFAULT_WORKSPACE_NAME.to_string(),
+                bookmarks: Vec::new(),
+                tabs: vec![PersistedTab {
+                    title: display_name_for_path(&leaf),
+                    current_path: leaf.clone(),
+                }],
+                active_index: 0,
+            }],
+            active_workspace_index: 0,
+            sidebar: SidebarState::default(),
+        };
+        let (app, saved_sessions, opened_files, mut vcx) =
+            open_test_app_with_session(cx, session, Vec::new());
+
+        vcx.update(|window, cx| {
+            let toolbar_bounds = window.find("toolbar").bounds();
+            let bar_bounds = window.find("breadcrumb-bar").bounds();
+            let overflow_bounds = window.find("crumb-overflow").bounds();
+            let last_bounds = window.find(("crumb", last_ix)).bounds();
+            let refresh_bounds = window.find("toolbar-refresh").bounds();
+
+            assert!(window.find("crumb-overflow").visible());
+            assert!(window.try_find(("crumb", 0usize)).is_none());
+            assert!(window.find(("crumb", last_ix)).visible());
+            assert!(
+                overflow_bounds.left() >= bar_bounds.left(),
+                "expected overflow button inside breadcrumb-bar"
+            );
+            assert!(
+                last_bounds.right() <= bar_bounds.right() + px(1.0),
+                "expected trailing crumb within breadcrumb-bar ({last_bounds:?} vs {bar_bounds:?})"
+            );
+            assert!(
+                refresh_bounds.right() <= toolbar_bounds.right() + px(1.0),
+                "expected toolbar-refresh within toolbar ({refresh_bounds:?} vs {toolbar_bounds:?})"
+            );
+
+            // Open overflow menu and click collapsed ancestor `workspace_alpha_long_segment`.
+            window.click("crumb-overflow", cx);
+            window.render_frame(cx);
+            assert!(window.find("popup-menu").visible());
+            let target = window
+                .within("popup-menu")
+                .find_by_label("workspace_alpha_long_segment");
+            assert!(target.visible());
+            let center = target.bounds().center();
+            window.pointer_down(center, MouseButton::Left, cx);
+            window.pointer_up(center, MouseButton::Left, cx);
+        });
+
+        vcx.update(|window, cx| {
+            window.render_frame(cx);
+            let app_ref = app.read(cx);
+            let active_tab = app_ref.workspaces().active_tab().expect("active tab");
+            assert!(paths_equal(&active_tab.current_path, &level1));
+            assert_eq!(active_tab.title, "workspace_alpha_long_segment");
+            assert_eq!(app_ref.file_table.read(cx).delegate().entries_len(), 2);
+            assert_eq!(saved_sessions.borrow().len(), 1);
+
+            // Back returns to deep leaf folder.
+            window.click("nav-back", cx);
+            window.render_frame(cx);
+            assert!(paths_equal(
+                &app.read(cx)
+                    .workspaces()
+                    .active_tab()
+                    .expect("active tab")
+                    .current_path,
+                &leaf
+            ));
+            assert_eq!(saved_sessions.borrow().len(), 2);
+            assert!(opened_files.borrow().is_empty());
+        });
+    }
+
+    #[gpui_kit::test]
+    fn breadcrumb_overflow_handles_narrow_window_and_long_folder_name_in_light_and_dark_themes(
+        cx: &mut TestAppContext,
+    ) {
+        let root = temp_fixture_dir("tb_narrow");
+        let long_leaf = root.path().join(
+            "very_long_current_folder_name_that_exceeds_narrow_breadcrumb_container_width_easily",
+        );
+        fs::create_dir_all(&long_leaf).expect("create long leaf dir");
+
+        let last_ix = path_breadcrumbs(&long_leaf).len() - 1;
+        let session = SessionData {
+            workspaces: vec![PersistedWorkspace {
+                name: DEFAULT_WORKSPACE_NAME.to_string(),
+                bookmarks: Vec::new(),
+                tabs: vec![PersistedTab {
+                    title: display_name_for_path(&long_leaf),
+                    current_path: long_leaf.clone(),
+                }],
+                active_index: 0,
+            }],
+            active_workspace_index: 0,
+            sidebar: SidebarState::default(),
+        };
+        let (_app, saved_sessions, opened_files, mut vcx) = open_test_app_with_session_and_size(
+            cx,
+            session,
+            Vec::new(),
+            size(px(640.0), px(760.0)),
+        );
+
+        vcx.update(|window, cx| {
+            for mode in [ThemeMode::Light, ThemeMode::Dark] {
+                Theme::change(mode, Some(window), cx);
+                window.render_frame(cx);
+
+                let toolbar_bounds = window.find("toolbar").bounds();
+                let bar_bounds = window.find("breadcrumb-bar").bounds();
+                let overflow_bounds = window.find("crumb-overflow").bounds();
+                let last_bounds = window.find(("crumb", last_ix)).bounds();
+                let bookmark_bounds = window.find("toolbar-bookmark").bounds();
+                let refresh_bounds = window.find("toolbar-refresh").bounds();
+
+                assert!(window.find("crumb-overflow").visible());
+                assert!(window.find(("crumb", last_ix)).visible());
+                assert!(
+                    last_bounds.left() >= overflow_bounds.right(),
+                    "expected trailing crumb right of overflow button ({last_bounds:?} vs {overflow_bounds:?})"
+                );
+                assert!(
+                    last_bounds.right() <= bar_bounds.right() + px(1.0),
+                    "expected truncated trailing crumb within breadcrumb-bar ({last_bounds:?} vs {bar_bounds:?})"
+                );
+                assert!(
+                    bookmark_bounds.right() <= refresh_bounds.left()
+                        && refresh_bounds.right() <= toolbar_bounds.right() + px(1.0),
+                    "expected toolbar action buttons unclipped at 640px width"
+                );
+            }
+            assert!(saved_sessions.borrow().is_empty());
+            assert!(opened_files.borrow().is_empty());
+        });
+    }
+
+    #[gpui_kit::test]
+    fn breadcrumb_overflow_reveals_more_segments_when_sidebar_collapses(cx: &mut TestAppContext) {
+        let root = temp_fixture_dir("tb_sidebar_resize");
+        let deep = root
+            .path()
+            .join("segment_one_width_test")
+            .join("segment_two_width_test")
+            .join("segment_three_width_test")
+            .join("segment_four_width_test");
+        fs::create_dir_all(&deep).expect("create nested dirs");
+
+        let crumbs = path_breadcrumbs(&deep);
+        let session = SessionData {
+            workspaces: vec![PersistedWorkspace {
+                name: DEFAULT_WORKSPACE_NAME.to_string(),
+                bookmarks: Vec::new(),
+                tabs: vec![PersistedTab {
+                    title: display_name_for_path(&deep),
+                    current_path: deep.clone(),
+                }],
+                active_index: 0,
+            }],
+            active_workspace_index: 0,
+            sidebar: SidebarState::default(),
+        };
+        let (_app, saved_sessions, opened_files, mut vcx) =
+            open_test_app_with_session(cx, session, Vec::new());
+
+        vcx.update(|window, cx| {
+            let visible_before = (0..crumbs.len())
+                .filter(|&ix| window.try_find(("crumb", ix)).is_some())
+                .count();
+            assert!(window.find("crumb-overflow").visible());
+            assert!(visible_before < crumbs.len());
+
+            // Collapsing the sidebar expands breadcrumb-bar width by ~255px.
+            window.click("rail-toggle-all", cx);
+            window.render_frame(cx);
+
+            let visible_after = (0..crumbs.len())
+                .filter(|&ix| window.try_find(("crumb", ix)).is_some())
+                .count();
+            assert!(
+                visible_after > visible_before,
+                "expected more visible breadcrumbs after collapsing sidebar (before={visible_before}, after={visible_after})"
+            );
+            assert_eq!(saved_sessions.borrow().len(), 1);
             assert!(opened_files.borrow().is_empty());
         });
     }
