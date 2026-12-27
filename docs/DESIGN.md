@@ -212,7 +212,7 @@ flowchart LR
 | `open` | `kura` | ファイルの既定アプリ起動 | 選択したファイルを OS の関連付けアプリでそのまま開くため |
 | `serde` / `serde_json` | `kura-core` | セッションデータの JSON 変換 | `session.json` の読み書きを型安全かつ簡潔に実装するため |
 | `dirs` | `kura-core` | OS 標準フォルダ・設定保存先の取得 | Windows の `%APPDATA%` や標準ユーザーフォルダを安全に取得するため |
-| `chrono` | `kura-core` / `kura` | ファイル更新日時の整形・ログ時刻整形 | `SystemTime` のローカル日時変換および `tracing-subscriber` (`ChronoLocal`) とパニック記録のタイムスタンプ整形に利用するため |
+| `jiff` | `kura-core` / `kura` | ファイル更新日時の整形・ログ時刻整形 | `SystemTime` のローカル日時変換、`tracing-subscriber` 用カスタム `FormatTime` タイマー、およびパニック記録のタイムスタンプ整形に利用するため |
 | `tracing` | `kura` / `kura-core` | 構造化ログ出力ファサード | コア層を GPUI 非依存に保ったまま統一的にイベントを記録するため |
 | `tracing-subscriber` | `kura` | ログフィルタ・フォーマット・`log` ブリッジ | `EnvFilter`（`RUST_LOG`）制御と GPUI 等の `log` 出力集約を行うため |
 | `tracing-appender` | `kura` | 日次ローテーション・非同期ファイル出力 | `windows_subsystem = "windows"` のリリース版でも保持世代上限付きで安定してログを永続化するため |
