@@ -2,6 +2,7 @@ use super::file_list::{
     FileTableDelegate, TabViewStateStore, apply_file_table_view_state,
     capture_file_table_view_state,
 };
+use super::filter_bar::FileFilterBar;
 use super::folder_tree::{FolderTreeEvent, FolderTreePanel};
 use super::shortcuts::APP_KEY_CONTEXT;
 use super::sidebar::SidebarScrollHandles;
@@ -39,6 +40,7 @@ pub struct KuraApp {
     workspaces: WorkspaceManager,
     pub(super) workspace_editor: Option<WorkspaceNameEditor>,
     pub(super) address_bar_editor: Option<AddressBarEditor>,
+    pub(super) file_filter: Option<FileFilterBar>,
     pub(super) sidebar: SidebarState,
     pub(super) sidebar_scroll: SidebarScrollHandles,
     pub(super) tab_bar_scroll: ScrollHandle,
@@ -464,7 +466,26 @@ impl KuraApp {
             }
         };
 
+        let next_filter_query = match mode {
+            FileListReloadMode::Reset => String::new(),
+            FileListReloadMode::RestoreTab => target_state
+                .as_ref()
+                .map(|state| state.filter_query.clone())
+                .unwrap_or_default(),
+            FileListReloadMode::RefreshInPlace => self
+                .file_table
+                .read(cx)
+                .delegate()
+                .filter_query()
+                .to_string(),
+        };
+
+        if mode != FileListReloadMode::RefreshInPlace {
+            self.sync_file_filter_for_reload(&next_filter_query);
+        }
+
         self.file_table.update(cx, |table, cx| {
+            table.delegate_mut().set_filter_query(next_filter_query);
             table.delegate_mut().set_data(entries, error_message);
             apply_file_table_view_state(table, target_state.as_ref(), cx);
         });
@@ -528,6 +549,7 @@ impl KuraApp {
             workspaces,
             workspace_editor: None,
             address_bar_editor: None,
+            file_filter: None,
             sidebar,
             sidebar_scroll: SidebarScrollHandles::default(),
             tab_bar_scroll: ScrollHandle::new(),
@@ -611,7 +633,20 @@ impl KuraApp {
             .active_tab()
             .map(|t| t.current_path.display().to_string())
             .unwrap_or_default();
-        let item_count = self.file_table.read(cx).delegate().entries_len();
+        let (visible_count, total_count, is_filtered) = {
+            let table = self.file_table.read(cx);
+            let delegate = table.delegate();
+            (
+                delegate.entries_len(),
+                delegate.total_entries_len(),
+                delegate.is_filtered(),
+            )
+        };
+        let count_label = if is_filtered {
+            format!("{visible_count} / {total_count} items")
+        } else {
+            format!("{total_count} items")
+        };
 
         div()
             .px_3()
@@ -625,12 +660,14 @@ impl KuraApp {
             .text_xs()
             .text_color(theme.muted_foreground)
             .child(div().flex_1().min_w_0().truncate().child(active_path))
-            .child(div().child(format!("{} items", item_count)))
+            .child(div().child(count_label))
     }
 }
 
 impl Render for KuraApp {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.materialize_pending_file_filter(window, cx);
+
         let theme = cx.theme();
         let bg = theme.background;
         let fg = theme.foreground;
@@ -644,6 +681,8 @@ impl Render for KuraApp {
             .track_focus(&self.focus_handle)
             .on_action(cx.listener(Self::on_action_activate_selected))
             .on_action(cx.listener(Self::on_action_focus_address_bar))
+            .on_action(cx.listener(Self::on_action_open_file_filter))
+            .on_action(cx.listener(Self::on_action_clear_file_filter))
             .on_action(cx.listener(Self::on_action_focus_file_list_up))
             .on_action(cx.listener(Self::on_action_focus_file_list_down))
             .on_action(cx.listener(Self::on_action_navigate_up))
@@ -668,6 +707,9 @@ impl Render for KuraApp {
                     .flex_col()
                     .child(self.render_tab_bar(cx))
                     .child(self.render_toolbar(cx))
+                    .when(self.file_filter.is_some(), |d| {
+                        d.child(self.render_filter_bar(window, cx))
+                    })
                     .child(self.render_file_area(cx))
                     .child(self.render_status_bar(cx)),
             )
