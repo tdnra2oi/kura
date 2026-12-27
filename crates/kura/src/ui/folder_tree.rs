@@ -46,10 +46,8 @@ pub(super) struct FolderTreePanel {
     visible_nodes: Rc<Vec<VisibleFolderNode>>,
     item_paths: HashMap<SharedString, PathBuf>,
     subdir_reader: SubdirReader,
-    reveal_generation: u64,
-    reveal_task: Option<Task<()>>,
-    refresh_generation: u64,
-    refresh_task: Option<Task<()>>,
+    sync_generation: u64,
+    sync_task: Option<Task<()>>,
     pending_expand_tasks: HashMap<PathBuf, Task<()>>,
     _tree_subscription: Subscription,
 }
@@ -68,10 +66,8 @@ impl FolderTreePanel {
             visible_nodes: Rc::new(Vec::new()),
             item_paths: HashMap::new(),
             subdir_reader: default_subdir_reader(),
-            reveal_generation: 0,
-            reveal_task: None,
-            refresh_generation: 0,
-            refresh_task: None,
+            sync_generation: 0,
+            sync_task: None,
             pending_expand_tasks: HashMap::new(),
             _tree_subscription: tree_subscription,
         };
@@ -83,8 +79,8 @@ impl FolderTreePanel {
     /// own expansion state. When all required ancestors are already loaded, updates immediately
     /// without touching disk.
     pub(super) fn reveal_active_path(&mut self, path: Option<&Path>, cx: &mut Context<Self>) {
-        self.reveal_generation = self.reveal_generation.wrapping_add(1);
-        self.reveal_task = None;
+        self.sync_generation = self.sync_generation.wrapping_add(1);
+        self.sync_task = None;
 
         let Some(target) = path else {
             self.model.clear_selection();
@@ -102,7 +98,7 @@ impl FolderTreePanel {
         self.model.set_selected_path(Some(target));
         self.sync_tree_state(false, cx);
 
-        let generation = self.reveal_generation;
+        let generation = self.sync_generation;
         let target_owned = normalize_path(target);
         let reader = Arc::clone(&self.subdir_reader);
         let executor = cx.background_executor().clone();
@@ -114,10 +110,10 @@ impl FolderTreePanel {
                 preloaded.push((ancestor, result));
             }
             if let Err(err) = this.update(cx, |panel, cx| {
-                if panel.reveal_generation != generation {
+                if panel.sync_generation != generation {
                     return;
                 }
-                panel.reveal_task = None;
+                panel.sync_task = None;
                 let mut lookup = preloaded_lookup(&preloaded);
                 panel.model.reveal_path_with(&target_owned, &mut lookup);
                 panel.sync_tree_state(true, cx);
@@ -125,28 +121,26 @@ impl FolderTreePanel {
                 tracing::trace!(error = %err, "FolderTreePanel dropped before async reveal completed");
             }
         });
-        self.reveal_task = Some(task);
+        self.sync_task = Some(task);
     }
 
     /// Reloads currently expanded branches asynchronously and keeps `active_path` revealed when
     /// provided.
     pub(super) fn refresh(&mut self, active_path: Option<&Path>, cx: &mut Context<Self>) {
-        self.refresh_generation = self.refresh_generation.wrapping_add(1);
-        self.reveal_generation = self.reveal_generation.wrapping_add(1);
-        self.refresh_task = None;
-        self.reveal_task = None;
+        self.sync_generation = self.sync_generation.wrapping_add(1);
+        self.sync_task = None;
         self.pending_expand_tasks.clear();
 
         let mut paths_to_load = self.model.expanded_paths();
         if let Some(target) = active_path {
-            for ancestor in self.model.paths_to_load_for_reveal(target) {
+            for ancestor in self.model.strict_ancestor_paths(target) {
                 if !paths_to_load.iter().any(|p| paths_equal(p, &ancestor)) {
                     paths_to_load.push(ancestor);
                 }
             }
         }
 
-        let generation = self.refresh_generation;
+        let generation = self.sync_generation;
         let active_owned = active_path.map(normalize_path);
         let reader = Arc::clone(&self.subdir_reader);
         let executor = cx.background_executor().clone();
@@ -158,10 +152,10 @@ impl FolderTreePanel {
                 preloaded.push((dir, result));
             }
             if let Err(err) = this.update(cx, |panel, cx| {
-                if panel.refresh_generation != generation {
+                if panel.sync_generation != generation {
                     return;
                 }
-                panel.refresh_task = None;
+                panel.sync_task = None;
                 let mut lookup = preloaded_lookup(&preloaded);
                 panel.model.refresh_expanded_with(&mut lookup);
                 if let Some(target) = active_owned.as_deref() {
@@ -174,7 +168,7 @@ impl FolderTreePanel {
                 tracing::trace!(error = %err, "FolderTreePanel dropped before async refresh completed");
             }
         });
-        self.refresh_task = Some(task);
+        self.sync_task = Some(task);
     }
 
     #[cfg(test)]
@@ -1046,6 +1040,110 @@ mod tests {
                     .any(|(l, d, _, s)| l == "new_dir" && *d == 1 && *s)
             );
             assert!(!nodes.iter().any(|(l, _, _, _)| l == "old_dir"));
+            assert!(opened_files.borrow().is_empty());
+        });
+    }
+
+    #[gpui_kit::test]
+    fn refresh_reexpands_collapsed_loaded_ancestor_of_active_path(cx: &mut TestAppContext) {
+        let root = temp_fixture_dir("ft_refresh_collapsed");
+        let sub = root.path().join("sub");
+        fs::create_dir(&sub).expect("create sub");
+
+        let (app, _saved, opened_files, mut vcx) = open_test_app_with_session(
+            cx,
+            single_ws_session(&[], &[&sub], 0),
+            vec![root.path().to_path_buf()],
+        );
+
+        // Startup revealed `sub` under expanded `root`. Collapse `root` manually, then Refresh.
+        vcx.update(|window, cx| {
+            assert!(
+                visible_labels(&app, cx)
+                    .iter()
+                    .any(|(l, d, _, s)| l == "sub" && *d == 1 && *s)
+            );
+            window.click(("folder-tree-toggle", 0usize), cx);
+            window.render_frame(cx);
+            assert_eq!(visible_labels(&app, cx).len(), 1);
+
+            window.click("toolbar-refresh", cx);
+        });
+        flush_async(&mut vcx);
+
+        vcx.update(|_window, cx| {
+            let nodes = visible_labels(&app, cx);
+            assert!(
+                nodes
+                    .iter()
+                    .any(|(l, d, _, s)| l == "sub" && *d == 1 && *s),
+                "expected active `sub` to be re-revealed after refresh from collapsed ancestor, got {nodes:?}"
+            );
+            assert!(opened_files.borrow().is_empty());
+        });
+    }
+
+    #[gpui_kit::test]
+    fn reveal_active_path_cancels_in_flight_refresh_task(cx: &mut TestAppContext) {
+        let root = temp_fixture_dir("ft_reveal_cancels_refresh");
+        let old_dir = root.path().join("old_dir");
+        let new_dir = root.path().join("new_dir");
+        fs::create_dir(&old_dir).expect("create old_dir");
+        fs::create_dir(&new_dir).expect("create new_dir");
+
+        let (app, _saved, opened_files, mut vcx) = open_test_app_with_session(
+            cx,
+            single_ws_session(&[], &[&old_dir], 0),
+            vec![root.path().to_path_buf()],
+        );
+
+        type PendingSubdir = (PathBuf, ManualGate<Result<Vec<PathBuf>, String>>);
+        let pending: Arc<Mutex<VecDeque<PendingSubdir>>> = Arc::new(Mutex::new(VecDeque::new()));
+        let pending_for_reader = Arc::clone(&pending);
+        let reader: SubdirReader = Arc::new(move |path, _executor| {
+            let (gate, fut) = ManualGate::new();
+            pending_for_reader
+                .lock()
+                .expect("pending subdir reads lock")
+                .push_back((path, gate));
+            Box::pin(fut)
+        });
+
+        // Start a slow refresh targeting `old_dir`.
+        vcx.update(|_window, cx| {
+            let tree = app.read(cx).folder_tree.clone();
+            tree.update(cx, |panel, cx| {
+                panel.set_subdir_reader_for_test(reader);
+                panel.refresh(Some(&old_dir), cx);
+            });
+        });
+        vcx.run_until_parked();
+        let (_p1, stale_refresh_gate) = pending
+            .lock()
+            .expect("pending lock")
+            .pop_front()
+            .expect("refresh gate");
+
+        // Switch active path to `new_dir` while refresh is still in flight.
+        vcx.update(|_window, cx| {
+            let tree = app.read(cx).folder_tree.clone();
+            tree.update(cx, |panel, cx| {
+                panel.reveal_active_path(Some(&new_dir), cx);
+            });
+        });
+        flush_async(&mut vcx);
+
+        // Stale refresh completes late with only `old_dir` -> must be ignored.
+        stale_refresh_gate.resolve(Ok(vec![old_dir.clone()]));
+        flush_async(&mut vcx);
+        vcx.update(|_window, cx| {
+            let nodes = visible_labels(&app, cx);
+            assert!(
+                nodes
+                    .iter()
+                    .any(|(l, d, _, s)| l == "new_dir" && *d == 1 && *s),
+                "expected `new_dir` to remain selected after stale refresh, got {nodes:?}"
+            );
             assert!(opened_files.borrow().is_empty());
         });
     }

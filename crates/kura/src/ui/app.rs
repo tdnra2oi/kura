@@ -752,6 +752,8 @@ impl KuraApp {
             table.delegate_mut().begin_loading(keep_existing);
             if !keep_existing {
                 apply_file_table_view_state(table, None, cx);
+            } else {
+                cx.notify();
             }
         });
         self.scroll_active_tab_into_view();
@@ -769,8 +771,13 @@ impl KuraApp {
                 if !app.dir_loader.is_current(generation) {
                     return;
                 }
-                let changed = app.file_table.update(cx, |table, _cx| {
-                    table.delegate_mut().show_loading_indicator()
+                let changed = app.file_table.update(cx, |table, cx| {
+                    if table.delegate_mut().show_loading_indicator() {
+                        cx.notify();
+                        true
+                    } else {
+                        false
+                    }
                 });
                 if changed {
                     cx.notify();

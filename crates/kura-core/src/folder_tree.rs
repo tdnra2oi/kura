@@ -128,6 +128,27 @@ impl FolderTree {
         out
     }
 
+    /// Returns all strict ancestor paths along the root-to-`target` chain, regardless of
+    /// current load or expansion state.
+    pub fn strict_ancestor_paths(&self, target: &Path) -> Vec<PathBuf> {
+        let normalized = normalize_path(target);
+        if normalized.as_os_str().is_empty() {
+            return Vec::new();
+        }
+        let target_comps: Vec<Component<'_>> = normalized.components().collect();
+        let Some((root_ix, prefix_len)) = find_best_root_index(&self.roots, &target_comps) else {
+            return Vec::new();
+        };
+
+        let mut ancestors = Vec::with_capacity(target_comps.len().saturating_sub(prefix_len));
+        let mut current_path = self.roots[root_ix].path.clone();
+        for comp in &target_comps[prefix_len..] {
+            ancestors.push(current_path.clone());
+            current_path = normalize_path(&current_path.join(comp.as_os_str()));
+        }
+        ancestors
+    }
+
     /// Returns the strict ancestor paths along the root-to-`target` chain that must be read
     /// from disk before [`Self::reveal_path_with`] can expose `target` without touching disk.
     ///
@@ -803,10 +824,12 @@ mod tests {
             vec![a.clone(), b.clone()]
         );
 
-        // Apply loaded children for `a` and `b` -> `paths_to_load_for_reveal(&c)` becomes empty.
+        // Apply loaded children for `a` and `b` -> `paths_to_load_for_reveal(&c)` becomes empty,
+        // while `strict_ancestor_paths(&c)` still lists all strict ancestors (needed across refresh).
         assert!(tree.apply_loaded_children(&a, Ok(vec![b.clone()]), true));
         assert!(tree.apply_loaded_children(&b, Ok(vec![c.clone()]), false));
         assert!(tree.paths_to_load_for_reveal(&c).is_empty());
+        assert_eq!(tree.strict_ancestor_paths(&c), vec![root, a, b.clone()]);
 
         // Externally added sibling under loaded `b` still marks `b` for reload.
         let newly_created = b.join("new_dir");

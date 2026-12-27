@@ -332,11 +332,16 @@ fn async_load_hides_indicator_during_grace_period_shows_after_delay_and_renders_
         assert!(window.try_find("status-bar-loading").is_none());
     });
 
-    // Crossing the 120ms threshold reveals both the table loading view and status bar label.
+    // Crossing the 120ms threshold reveals both the table loading view and status bar label
+    // immediately (without requiring a full-window Theme::change refresh).
     vcx.background_executor
         .advance_clock(Duration::from_millis(1));
     flush_async(&mut vcx);
     vcx.update(|window, cx| {
+        assert!(window.find("file-list-loading").visible());
+        assert!(window.find("status-bar-loading").visible());
+        assert!(window.try_find("file-list-empty").is_none());
+
         for mode in [ThemeMode::Light, ThemeMode::Dark] {
             Theme::change(mode, Some(window), cx);
             window.render_frame(cx);
