@@ -12,7 +12,7 @@ UI ビュー群・`KuraApp`（アプリ調整層）・`kura-core`（コア層）
 ```mermaid
 flowchart TB
     subgraph UIApp["UI・アプリ層 (kura · GPUI 依存)"]
-        Views["UI ビュー群 (icon_rail / sidebar / workspaces / folder_tree / tab_bar / toolbar / filter_bar / file_list)"]
+        Views["UI ビュー群 (icon_rail / sidebar / workspaces / folder_tree / tab_bar / toolbar / filter_bar / quick_switcher / file_list)"]
         UIShared["UI 共通基盤 (icons.rs / theme.rs)"]
         App["アプリ調整層 (KuraApp: 状態所有・コマンド集約・イベント購読・ルート描画)"]
 
@@ -23,7 +23,7 @@ flowchart TB
 
     subgraph Core["コア層 (kura-core · GPUI 非依存)"]
         Domain["ドメイン状態 (workspace / sidebar / folder_tree / model)"]
-        PureUtil["純粋ユーティリティ (path / format / filter)"]
+        PureUtil["純粋ユーティリティ (path / format / filter / quick_switcher)"]
         Session["セッション永続化 (session)"]
         FsAccess["FS アクセス (fs)"]
     end
@@ -71,6 +71,7 @@ flowchart LR
             TabBar["ui/tab_bar.rs (横タブバー・スクロール追従・全タブ一覧メニュー)"]
             Toolbar["ui/toolbar.rs (ナビゲーション・パンくず・アドレス直接入力・フィルタ切替・ブックマーク・更新)"]
             FilterBar["ui/filter_bar.rs (現在フォルダ内のインラインファイル名絞り込みバー)"]
+            QuickSwitcherUI["ui/quick_switcher.rs (Ctrl+K クイック検索パレット)"]
             FileList["ui/file_list.rs (ファイル一覧・DataTable / FileTableDelegate)"]
             Shortcuts["ui/shortcuts.rs (キーボードショートカット・アクション登録・フォーカス復帰)"]
 
@@ -98,6 +99,7 @@ flowchart LR
         FsCore["fs.rs (ディレクトリ読込・検証・ドライブ検出)"]
         FormatCore["format.rs (サイズ・更新日時の表示整形)"]
         FilterCore["filter.rs (大文字小文字非区別のファイル名絞り込み)"]
+        QuickSwitcherCore["quick_switcher.rs (タブ・ブックマーク横断の候補収集・部分一致／Fuzzy 検索)"]
 
         WS --> Session
         WS --> Model
@@ -129,6 +131,7 @@ flowchart LR
     FolderTreeUI --> FolderTreeCore
     FileList --> FormatCore
     FileList --> FilterCore
+    QuickSwitcherUI --> QuickSwitcherCore
     Toolbar --> PathCore
     Toolbar --> FsCore
     Sidebar --> PathCore
@@ -155,6 +158,7 @@ flowchart LR
 | `src/ui/tab_bar.rs` | メイン領域最上部の横タブバー（`gpui_kit::base::{Tabs, Tab}` + `ScrollableMask::vertical_wheel` によるタブ切替・閉じる・`+ Tab`・均等縮小／横スクロール・アクティブタブ自動追従・`▾` 全タブ一覧メニュー）の描画・入力処理 |
 | `src/ui/toolbar.rs` | 履歴ナビゲーション・パンくず・`AddressBarEditor` によるアドレスバー直接パス入力（インラインエラー表示含む）・フィルタバー切替・現在フォルダのブックマーク切替・更新ボタンの描画・入力処理（アクティブタブと同一サーフェスで接続） |
 | `src/ui/filter_bar.rs` | `FileFilterBar`（タブ単位でメモリ保持・復元するインラインファイル名絞り込みバー）の描画・入力イベント処理・クリア／解除操作 |
+| `src/ui/quick_switcher.rs` | `QuickSwitcher`（`Ctrl+K` で開閉するモーダル検索パレット・`uniform_list` 仮想スクロール・キーボード操作）の描画・入力イベント処理 |
 | `src/ui/file_list.rs` | `FileTableDelegate` 実装と `gpui-kit` `DataTable`（`TableState`）による 4 列ファイル一覧・空／エラー表示・行内 `+Tab` アクションの描画 |
 | `src/ui/shortcuts.rs` | アプリケーション全体のキーボードショートカット定義・キーコンテキスト別バインド登録（`DataTable` / `KuraApp`・`Input` / `Tree` / `PopupMenu` 非競合）およびアクションハンドラ・フォーカス復帰ヘルパー |
 | `src/ui/theme.rs` | `ActiveTheme`（`cx.theme()`）と連携する 3 段階サーフェス配色・共通ボタンスタイル用ヘルパー関数 |
@@ -173,6 +177,7 @@ flowchart LR
 | `src/fs.rs` | ディレクトリ読込・ソート・移動先ディレクトリ検証およびドライブ検出（`read_directory`, `validate_directory_path`, `available_drives`）と単体テスト |
 | `src/format.rs` | ファイルサイズ・更新日時の表示整形（`format_size`, `format_modified`）と単体テスト |
 | `src/filter.rs` | 大文字小文字非区別のファイル名絞り込み（`matches_filename_filter`, `filter_entry_indices`）と単体テスト |
+| `src/quick_switcher.rs` | `Tabs`・`Bookmarks`・他 `Workspaces` の候補収集（重複排除含む）と部分一致／Fuzzy 検索・スコアリング（`collect_candidates`, `search_candidates`）と単体テスト |
 
 ---
 

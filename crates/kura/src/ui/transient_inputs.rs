@@ -1,5 +1,6 @@
 use super::app::KuraApp;
 use super::filter_bar::FileFilterBar;
+use super::quick_switcher::QuickSwitcher;
 use super::toolbar::AddressBarEditor;
 use super::workspaces::WorkspaceNameEditor;
 use gpui_kit::{App, Context, Window};
@@ -57,10 +58,12 @@ pub(super) struct DismissedEditor {
     pub(super) was_focused: bool,
 }
 
-/// Owns and mediates Kura's transient input UIs (exclusive inline editors and the per-tab filter bar).
+/// Owns and mediates Kura's transient input UIs (exclusive inline editors, the quick switcher
+/// modal palette, and the per-tab filter bar).
 #[derive(Default)]
 pub(super) struct TransientInputs {
     inline_editor: Option<InlineEditor>,
+    quick_switcher: Option<QuickSwitcher>,
     file_filter: Option<FileFilterBar>,
 }
 
@@ -84,6 +87,26 @@ impl TransientInputs {
             Some(InlineEditor::AddressBar(editor)) => Some(editor),
             _ => None,
         }
+    }
+
+    pub(super) fn quick_switcher(&self) -> Option<&QuickSwitcher> {
+        self.quick_switcher.as_ref()
+    }
+
+    pub(super) fn quick_switcher_mut(&mut self) -> Option<&mut QuickSwitcher> {
+        self.quick_switcher.as_mut()
+    }
+
+    pub(super) fn has_quick_switcher(&self) -> bool {
+        self.quick_switcher.is_some()
+    }
+
+    pub(super) fn set_quick_switcher(&mut self, switcher: QuickSwitcher) {
+        self.quick_switcher = Some(switcher);
+    }
+
+    pub(super) fn clear_quick_switcher(&mut self) -> bool {
+        self.quick_switcher.take().is_some()
     }
 
     pub(super) fn file_filter(&self) -> Option<&FileFilterBar> {
@@ -205,17 +228,28 @@ impl KuraApp {
         }
     }
 
-    /// Dismisses any active exclusive inline editor prior to a workspace/tab/navigation mutation
-    /// without persisting yet, so the caller can coalesce persistence into a single save.
+    /// Dismisses any active exclusive inline editor or quick switcher prior to a
+    /// workspace/tab/navigation mutation without persisting yet, so the caller can
+    /// coalesce persistence into a single save.
     pub(super) fn dismiss_inline_editor_for_mutation(
         &mut self,
         window: &Window,
         cx: &App,
     ) -> DismissedEditor {
+        let switcher_dismissed = self.inputs.quick_switcher.take().map(|switcher| {
+            let was_focused = switcher.is_focused(window, cx);
+            DismissedEditor {
+                persisted_change: false,
+                was_open: true,
+                was_focused,
+            }
+        });
+
         let Some(editor) = self.inputs.take_inline_editor() else {
-            return DismissedEditor::default();
+            return switcher_dismissed.unwrap_or_default();
         };
-        let was_focused = editor.is_focused(window, cx);
+        let was_focused =
+            editor.is_focused(window, cx) || switcher_dismissed.is_some_and(|s| s.was_focused);
         let persisted_change = match editor {
             InlineEditor::WorkspaceName(ws_editor) => {
                 self.rename_workspace_value(ws_editor.workspace_id(), ws_editor.value(cx))

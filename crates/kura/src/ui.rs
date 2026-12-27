@@ -4,6 +4,7 @@ mod filter_bar;
 mod folder_tree;
 mod icon_rail;
 pub mod icons;
+mod quick_switcher;
 pub mod shortcuts;
 mod sidebar;
 mod tab_bar;

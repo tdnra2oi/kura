@@ -4,6 +4,7 @@ pub mod format;
 pub mod fs;
 pub mod model;
 pub mod path;
+pub mod quick_switcher;
 pub mod session;
 pub mod sidebar;
 pub mod workspace;

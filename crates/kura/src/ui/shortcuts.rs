@@ -1,11 +1,13 @@
 use super::app::KuraApp;
+use super::quick_switcher::QUICK_SWITCHER_KEY_CONTEXT;
 use gpui_kit::{App, Context, Focusable as _, Global, KeyBinding, Window, actions};
 
 /// Key context attached to Kura's root view for application-wide shortcuts.
 pub(crate) const APP_KEY_CONTEXT: &str = "KuraApp";
 
-const FILE_LIST_FALLBACK_CONTEXT: &str = "KuraApp && !DataTable && !Tree && !Input && !PopupMenu";
-const NAV_KEY_CONTEXT: &str = "KuraApp && !Input && !PopupMenu";
+const FILE_LIST_FALLBACK_CONTEXT: &str =
+    "KuraApp && !DataTable && !Tree && !Input && !PopupMenu && !QuickSwitcher";
+const NAV_KEY_CONTEXT: &str = "KuraApp && !Input && !PopupMenu && !QuickSwitcher";
 
 actions!(
     kura,
@@ -14,6 +16,11 @@ actions!(
         FocusAddressBar,
         OpenFileFilter,
         ClearFileFilter,
+        ToggleQuickSwitcher,
+        QuickSwitcherMoveUp,
+        QuickSwitcherMoveDown,
+        QuickSwitcherConfirm,
+        QuickSwitcherClose,
         FocusFileListUp,
         FocusFileListDown,
         NavigateUp,
@@ -50,6 +57,23 @@ pub(crate) fn init(cx: &mut App) {
         KeyBinding::new("alt-right", NavigateForward, Some(NAV_KEY_CONTEXT)),
         KeyBinding::new("ctrl-l", FocusAddressBar, Some(APP_KEY_CONTEXT)),
         KeyBinding::new("ctrl-f", OpenFileFilter, Some(APP_KEY_CONTEXT)),
+        KeyBinding::new("ctrl-k", ToggleQuickSwitcher, Some(APP_KEY_CONTEXT)),
+        KeyBinding::new("up", QuickSwitcherMoveUp, Some(QUICK_SWITCHER_KEY_CONTEXT)),
+        KeyBinding::new(
+            "down",
+            QuickSwitcherMoveDown,
+            Some(QUICK_SWITCHER_KEY_CONTEXT),
+        ),
+        KeyBinding::new(
+            "enter",
+            QuickSwitcherConfirm,
+            Some(QUICK_SWITCHER_KEY_CONTEXT),
+        ),
+        KeyBinding::new(
+            "escape",
+            QuickSwitcherClose,
+            Some(QUICK_SWITCHER_KEY_CONTEXT),
+        ),
         KeyBinding::new("/", OpenFileFilter, Some(NAV_KEY_CONTEXT)),
         KeyBinding::new("escape", ClearFileFilter, Some("DataTable")),
         KeyBinding::new("escape", ClearFileFilter, Some(NAV_KEY_CONTEXT)),
@@ -92,6 +116,15 @@ impl KuraApp {
         cx: &mut Context<Self>,
     ) {
         self.open_file_filter(window, cx);
+    }
+
+    pub(super) fn on_action_toggle_quick_switcher(
+        &mut self,
+        _: &ToggleQuickSwitcher,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.toggle_quick_switcher(window, cx);
     }
 
     pub(super) fn on_action_clear_file_filter(
