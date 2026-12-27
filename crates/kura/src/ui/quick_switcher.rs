@@ -9,9 +9,9 @@ use gpui_kit::component::scroll::Scrollbar;
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, Size};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    App, Context, Entity, Focusable as _, FontWeight, IntoElement, MouseButton, ScrollStrategy,
-    Subscription, TestSupportExt as _, UniformListScrollHandle, Window, div, hsla, px, relative,
-    rems, uniform_list,
+    AnyElement, App, Context, Entity, Focusable as _, FontWeight, HighlightStyle, Hsla,
+    IntoElement, MouseButton, ScrollStrategy, StyledText, Subscription, TestSupportExt as _,
+    UniformListScrollHandle, Window, div, hsla, px, relative, rems, uniform_list,
 };
 use kura_core::quick_switcher::{
     QuickSwitcherCandidate, QuickSwitcherKind, QuickSwitcherMatch, QuickSwitcherScope,
@@ -87,9 +87,13 @@ impl QuickSwitcher {
             .scroll_to_item(next, ScrollStrategy::Nearest);
     }
 
-    fn matched_candidate(&self, match_ix: usize) -> Option<&QuickSwitcherCandidate> {
+    fn matched_entry(
+        &self,
+        match_ix: usize,
+    ) -> Option<(&QuickSwitcherCandidate, &QuickSwitcherMatch)> {
         let matched = self.matches.get(match_ix)?;
-        self.candidates.get(matched.candidate_index)
+        let candidate = self.candidates.get(matched.candidate_index)?;
+        Some((candidate, matched))
     }
 
     #[cfg(test)]
@@ -382,7 +386,7 @@ impl KuraApp {
 
         range
             .filter_map(|match_ix| {
-                let candidate = switcher.matched_candidate(match_ix)?;
+                let (candidate, matched) = switcher.matched_entry(match_ix)?;
                 let is_selected = match_ix == selected_index;
                 let target = candidate.target.clone();
 
@@ -461,7 +465,11 @@ impl KuraApp {
                                                 },
                                             )
                                             .text_color(fg)
-                                            .child(candidate.title.clone()),
+                                            .child(render_highlighted_text(
+                                                &candidate.title,
+                                                &matched.title_match_indices,
+                                                accent_fg,
+                                            )),
                                     )
                                     .when(show_tab_bookmark_star, |d| {
                                         d.child(
@@ -494,7 +502,11 @@ impl KuraApp {
                                     .truncate()
                                     .text_xs()
                                     .text_color(muted_fg)
-                                    .child(candidate.path_display.clone()),
+                                    .child(render_highlighted_text(
+                                        &candidate.path_display,
+                                        &matched.path_match_indices,
+                                        accent_fg,
+                                    )),
                             ),
                     )
                     .into_any_element();
@@ -521,11 +533,61 @@ impl KuraApp {
     }
 }
 
-fn render_badge(
-    label: impl Into<gpui_kit::SharedString>,
-    bg: gpui_kit::Hsla,
-    fg: gpui_kit::Hsla,
-) -> gpui_kit::Div {
+fn render_highlighted_text(
+    text: &str,
+    match_char_indices: &[usize],
+    highlight_color: Hsla,
+) -> AnyElement {
+    let ranges = char_indices_to_byte_ranges(text, match_char_indices);
+    if ranges.is_empty() {
+        return text.to_string().into_any_element();
+    }
+
+    let style = HighlightStyle {
+        color: Some(highlight_color),
+        font_weight: Some(FontWeight::SEMIBOLD),
+        ..Default::default()
+    };
+    let highlights: Vec<(std::ops::Range<usize>, HighlightStyle)> =
+        ranges.into_iter().map(|range| (range, style)).collect();
+
+    StyledText::new(text.to_string())
+        .with_highlights(highlights)
+        .into_any_element()
+}
+
+fn char_indices_to_byte_ranges(
+    text: &str,
+    match_char_indices: &[usize],
+) -> Vec<std::ops::Range<usize>> {
+    if match_char_indices.is_empty() {
+        return Vec::new();
+    }
+
+    let mut ranges: Vec<std::ops::Range<usize>> = Vec::new();
+    let mut target_iter = match_char_indices.iter().copied().peekable();
+
+    for (char_ix, (byte_start, ch)) in text.char_indices().enumerate() {
+        while target_iter.peek().is_some_and(|&target| target < char_ix) {
+            target_iter.next();
+        }
+        if target_iter.peek() == Some(&char_ix) {
+            target_iter.next();
+            let byte_end = byte_start + ch.len_utf8();
+            if let Some(last) = ranges.last_mut()
+                && last.end == byte_start
+            {
+                last.end = byte_end;
+            } else {
+                ranges.push(byte_start..byte_end);
+            }
+        }
+    }
+
+    ranges
+}
+
+fn render_badge(label: impl Into<gpui_kit::SharedString>, bg: Hsla, fg: Hsla) -> gpui_kit::Div {
     div()
         .flex_shrink_0()
         .px_1p5()
@@ -557,6 +619,22 @@ mod tests {
             title: display_name_for_path(path),
             current_path: path.to_path_buf(),
         }
+    }
+
+    #[test]
+    fn char_indices_to_byte_ranges_coalesces_adjacent_ascii_and_unicode_spans() {
+        use super::char_indices_to_byte_ranges;
+
+        assert!(char_indices_to_byte_ranges("kura-core", &[]).is_empty());
+        assert_eq!(
+            char_indices_to_byte_ranges("kura-core", &[0, 1, 5, 7]),
+            vec![0..2, 5..6, 7..8]
+        );
+        // Japanese 3-byte UTF-8 characters (`議事録_2026`): chars 0,1,2 -> bytes 0..9
+        assert_eq!(
+            char_indices_to_byte_ranges("議事録_2026", &[0, 1, 2, 4]),
+            vec![0..9, 10..11]
+        );
     }
 
     #[gpui_kit::test]

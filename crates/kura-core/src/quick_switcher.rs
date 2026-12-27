@@ -240,6 +240,16 @@ struct FieldMatch {
     positions: Vec<usize>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FuzzyMode {
+    /// Allows fuzzy subsequence matching at any character position (used for short folder names).
+    AnyChar,
+    /// Requires the first match and every non-consecutive jump to land on a word/path boundary
+    /// so unrelated letters scattered inside long paths (e.g. `Us[e]r[s]\ta[d]a` for `ESD`)
+    /// do not produce false positives.
+    WordBoundaryOnly,
+}
+
 fn score_candidate(
     candidate_index: usize,
     candidate: &QuickSwitcherCandidate,
@@ -254,9 +264,9 @@ fn score_candidate(
     let mut path_match_indices = Vec::new();
 
     for term in terms {
-        let title_hit = match_field(&title.chars, term);
-        let path_hit = match_field(&path.chars, term);
-        let ws_hit = match_field(&workspace.chars, term);
+        let title_hit = match_field(&title.chars, term, FuzzyMode::AnyChar);
+        let path_hit = match_field(&path.chars, term, FuzzyMode::WordBoundaryOnly);
+        let ws_hit = match_field(&workspace.chars, term, FuzzyMode::WordBoundaryOnly);
 
         let title_weighted = title_hit.as_ref().map(|hit| hit.score * 3);
         let path_weighted = path_hit.as_ref().map(|hit| hit.score);
@@ -293,7 +303,7 @@ fn scope_kind_bonus(scope: QuickSwitcherScope, kind: QuickSwitcherKind) -> i32 {
     }
 }
 
-fn match_field(haystack: &[char], needle: &[char]) -> Option<FieldMatch> {
+fn match_field(haystack: &[char], needle: &[char], fuzzy_mode: FuzzyMode) -> Option<FieldMatch> {
     if needle.is_empty() || needle.len() > haystack.len() {
         return None;
     }
@@ -327,7 +337,7 @@ fn match_field(haystack: &[char], needle: &[char]) -> Option<FieldMatch> {
     }
 
     // 4. Fuzzy subsequence match
-    find_best_fuzzy(haystack, needle)
+    find_best_fuzzy(haystack, needle, fuzzy_mode)
 }
 
 fn find_best_substring(haystack: &[char], needle: &[char]) -> Option<(usize, bool)> {
@@ -354,11 +364,18 @@ fn find_best_substring(haystack: &[char], needle: &[char]) -> Option<(usize, boo
     best
 }
 
-fn find_best_fuzzy(haystack: &[char], needle: &[char]) -> Option<FieldMatch> {
+fn find_best_fuzzy(
+    haystack: &[char],
+    needle: &[char],
+    fuzzy_mode: FuzzyMode,
+) -> Option<FieldMatch> {
     let mut best: Option<FieldMatch> = None;
 
     for start in 0..haystack.len() {
         if haystack[start] != needle[0] {
+            continue;
+        }
+        if fuzzy_mode == FuzzyMode::WordBoundaryOnly && !is_word_boundary(haystack, start) {
             continue;
         }
         let mut positions = Vec::with_capacity(needle.len());
@@ -374,9 +391,28 @@ fn find_best_fuzzy(haystack: &[char], needle: &[char]) -> Option<FieldMatch> {
         let mut search_from = start + 1;
         let mut matched_all = true;
         for &target_ch in &needle[1..] {
-            if let Some(rel_pos) = haystack[search_from..].iter().position(|&c| c == target_ch) {
-                let pos = search_from + rel_pos;
-                let prev = *positions.last().expect("non-empty positions");
+            let prev = *positions.last().expect("non-empty positions");
+            let found_pos = match fuzzy_mode {
+                FuzzyMode::AnyChar => haystack[search_from..]
+                    .iter()
+                    .position(|&c| c == target_ch)
+                    .map(|rel| search_from + rel),
+                FuzzyMode::WordBoundaryOnly => {
+                    if search_from < haystack.len() && haystack[search_from] == target_ch {
+                        Some(search_from)
+                    } else {
+                        haystack[search_from..]
+                            .iter()
+                            .enumerate()
+                            .find_map(|(rel, &c)| {
+                                let pos = search_from + rel;
+                                (c == target_ch && is_word_boundary(haystack, pos)).then_some(pos)
+                            })
+                    }
+                }
+            };
+
+            if let Some(pos) = found_pos {
                 if pos == prev + 1 {
                     score += 30;
                 } else {
@@ -395,7 +431,10 @@ fn find_best_fuzzy(haystack: &[char], needle: &[char]) -> Option<FieldMatch> {
         }
 
         if !matched_all {
-            break;
+            if fuzzy_mode == FuzzyMode::AnyChar {
+                break;
+            }
+            continue;
         }
 
         score -= (haystack.len().min(200) as i32) / 4;
@@ -616,5 +655,45 @@ mod tests {
             candidates[matches[1].candidate_index].scope,
             QuickSwitcherScope::OtherWorkspace
         );
+    }
+
+    #[test]
+    fn full_path_fuzzy_ignores_mid_word_scatter_but_matches_segment_boundaries() {
+        let mgr = WorkspaceManager::from_session(SessionData {
+            workspaces: vec![
+                PersistedWorkspace {
+                    name: "Default".to_string(),
+                    bookmarks: vec![
+                        PathBuf::from("Users/alice/Desktop"),
+                        PathBuf::from("Users/alice/Documents"),
+                    ],
+                    tabs: vec![tab("Users/alice")],
+                    active_index: 0,
+                },
+                PersistedWorkspace {
+                    name: "Workspace 2".to_string(),
+                    bookmarks: Vec::new(),
+                    tabs: vec![tab("ESD")],
+                    active_index: 0,
+                },
+            ],
+            active_workspace_index: 0,
+            sidebar: SidebarState::default(),
+        });
+
+        let candidates = collect_candidates(&mgr);
+
+        // `ESD` must NOT match `Users/alice/Desktop` via mid-word `Us[e]r[s]/alice/[D]esktop`.
+        let esd = search_candidates(&candidates, "ESD");
+        assert_eq!(esd.len(), 1);
+        assert_eq!(candidates[esd[0].candidate_index].title, "ESD");
+
+        // Boundary-aligned path fuzzy (`uad` -> `Users/alice/Desktop` and `Users/alice/Documents`)
+        // still matches cleanly.
+        let boundary = search_candidates(&candidates, "uad");
+        assert_eq!(boundary.len(), 2);
+        assert_eq!(candidates[boundary[0].candidate_index].title, "Desktop");
+        assert_eq!(candidates[boundary[1].candidate_index].title, "Documents");
+        assert!(!boundary[0].path_match_indices.is_empty());
     }
 }
