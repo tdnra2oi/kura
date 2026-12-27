@@ -394,19 +394,21 @@ impl KuraApp {
 
         let ws_changed = if target_ws != prev_ws {
             self.save_tab_view_state(prev_tab, cx);
-            let switched = self.workspaces.select_workspace(target_ws);
-            if switched {
-                self.sidebar_scroll.reset_bookmarks();
-                if let Some(ix) = self
-                    .workspaces
-                    .workspaces()
-                    .iter()
-                    .position(|ws| ws.id() == target_ws)
-                {
-                    self.sidebar_scroll.scroll_workspace_into_view(ix);
-                }
+            if !self.workspaces.select_workspace(target_ws) {
+                self.focus_file_table(window, cx);
+                cx.notify();
+                return;
             }
-            switched
+            self.sidebar_scroll.reset_bookmarks();
+            if let Some(ix) = self
+                .workspaces
+                .workspaces()
+                .iter()
+                .position(|ws| ws.id() == target_ws)
+            {
+                self.sidebar_scroll.scroll_workspace_into_view(ix);
+            }
+            true
         } else {
             false
         };

@@ -230,6 +230,8 @@ impl KuraApp {
                 .id("quick-switcher-list-viewport")
                 .test_support()
                 .relative()
+                .flex_initial()
+                .min_h_0()
                 .w_full()
                 .h(px(list_height))
                 .child(
@@ -264,6 +266,7 @@ impl KuraApp {
             .flex_col()
             .items_center()
             .pt(px(PALETTE_TOP_OFFSET))
+            .pb_4()
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _ev, window, cx| {
@@ -271,6 +274,12 @@ impl KuraApp {
                     this.close_quick_switcher(FocusPolicy::RestoreFileTable, window, cx);
                 }),
             )
+            .on_mouse_down(MouseButton::Right, |_ev, _win, cx| {
+                cx.stop_propagation();
+            })
+            .on_mouse_down(MouseButton::Middle, |_ev, _win, cx| {
+                cx.stop_propagation();
+            })
             .child(
                 div()
                     .id("quick-switcher-panel")
@@ -278,6 +287,7 @@ impl KuraApp {
                     .key_context(QUICK_SWITCHER_KEY_CONTEXT)
                     .w(px(PALETTE_WIDTH))
                     .max_w(relative(0.9))
+                    .max_h(relative(1.0))
                     .rounded_lg()
                     .bg(panel_bg)
                     .text_color(panel_fg)
@@ -290,6 +300,12 @@ impl KuraApp {
                     .on_mouse_down(MouseButton::Left, |_ev, _win, cx| {
                         cx.stop_propagation();
                     })
+                    .on_mouse_down(MouseButton::Right, |_ev, _win, cx| {
+                        cx.stop_propagation();
+                    })
+                    .on_mouse_down(MouseButton::Middle, |_ev, _win, cx| {
+                        cx.stop_propagation();
+                    })
                     .on_action(cx.listener(|this, _: &QuickSwitcherMoveUp, _window, cx| {
                         this.quick_switcher_move_up(cx);
                     }))
@@ -299,6 +315,8 @@ impl KuraApp {
                     .on_action(cx.listener(|this, _: &QuickSwitcherConfirm, window, cx| {
                         this.quick_switcher_confirm(window, cx);
                     }))
+                    // Handle both `QuickSwitcherClose` (panel focus) and `input::Escape`
+                    // (propagated from the focused search `Input`).
                     .on_action(cx.listener(|this, _: &QuickSwitcherClose, window, cx| {
                         this.close_quick_switcher(FocusPolicy::RestoreFileTable, window, cx);
                     }))
@@ -308,6 +326,7 @@ impl KuraApp {
                     // Search header
                     .child(
                         div()
+                            .flex_shrink_0()
                             .px_3()
                             .py_2()
                             .border_b_1()
@@ -349,6 +368,7 @@ impl KuraApp {
                     // Footer hint bar
                     .child(
                         div()
+                            .flex_shrink_0()
                             .px_3()
                             .py_1p5()
                             .border_t_1()
@@ -1011,6 +1031,56 @@ mod tests {
                 assert!(window.find("quick-switcher-panel").visible());
                 assert!(window.find(("quick-switcher-item", 0usize)).visible());
             }
+            assert!(opened_files.borrow().is_empty());
+        });
+    }
+
+    #[gpui_kit::test]
+    fn quick_switcher_clamps_within_short_window_bounds(cx: &mut TestAppContext) {
+        use crate::ui::test_helpers::open_test_app_with_session_and_size;
+        use gpui_kit::{px, size};
+
+        let root = temp_fixture_dir("qs_short_win");
+        let mut tabs = Vec::new();
+        for i in 0..12 {
+            let dir = root.path().join(format!("folder_{i:02}"));
+            fs::create_dir(&dir).expect("create numbered dir");
+            tabs.push(persisted_tab(&dir));
+        }
+
+        let session = SessionData {
+            workspaces: vec![PersistedWorkspace {
+                name: "Default".to_string(),
+                bookmarks: Vec::new(),
+                tabs,
+                active_index: 0,
+            }],
+            active_workspace_index: 0,
+            sidebar: SidebarState::default(),
+        };
+
+        let (_app, _saved, opened_files, mut vcx) = open_test_app_with_session_and_size(
+            cx,
+            session,
+            Vec::new(),
+            size(px(900.0), px(360.0)),
+        );
+
+        vcx.update(|window, cx| {
+            window.press("ctrl-k", cx);
+            window.render_frame(cx);
+
+            let panel_bounds = window.find("quick-switcher-panel").bounds();
+            let viewport_bounds = window.find("quick-switcher-list-viewport").bounds();
+            assert!(
+                panel_bounds.bottom() <= px(360.0),
+                "expected palette bottom ({:?}) to stay inside 360px window",
+                panel_bounds.bottom()
+            );
+            assert!(
+                viewport_bounds.size.height > px(0.0),
+                "expected list viewport to remain visible in short window"
+            );
             assert!(opened_files.borrow().is_empty());
         });
     }
