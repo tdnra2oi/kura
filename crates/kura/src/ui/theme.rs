@@ -125,6 +125,27 @@ pub(super) fn ghost_action_button(id: impl Into<ElementId>, cx: &App) -> Statefu
         .text_color(theme.muted_foreground)
 }
 
+/// Compact dismiss button (`×`) embedded inside an inline error banner.
+pub(super) fn error_banner_dismiss_button(id: impl Into<ElementId>, cx: &App) -> Stateful<Div> {
+    let theme = cx.theme();
+    let hover_bg = theme.red.opacity(0.18);
+    let fg = theme.red;
+
+    div()
+        .id(id)
+        .w(px(20.0))
+        .h(px(20.0))
+        .rounded_sm()
+        .flex()
+        .items_center()
+        .justify_center()
+        .flex_shrink_0()
+        .hover(move |s| s.bg(hover_bg))
+        .cursor_pointer()
+        .text_xs()
+        .text_color(fg)
+}
+
 /// Compact filled inline pill button (e.g. folder "+Tab").
 pub(super) fn pill_action_button(
     id: impl Into<ElementId>,

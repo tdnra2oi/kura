@@ -2,6 +2,7 @@ use crate::path::{display_name_for_path, paths_equal};
 use crate::sidebar::SidebarState;
 use serde::{Deserialize, Serialize};
 use std::fs;
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
 /// Default display name assigned to the initial or migrated workspace.
@@ -348,15 +349,40 @@ fn load_session_from(path: &Path) -> SessionData {
     }
 }
 
+fn session_parent_dir(path: &Path) -> &Path {
+    path.parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."))
+}
+
 fn save_session_to(path: &Path, session: &SessionData) -> Result<(), String> {
-    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
-        fs::create_dir_all(parent)
-            .map_err(|err| format!("Failed to create session dir: {}", err))?;
+    if path.is_dir() {
+        return Err("target session path is a directory".to_string());
     }
 
-    let json = serde_json::to_string_pretty(session)
-        .map_err(|err| format!("Failed to serialize session: {}", err))?;
-    fs::write(path, json).map_err(|err| format!("Failed to write session: {}", err))?;
+    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        fs::create_dir_all(parent).map_err(|err| format!("create session directory: {err}"))?;
+    }
+
+    let json =
+        serde_json::to_string_pretty(session).map_err(|err| format!("serialize session: {err}"))?;
+
+    let mut temp_file = tempfile::Builder::new()
+        .prefix(".session.")
+        .suffix(".tmp")
+        .tempfile_in(session_parent_dir(path))
+        .map_err(|err| format!("create temporary session file: {err}"))?;
+    temp_file
+        .write_all(json.as_bytes())
+        .map_err(|err| format!("write temporary session file: {err}"))?;
+    temp_file
+        .as_file()
+        .sync_all()
+        .map_err(|err| format!("sync temporary session file: {err}"))?;
+    temp_file
+        .persist(path)
+        .map_err(|err| format!("replace session file: {}", err.error))?;
+
     let total_tabs: usize = session.workspaces.iter().map(|ws| ws.tabs.len()).sum();
     tracing::debug!(
         workspace_count = session.workspaces.len(),
@@ -840,6 +866,136 @@ mod tests {
 
         let result = save_session_to(temp.path(), &session);
         assert!(result.is_err());
+    }
+
+    #[test]
+    fn session_parent_dir_falls_back_to_current_dir_when_parent_is_empty() {
+        assert_eq!(
+            session_parent_dir(Path::new("session.json")),
+            Path::new(".")
+        );
+        assert_eq!(
+            session_parent_dir(Path::new("nested/session.json")),
+            Path::new("nested")
+        );
+    }
+
+    #[test]
+    fn save_session_to_atomically_overwrites_existing_file_without_leaving_temp_files() {
+        let temp = TempDir::new().expect("failed to create temp test dir");
+        let session_path = temp.path().join("session.json");
+
+        let first = single_ws_session(
+            vec![PathBuf::from("workspace/first")],
+            vec![PersistedTab {
+                title: "first".to_string(),
+                current_path: PathBuf::from("workspace/first"),
+            }],
+            0,
+            SidebarState::default(),
+        );
+        let second = single_ws_session(
+            vec![PathBuf::from("workspace/second")],
+            vec![PersistedTab {
+                title: "second".to_string(),
+                current_path: PathBuf::from("workspace/second"),
+            }],
+            0,
+            SidebarState::new(SidebarVisibility::default().without(SidebarSection::Drives)),
+        );
+
+        save_session_to(&session_path, &first).expect("initial save should succeed");
+        save_session_to(&session_path, &second).expect("overwrite save should succeed");
+
+        let loaded = load_session_from(&session_path);
+        assert_eq!(loaded, second);
+
+        let mut names: Vec<String> = fs::read_dir(temp.path())
+            .expect("read temp dir")
+            .map(|entry| {
+                entry
+                    .expect("dir entry")
+                    .file_name()
+                    .to_string_lossy()
+                    .into_owned()
+            })
+            .collect();
+        names.sort();
+        assert_eq!(names, vec!["session.json"]);
+    }
+
+    #[test]
+    fn save_session_to_failure_preserves_existing_file_and_leaves_no_temp_files() {
+        let temp = TempDir::new().expect("failed to create temp test dir");
+        let session = single_ws_session(
+            vec![PathBuf::from("workspace/new")],
+            vec![PersistedTab {
+                title: "new".to_string(),
+                current_path: PathBuf::from("workspace/new"),
+            }],
+            0,
+            SidebarState::default(),
+        );
+
+        // Directory target inside an isolated parent must fail without leaving stray temp files.
+        let dir_target = temp.path().join("existing_dir");
+        fs::create_dir(&dir_target).expect("create target dir");
+        assert!(save_session_to(&dir_target, &session).is_err());
+
+        let mut entries_after_dir_err: Vec<String> = fs::read_dir(temp.path())
+            .expect("read temp dir")
+            .map(|entry| {
+                entry
+                    .expect("dir entry")
+                    .file_name()
+                    .to_string_lossy()
+                    .into_owned()
+            })
+            .collect();
+        entries_after_dir_err.sort();
+        assert_eq!(entries_after_dir_err, vec!["existing_dir"]);
+
+        // On Windows, replacing a read-only target fails during `persist`; verify the
+        // original file content stays intact and the temp file is cleaned up automatically.
+        #[cfg(windows)]
+        {
+            let ro_dir = TempDir::new().expect("failed to create readonly test dir");
+            let ro_path = ro_dir.path().join("session.json");
+            let original_json = r#"{"original":true}"#;
+            fs::write(&ro_path, original_json).expect("write original file");
+            let mut perms = fs::metadata(&ro_path).expect("metadata").permissions();
+            perms.set_readonly(true);
+            fs::set_permissions(&ro_path, perms).expect("set readonly");
+
+            let result = save_session_to(&ro_path, &session);
+
+            // Restore writable permission before assertions so TempDir cleanup always succeeds.
+            let mut writable = fs::metadata(&ro_path).expect("metadata").permissions();
+            #[expect(clippy::permissions_set_readonly_false)]
+            writable.set_readonly(false);
+            fs::set_permissions(&ro_path, writable).expect("clear readonly");
+
+            assert!(
+                result.is_err(),
+                "expected persist over read-only file to fail"
+            );
+            assert_eq!(
+                fs::read_to_string(&ro_path).expect("read preserved file"),
+                original_json
+            );
+            let mut remaining: Vec<String> = fs::read_dir(ro_dir.path())
+                .expect("read ro_dir")
+                .map(|entry| {
+                    entry
+                        .expect("dir entry")
+                        .file_name()
+                        .to_string_lossy()
+                        .into_owned()
+                })
+                .collect();
+            remaining.sort();
+            assert_eq!(remaining, vec!["session.json"]);
+        }
     }
 
     #[test]
