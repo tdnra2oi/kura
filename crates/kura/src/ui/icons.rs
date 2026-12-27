@@ -65,6 +65,7 @@ mod tests {
         IconName::SquareStack,
         IconName::Star,
         IconName::StarFill,
+        IconName::TriangleAlert,
     ];
 
     #[test]

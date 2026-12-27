@@ -3,15 +3,17 @@ use super::file_list::{
     capture_file_table_view_state,
 };
 use super::folder_tree::{FolderTreeEvent, FolderTreePanel};
+use super::icons::{IconName, ui_icon};
 use super::shortcuts::APP_KEY_CONTEXT;
 use super::sidebar::SidebarScrollHandles;
+use super::theme::error_banner_dismiss_button;
 use super::transient_inputs::TransientInputs;
 use gpui_kit::component::table::{TableEvent, TableState};
-use gpui_kit::component::{ActiveTheme as _, Theme, ThemeMode};
+use gpui_kit::component::{ActiveTheme as _, Size, Theme, ThemeMode};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    App, AppContext, Context, Entity, FocusHandle, IntoElement, Render, ScrollHandle, Subscription,
-    TestSupportExt as _, Window, div,
+    App, AppContext, Context, Entity, FocusHandle, IntoElement, MouseButton, Render, ScrollHandle,
+    Subscription, TestSupportExt as _, Window, div,
 };
 use kura_core::fs::{available_drives, read_directory};
 use kura_core::model::{FileEntry, TabId, WorkspaceId};
@@ -34,6 +36,34 @@ enum FileListReloadMode {
     RefreshInPlace,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AppErrorKind {
+    SessionSave,
+    FileOpen,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct AppError {
+    kind: AppErrorKind,
+    message: String,
+}
+
+impl AppError {
+    fn session_save(err: String) -> Self {
+        Self {
+            kind: AppErrorKind::SessionSave,
+            message: format!("Failed to save session: {err}"),
+        }
+    }
+
+    fn file_open(name: &str, err: std::io::Error) -> Self {
+        Self {
+            kind: AppErrorKind::FileOpen,
+            message: format!("Failed to open \"{name}\": {err}"),
+        }
+    }
+}
+
 /// Root GPUI view for Kura's single-window tabbed file explorer.
 pub struct KuraApp {
     workspaces: WorkspaceManager,
@@ -45,6 +75,7 @@ pub struct KuraApp {
     pub(super) file_table: Entity<TableState<FileTableDelegate>>,
     pub(super) folder_tree: Entity<FolderTreePanel>,
     pub(super) drives: Vec<PathBuf>,
+    error_banner: Option<AppError>,
     focus_handle: FocusHandle,
     session_saver: SessionSaver,
     file_opener: FileOpener,
@@ -125,6 +156,11 @@ impl KuraApp {
     /// Returns read-only access to the multi-workspace domain state.
     pub(super) fn workspaces(&self) -> &WorkspaceManager {
         &self.workspaces
+    }
+
+    #[cfg(test)]
+    pub(super) fn error_banner(&self) -> Option<&str> {
+        self.error_banner.as_ref().map(|err| err.message.as_str())
     }
 
     pub(super) fn rename_workspace_value(&mut self, id: WorkspaceId, next_name: String) -> bool {
@@ -556,9 +592,21 @@ impl KuraApp {
         cx.notify();
     }
 
-    fn persist_session(&self) {
-        if let Err(err) = (self.session_saver)(&self.current_session()) {
-            tracing::error!(error = %err, "Failed to save session");
+    fn persist_session(&mut self) {
+        match (self.session_saver)(&self.current_session()) {
+            Ok(()) => {
+                if self
+                    .error_banner
+                    .as_ref()
+                    .is_some_and(|err| err.kind == AppErrorKind::SessionSave)
+                {
+                    self.error_banner = None;
+                }
+            }
+            Err(err) => {
+                tracing::error!(error = %err, "Failed to save session");
+                self.error_banner = Some(AppError::session_save(err));
+            }
         }
     }
 
@@ -694,6 +742,7 @@ impl KuraApp {
             file_table,
             folder_tree,
             drives,
+            error_banner: None,
             focus_handle: cx.focus_handle().tab_stop(false),
             session_saver,
             file_opener,
@@ -752,17 +801,100 @@ impl KuraApp {
     fn activate_entry(&mut self, entry: FileEntry, window: &mut Window, cx: &mut Context<Self>) {
         if entry.is_dir {
             self.navigate_active(entry.path, window, cx);
-        } else if let Err(err) = (self.file_opener)(&entry.path) {
-            tracing::error!(
-                error = %err,
-                "Failed to open file with default application"
-            );
         } else {
-            tracing::debug!(
-                path = %entry.path.display(),
-                "Opened file with default application"
-            );
+            match (self.file_opener)(&entry.path) {
+                Ok(()) => {
+                    tracing::debug!(
+                        path = %entry.path.display(),
+                        "Opened file with default application"
+                    );
+                    if self
+                        .error_banner
+                        .as_ref()
+                        .is_some_and(|err| err.kind == AppErrorKind::FileOpen)
+                    {
+                        self.error_banner = None;
+                        cx.notify();
+                    }
+                }
+                Err(err) => {
+                    tracing::error!(
+                        error = %err,
+                        "Failed to open file with default application"
+                    );
+                    self.error_banner = Some(AppError::file_open(&entry.name, err));
+                    cx.notify();
+                }
+            }
         }
+    }
+
+    fn dismiss_error_banner(&mut self, cx: &mut Context<Self>) {
+        if self.error_banner.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    fn render_error_banner(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let Some(error) = &self.error_banner else {
+            return div().into_any_element();
+        };
+        let theme = cx.theme();
+        let error_fg = theme.red;
+        let error_bg = theme.red.opacity(0.12);
+        let error_border = theme.red.opacity(0.3);
+
+        div()
+            .id("app-error-banner")
+            .test_support()
+            .flex_shrink_0()
+            .px_3()
+            .py_1()
+            .bg(error_bg)
+            .border_t_1()
+            .border_color(error_border)
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap_2()
+            .text_xs()
+            .text_color(error_fg)
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .items_center()
+                    .gap_1p5()
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .flex()
+                            .items_center()
+                            .child(ui_icon(IconName::TriangleAlert, Size::XSmall)),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .child(error.message.clone()),
+                    ),
+            )
+            .child(
+                error_banner_dismiss_button("app-error-dismiss", cx)
+                    .aria_label("Dismiss error")
+                    .test_support()
+                    .on_mouse_down(MouseButton::Left, |_ev, _win, cx| {
+                        cx.stop_propagation();
+                    })
+                    .on_click(cx.listener(|this, _ev, _win, cx| {
+                        cx.stop_propagation();
+                        this.dismiss_error_banner(cx);
+                    }))
+                    .child(ui_icon(IconName::Close, Size::XSmall)),
+            )
+            .into_any_element()
     }
 
     fn render_status_bar(&self, cx: &App) -> impl IntoElement + use<> {
@@ -850,6 +982,9 @@ impl Render for KuraApp {
                         d.child(self.render_filter_bar(window, cx))
                     })
                     .child(self.render_file_area(cx))
+                    .when(self.error_banner.is_some(), |d| {
+                        d.child(self.render_error_banner(cx))
+                    })
                     .child(self.render_status_bar(cx)),
             )
             .when(self.inputs.has_quick_switcher(), |d| {
@@ -857,3 +992,6 @@ impl Render for KuraApp {
             })
     }
 }
+
+#[cfg(test)]
+mod tests;
