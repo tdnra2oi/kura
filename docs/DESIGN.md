@@ -146,6 +146,7 @@ flowchart LR
 
 | ファイル | 役割 |
 | :--- | :--- |
+| `build.rs` | Windows ビルド時に `assets/kura.ico`（リソース ID `1`）およびバージョン情報（`ProductName` 等）を `kura.exe` へ埋め込むビルドスクリプト |
 | `src/main.rs` | ログ初期化の保持・`gpui-kit` の初期化（`KuraAssets` 登録・`gpui_kit::init`・OS 外観同期）と `Root` ラッパー付きメインウィンドウの生成 |
 | `src/logging.rs` | `tracing` subscriber 初期化（日次ファイル出力＋デバッグ時コンソール併用）、`WorkerGuard` 管理、`std::panic::set_hook` による未捕捉パニック記録 |
 | `src/ui.rs` | `crate::ui` モジュール定義 |
@@ -216,3 +217,4 @@ flowchart LR
 | `tracing` | `kura` / `kura-core` | 構造化ログ出力ファサード | コア層を GPUI 非依存に保ったまま統一的にイベントを記録するため |
 | `tracing-subscriber` | `kura` | ログフィルタ・フォーマット・`log` ブリッジ | `EnvFilter`（`RUST_LOG`）制御と GPUI 等の `log` 出力集約を行うため |
 | `tracing-appender` | `kura` | 日次ローテーション・非同期ファイル出力 | `windows_subsystem = "windows"` のリリース版でも保持世代上限付きで安定してログを永続化するため |
+| `winresource` | `kura`（Windows build-dependency） | Windows アイコンリソース・バージョン情報埋め込み | `kura.exe` に複数サイズの `.ico`（GPUI が参照するリソース ID `1`）と製品メタデータを組み込むため |

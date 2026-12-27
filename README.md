@@ -1,6 +1,12 @@
-# Kura (蔵)
+<p align="center">
+  <img src="assets/kura-icon.svg" alt="Kura" width="72" height="72" />
+</p>
 
-Single-window tabbed file explorer with a left vertical sidebar for Windows, built with Rust and [GPUI](https://www.gpui.rs/).
+<h1 align="center">Kura (蔵)</h1>
+
+<p align="center">
+  Single-window tabbed file explorer with a left vertical sidebar for Windows, built with Rust and <a href="https://www.gpui.rs/">GPUI</a>.
+</p>
 
 Designed to avoid scattered file explorer windows and organize folders by work context with persistent locations and tabs.
 
@@ -25,6 +31,7 @@ Designed to avoid scattered file explorer windows and organize folders by work c
 
 - Unified vector icons across the icon rail, sidebar, tab bar, toolbar, and file list
 - Light and dark themes synced with Windows system appearance
+- Embedded Windows application icon for the executable, taskbar, and Alt+Tab switcher
 
 ## Roadmap
 
@@ -39,7 +46,6 @@ Designed to avoid scattered file explorer windows and organize folders by work c
 
 - Single-instance window reuse (routing external folder arguments to the existing window)
 - Optional system tray residency on window close
-- Embedded Windows application icon
 
 ## Windows Build Prerequisites
 
