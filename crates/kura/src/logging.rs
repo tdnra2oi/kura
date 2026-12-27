@@ -209,18 +209,12 @@ fn install_panic_hook(log_dir: Option<PathBuf>) {
         // Best-effort synchronous append ensures panic details reach disk even on
         // FFI or abort termination where the non_blocking worker thread cannot flush.
         if let Some(dir) = log_dir.as_deref() {
+            let now = ZonedDateTime::now();
             #[expect(
                 clippy::let_underscore_must_use,
                 reason = "best-effort write inside panic hook"
             )]
-            let _ = append_panic_record_to_dir(
-                dir,
-                Timestamp::now(),
-                &ZonedDateTime::now(),
-                thread_name,
-                &location,
-                &payload,
-            );
+            let _ = append_panic_record_to_dir(dir, &now, thread_name, &location, &payload);
         }
 
         previous_hook(panic_info);
@@ -229,15 +223,14 @@ fn install_panic_hook(log_dir: Option<PathBuf>) {
 
 fn append_panic_record_to_dir(
     log_dir: &Path,
-    now_utc: Timestamp,
-    now_local: &ZonedDateTime,
+    now: &ZonedDateTime,
     thread_name: &str,
     location: &str,
     payload: &str,
 ) -> io::Result<PathBuf> {
     fs::create_dir_all(log_dir)?;
-    let path = log_dir.join(daily_log_filename(now_utc));
-    let timestamp = now_local.strftime(TIMESTAMP_FORMAT);
+    let path = log_dir.join(daily_log_filename(now.timestamp()));
+    let timestamp = now.strftime(TIMESTAMP_FORMAT);
     let line = format!(
         "{timestamp} ERROR panic: thread={thread_name} location={location} payload={payload}\n"
     );
@@ -605,7 +598,6 @@ mod tests {
 
         let written_path = append_panic_record_to_dir(
             &log_dir,
-            now_utc,
             &now_local,
             "main",
             "crates/kura/src/main.rs:10:5",

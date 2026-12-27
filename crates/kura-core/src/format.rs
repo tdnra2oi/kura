@@ -76,4 +76,12 @@ mod tests {
         assert_eq!(&formatted[10..11], " ");
         assert_eq!(&formatted[13..14], ":");
     }
+
+    #[test]
+    fn format_modified_returns_dash_for_out_of_range_system_time() {
+        let out_of_range = SystemTime::UNIX_EPOCH
+            .checked_add(Duration::from_secs(300_000_000_000))
+            .expect("year ~11476 should fit in platform SystemTime");
+        assert_eq!(format_modified(Some(out_of_range)), "-");
+    }
 }
