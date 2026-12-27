@@ -1,7 +1,13 @@
-use std::path::PathBuf;
-
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
+
+    #[cfg(windows)]
+    embed_windows_icon();
+}
+
+#[cfg(windows)]
+fn embed_windows_icon() {
+    use std::path::PathBuf;
 
     if std::env::var_os("CARGO_CFG_TARGET_OS").is_none_or(|os| os != "windows") {
         return;
@@ -28,6 +34,7 @@ fn main() {
     // via `LoadImageW` for `WNDCLASSW.hIcon`.
     res.set_icon_with_id(icon_path_str, "1");
     res.set("ProductName", "Kura");
+    res.set("FileDescription", "Kura");
     res.compile()
         .expect("failed to compile Windows icon resource");
 }
