@@ -1,0 +1,63 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256" role="img" aria-label="Kura application icon">
+  <defs>
+    <linearGradient id="bg-grad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#1E293B" />
+      <stop offset="100%" stop-color="#1E1B4B" />
+    </linearGradient>
+    <linearGradient id="wall-grad" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#FFFFFF" />
+      <stop offset="100%" stop-color="#F8FAFC" />
+    </linearGradient>
+    <linearGradient id="roof-grad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#CBD5E1" />
+      <stop offset="100%" stop-color="#94A3B8" />
+    </linearGradient>
+    <clipPath id="wall-clip">
+      <path d="M128 66 L198 108 L198 196 A12 12 0 0 1 186 208 L70 208 A12 12 0 0 1 58 196 L58 108 Z" />
+    </clipPath>
+  </defs>
+
+  <!-- Rounded-square app badge -->
+  <rect x="12" y="12" width="232" height="232" rx="52" fill="url(#bg-grad)" />
+  <rect x="15" y="15" width="226" height="226" rx="49" fill="none" stroke="#FFFFFF" stroke-opacity="0.18" stroke-width="2.5" />
+
+  <!-- White plaster kura body with gable wall -->
+  <path d="M128 66 L198 108 L198 196 A12 12 0 0 1 186 208 L70 208 A12 12 0 0 1 58 196 L58 108 Z" fill="url(#wall-grad)" />
+
+  <!-- Namako-kabe lower band and eave shadow clipped to kura body -->
+  <g clip-path="url(#wall-clip)">
+    <rect x="56" y="164" width="144" height="46" fill="#334155" />
+    <g stroke="#E2E8F0" stroke-opacity="0.57" stroke-width="3">
+      <line x1="40" y1="164" x2="86" y2="210" />
+      <line x1="86" y1="164" x2="40" y2="210" />
+      <line x1="66" y1="164" x2="112" y2="210" />
+      <line x1="112" y1="164" x2="66" y2="210" />
+      <line x1="92" y1="164" x2="138" y2="210" />
+      <line x1="138" y1="164" x2="92" y2="210" />
+      <line x1="118" y1="164" x2="164" y2="210" />
+      <line x1="164" y1="164" x2="118" y2="210" />
+      <line x1="144" y1="164" x2="190" y2="210" />
+      <line x1="190" y1="164" x2="144" y2="210" />
+      <line x1="170" y1="164" x2="216" y2="210" />
+      <line x1="216" y1="164" x2="170" y2="210" />
+    </g>
+    <polygon points="128,68 202,112 202,122 128,78 54,122 54,112" fill="#0F172A" fill-opacity="0.14" />
+  </g>
+
+  <!-- Silver-slate kawara gable roof -->
+  <polygon points="128,42 216,96 205,114 128,67 51,114 40,96" fill="url(#roof-grad)" />
+
+  <!-- 2nd-floor vertical lattice window (koshi-mado) -->
+  <rect x="110" y="86" width="36" height="24" rx="4" fill="#1E293B" />
+  <rect x="115" y="90" width="6" height="16" fill="#FDE68A" />
+  <rect x="125" y="90" width="6" height="16" fill="#FDE68A" />
+  <rect x="135" y="90" width="6" height="16" fill="#FDE68A" />
+  <rect x="106" y="110" width="44" height="4" rx="2" fill="#475569" />
+
+  <!-- Kannon-biraki double vault door -->
+  <rect x="94" y="128" width="68" height="80" rx="6" fill="#475569" />
+  <rect x="100" y="134" width="26" height="74" rx="3" fill="#1E293B" />
+  <rect x="130" y="134" width="26" height="74" rx="3" fill="#1E293B" />
+  <rect x="118" y="162" width="5" height="16" rx="2.5" fill="#F59E0B" />
+  <rect x="133" y="162" width="5" height="16" rx="2.5" fill="#F59E0B" />
+</svg>

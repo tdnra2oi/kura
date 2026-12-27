@@ -95,4 +95,49 @@ mod tests {
         assert!(listed.contains(&IconName::Pencil.path()));
         assert!(listed.contains(&IconName::FolderTree.path()));
     }
+
+    #[test]
+    fn windows_app_icon_contains_expected_multi_size_frames() {
+        let icon_path =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/kura.ico");
+        let bytes = std::fs::read(&icon_path)
+            .unwrap_or_else(|err| panic!("failed to read `{}`: {err}", icon_path.display()));
+        assert!(bytes.len() >= 6, "ICO file too short for ICONDIR header");
+
+        let reserved = u16::from_le_bytes([bytes[0], bytes[1]]);
+        let image_type = u16::from_le_bytes([bytes[2], bytes[3]]);
+        let count = usize::from(u16::from_le_bytes([bytes[4], bytes[5]]));
+        assert_eq!(reserved, 0, "ICONDIR.idReserved must be 0");
+        assert_eq!(image_type, 1, "ICONDIR.idType must be 1 (ICO)");
+        assert!(
+            bytes.len() >= 6 + count * 16,
+            "ICO file truncated in ICONDIRENTRY table"
+        );
+
+        let mut sizes: Vec<u16> = Vec::with_capacity(count);
+        for index in 0..count {
+            let entry = &bytes[6 + index * 16..6 + (index + 1) * 16];
+            let width = if entry[0] == 0 {
+                256
+            } else {
+                u16::from(entry[0])
+            };
+            let height = if entry[1] == 0 {
+                256
+            } else {
+                u16::from(entry[1])
+            };
+            assert_eq!(width, height, "expected square icon frame at index {index}");
+            let data_size = u32::from_le_bytes([entry[8], entry[9], entry[10], entry[11]]) as usize;
+            let data_offset =
+                u32::from_le_bytes([entry[12], entry[13], entry[14], entry[15]]) as usize;
+            assert!(
+                data_size > 0 && data_offset + data_size <= bytes.len(),
+                "icon frame {index} ({width}x{height}) points out of bounds"
+            );
+            sizes.push(width);
+        }
+        sizes.sort_unstable();
+        assert_eq!(sizes, vec![16, 24, 32, 48, 64, 256]);
+    }
 }
