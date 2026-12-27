@@ -272,7 +272,7 @@ impl KuraApp {
 mod tests {
     use super::{TAB_BAR_HEIGHT, TAB_IDEAL_WIDTH, TAB_MAX_WIDTH, TAB_MIN_WIDTH};
     use crate::ui::test_helpers::{
-        open_test_app_with_session, open_test_app_with_workspace, temp_fixture_dir,
+        flush_async, open_test_app_with_session, open_test_app_with_workspace, temp_fixture_dir,
         workspace_from_paths,
     };
     use gpui_kit::component::{Theme, ThemeMode};
@@ -375,7 +375,9 @@ mod tests {
 
             // Click inactive tab_b -> activates tab_b and reloads directory
             window.click(("tab-item", tab_b_id.0), cx);
-            window.render_frame(cx);
+        });
+        flush_async(&mut vcx);
+        vcx.update(|window, cx| {
             assert_eq!(app.read(cx).workspaces().active_tab_id(), tab_b_id);
             assert_eq!(app.read(cx).file_table.read(cx).delegate().entries_len(), 1);
             assert_eq!(window.find(("tab-item", tab_b_id.0)).selected(), Some(true));
@@ -426,8 +428,9 @@ mod tests {
 
             // Close the currently active tab via its `×` button.
             window.click(("tab-close", tab_a_id.0), cx);
-            window.render_frame(cx);
-
+        });
+        flush_async(&mut vcx);
+        vcx.update(|window, cx| {
             let app_ref = app.read(cx);
             assert_eq!(app_ref.workspaces().tab_count(), 1);
             assert_eq!(app_ref.workspaces().active_tab_id(), tab_b_id);

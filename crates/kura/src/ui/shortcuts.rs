@@ -248,8 +248,8 @@ impl KuraApp {
 mod tests {
     use crate::ui::app::KuraApp;
     use crate::ui::test_helpers::{
-        open_test_app, open_test_app_with_session, open_test_app_with_workspace, temp_fixture_dir,
-        workspace_from_paths,
+        flush_async, open_test_app, open_test_app_with_session, open_test_app_with_workspace,
+        temp_fixture_dir, workspace_from_paths,
     };
     use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{App, Entity, Focusable as _, Pixels, TestAppContext, px};
@@ -375,8 +375,9 @@ mod tests {
             window.press("down", cx);
             assert_eq!(app.read(cx).file_table.read(cx).selected_row(), Some(0));
             window.press("enter", cx);
-            window.render_frame(cx);
-
+        });
+        flush_async(&mut vcx);
+        vcx.update(|window, cx| {
             assert!(paths_equal(
                 &app.read(cx)
                     .workspaces()
@@ -401,7 +402,9 @@ mod tests {
         // Switch to empty tab: Up / Down / Enter are safe no-ops.
         vcx.update(|window, cx| {
             window.press("ctrl-tab", cx);
-            window.render_frame(cx);
+        });
+        flush_async(&mut vcx);
+        vcx.update(|window, cx| {
             assert!(paths_equal(
                 &app.read(cx)
                     .workspaces()
@@ -529,7 +532,7 @@ mod tests {
             (tabs[0].id, tabs[1].id)
         });
 
-        vcx.update(|window, cx| {
+        let tab_c = vcx.update(|window, cx| {
             // Ctrl+T duplicates active folder into a 3rd tab and activates it.
             window.press("ctrl-t", cx);
             window.render_frame(cx);
@@ -544,7 +547,10 @@ mod tests {
             assert_eq!(app.read(cx).workspaces().active_tab_id(), tab_a);
 
             window.press("ctrl-tab", cx);
-            window.render_frame(cx);
+            tab_c
+        });
+        flush_async(&mut vcx);
+        vcx.update(|window, cx| {
             assert_eq!(app.read(cx).workspaces().active_tab_id(), tab_b);
             assert_eq!(
                 app.read(cx)
@@ -572,7 +578,9 @@ mod tests {
             assert_eq!(app.read(cx).workspaces().active_tab_id(), tab_b);
 
             window.press("ctrl-w", cx);
-            window.render_frame(cx);
+        });
+        flush_async(&mut vcx);
+        vcx.update(|window, cx| {
             assert_eq!(app.read(cx).workspaces().tab_count(), 1);
             assert_eq!(app.read(cx).workspaces().active_tab_id(), tab_a);
             assert_eq!(
@@ -616,7 +624,9 @@ mod tests {
             // Clicking a non-focusable tab moves focus to KuraApp; Down still focuses
             // file_table and selects row 0 (`sub_b`), then Enter navigates into it.
             window.click(("tab-item", tab_b.0), cx);
-            window.render_frame(cx);
+        });
+        flush_async(&mut vcx);
+        vcx.update(|window, cx| {
             window.press("down", cx);
             assert!(app.read(cx).file_table.focus_handle(cx).is_focused(window));
             assert_eq!(app.read(cx).file_table.read(cx).selected_row(), Some(0));

@@ -55,6 +55,7 @@ mod tests {
         IconName::FolderOpen,
         IconName::FolderTree,
         IconName::HardDrive,
+        IconName::Loader,
         IconName::Minus,
         IconName::PanelLeftClose,
         IconName::PanelLeftOpen,

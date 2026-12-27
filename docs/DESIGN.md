@@ -47,7 +47,6 @@ flowchart TB
     Core -.->|"tracing"| Logging
     Session -->|"JSON 読書き"| JSON
     FsAccess -->|"FS 参照"| FS
-    Domain -->|"遅延読込 (folder_tree)"| FS
     Logging -->|"日次ログ出力"| Logs
 ```
 
@@ -61,7 +60,8 @@ flowchart LR
     Logging["logging.rs (tracing 初期化・日次ログ・パニック記録)"]
 
     subgraph UI["UI 層 (crates/kura/src/ui/ · GPUI 依存)"]
-        App["ui/app.rs (KuraApp: 状態・コマンド集約・ルート描画・ステータスバー)"]
+        App["ui/app.rs (KuraApp: 状態・コマンド集約・イベント購読・非同期読込制御・ルート描画・ステータスバー)"]
+        DirLoader["ui/dir_loader.rs (DirectoryLoader: 非同期ディレクトリ読込・世代管理・遅延表示タイマー)"]
 
         subgraph UIViews["UI ビュー群"]
             IconRail["ui/icon_rail.rs (左端アイコンレール・個別／一括開閉)"]
@@ -85,6 +85,7 @@ flowchart LR
             Theme["ui/theme.rs (ActiveTheme 連携・共通ボタン)"]
         end
 
+        App --> DirLoader
         App --> UIViews
         UIViews --> UIShared
     end
@@ -92,11 +93,11 @@ flowchart LR
     subgraph Core["ロジック・データ層 (crates/kura-core/src/ · GPUI 非依存)"]
         WS["workspace.rs (Workspace / WorkspaceManager: 複数作業・ブックマーク・タブ・履歴)"]
         SidebarCore["sidebar.rs (SidebarSection / SidebarState: 開閉・復元状態)"]
-        FolderTreeCore["folder_tree.rs (FolderTree: 遅延読込・祖先自動展開・リフレッシュ)"]
+        FolderTreeCore["folder_tree.rs (FolderTree: 純粋ツリー状態管理・祖先自動展開・リフレッシュ)"]
         Session["session.rs (JSON 保存・復元・移行)"]
         Model["model.rs (ドメイン型: WorkspaceId / TabId / Tab / FileEntry)"]
         PathCore["path.rs (パス正規化・比較・表示名・パンくず・入力パース)"]
-        FsCore["fs.rs (ディレクトリ読込・検証・ドライブ検出)"]
+        FsCore["fs.rs (ディレクトリ／サブディレクトリ読込・検証・ドライブ検出)"]
         FormatCore["format.rs (サイズ・更新日時の表示整形)"]
         FilterCore["filter.rs (大文字小文字非区別のファイル名絞り込み)"]
         QuickSwitcherCore["quick_switcher.rs (タブ・ブックマーク横断の候補収集・部分一致／Fuzzy 検索)"]
@@ -128,7 +129,9 @@ flowchart LR
     App --> Model
     App --> FsCore
     App --> OSApp
+    DirLoader --> FsCore
     FolderTreeUI --> FolderTreeCore
+    FolderTreeUI --> FsCore
     FileList --> FormatCore
     FileList --> FilterCore
     QuickSwitcherUI --> QuickSwitcherCore
@@ -137,7 +140,6 @@ flowchart LR
     Sidebar --> PathCore
     Session --> JSON
     FsCore --> FS
-    FolderTreeCore --> FS
 ```
 
 ### モジュール責務
@@ -149,7 +151,8 @@ flowchart LR
 | `src/main.rs` | ログ初期化の保持・`gpui-kit` の初期化（`KuraAssets` 登録・`gpui_kit::init`・OS 外観同期）と `Root` ラッパー付きメインウィンドウの生成 |
 | `src/logging.rs` | `tracing` subscriber 初期化（日次ファイル出力＋デバッグ時コンソール併用）、`WorkerGuard` 管理、`std::panic::set_hook` による未捕捉パニック記録 |
 | `src/ui.rs` | `crate::ui` モジュール定義 |
-| `src/ui/app.rs` | `KuraApp` の状態管理（`WorkspaceManager`・`WorkspaceNameEditor`・`AddressBarEditor`・`FileFilterBar`・`SidebarState`・`SidebarScrollHandles`・`tab_bar_scroll`・`folder_tree`）・OS 外観変更の追従・`TableEvent` / `FolderTreeEvent` 購読とファイル起動・セッション永続化連携・ステータスバー描画・ルート `Render` 実装（横タブバー → ツールバー → フィルタバー → ファイル一覧 → ステータスバー） |
+| `src/ui/app.rs` | `KuraApp` の状態管理（`WorkspaceManager`・`TransientInputs`・`SidebarState`・`SidebarScrollHandles`・`tab_bar_scroll`・`folder_tree`・`DirectoryLoader`）・OS 外観変更の追従・`TableEvent` / `FolderTreeEvent` 購読とファイル起動・セッション永続化連携・ステータスバー描画・ルート `Render` 実装（横タブバー → ツールバー → フィルタバー → ファイル一覧 → エラーバナー → ステータスバー） |
+| `src/ui/dir_loader.rs` | `DirectoryLoader`（GPUI `BackgroundExecutor` 上での非同期ディレクトリ読込・リクエスト世代管理・`Task` ドロップキャンセル・120ms 遅延ローディング表示タイマー） |
 | `src/ui/icons.rs` | `gpui_kit::assets::Assets` と `icon_assets!`（`Box` / `FolderTree` / `Pencil` / `SquareStack`）を合成する `KuraAssets` およびサイズ付き `Icon` ヘルパー `ui_icon` |
 | `src/ui/icon_rail.rs` | ウィンドウ左端の縦アイコンレール（各セクションの個別トグル・一括最小化／復元）の描画・入力処理 |
 | `src/ui/workspaces.rs` | `Workspaces` セクション（切替・`+ New`・削除・行ダブルクリック／編集ボタン）および一時編集状態 `WorkspaceNameEditor`（`gpui-kit` `Input` によるインライン名前変更）の描画・入力処理 |
@@ -170,11 +173,11 @@ flowchart LR
 | `src/lib.rs` | `kura-core` ライブラリクレートの公開モジュール定義 |
 | `src/workspace.rs` | 複数 Workspace 管理（`WorkspaceManager`：一意な `WorkspaceId` / `TabId` 採番、作成・名前変更・削除・最後の 1 Workspace 保護、アクティブ切替）および個別 `Workspace` のブックマーク／タブ／履歴管理と単体テスト |
 | `src/sidebar.rs` | サイドバー各セクション（`SidebarSection`：`Workspaces` / `Bookmarks` / `Folders` / `Drives`）の表示状態および一括最小化／復元スナップショット管理（`SidebarState`）と単体テスト |
-| `src/folder_tree.rs` | フォルダツリー状態管理（`FolderTree` / `FolderNode` / `VisibleFolderNode`：ドライブ一覧ルート構築、純粋オンデマンド遅延読込、アクセス拒否スキップ、祖先自動展開 `reveal_path`、展開ノード再読込）と単体テスト |
+| `src/folder_tree.rs` | フォルダツリー純粋状態管理（`FolderTree` / `FolderNode` / `VisibleFolderNode`：ドライブ一覧ルート構築、遅延読込状態管理、祖先自動展開計画・適用、展開ノードリフレッシュ。FS I/O を直接行わない）と単体テスト |
 | `src/session.rs` | 複数 Workspace セッション（`workspaces` / `active_workspace_index` / `sidebar`）の JSON シリアライズ／デシリアライズ、単一 Workspace 形式および旧形式（`pinned` / `home_path` や `sidebar.workspaces`・`sidebar.folders` 欠落）からのマイグレーション、初回起動時・破損時のフォールバック生成 |
 | `src/model.rs` | ドメイン型定義（`WorkspaceId`, `TabId`, `Tab`, `FileEntry`） |
 | `src/path.rs` | パス正規化・プラットフォーム別比較・表示名抽出・パンくず生成・アドレスバー入力パース（`normalize_path`, `paths_equal`, `display_name_for_path`, `path_breadcrumbs`, `parse_address_input`）と単体テスト |
-| `src/fs.rs` | ディレクトリ読込・ソート・移動先ディレクトリ検証およびドライブ検出（`read_directory`, `validate_directory_path`, `available_drives`）と単体テスト |
+| `src/fs.rs` | ディレクトリ／サブディレクトリ読込・ソート・移動先ディレクトリ検証およびドライブ検出（`read_directory`, `read_subdirectories`, `validate_directory_path`, `available_drives`）と単体テスト |
 | `src/format.rs` | ファイルサイズ・更新日時の表示整形（`format_size`, `format_modified`）と単体テスト |
 | `src/filter.rs` | 大文字小文字非区別のファイル名絞り込み（`matches_filename_filter`, `filter_entry_indices`）と単体テスト |
 | `src/quick_switcher.rs` | `Tabs`・`Bookmarks`・他 `Workspaces` の候補収集（重複排除含む）と部分一致／Fuzzy 検索・スコアリング（`collect_candidates`, `search_candidates`）と単体テスト |

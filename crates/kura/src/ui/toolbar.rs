@@ -650,7 +650,7 @@ fn compute_collapsed_count(
 mod tests {
     use super::compute_collapsed_count;
     use crate::ui::test_helpers::{
-        open_test_app_with_session, open_test_app_with_session_and_size,
+        flush_async, open_test_app_with_session, open_test_app_with_session_and_size,
         open_test_app_with_workspace, temp_fixture_dir, workspace_from_paths,
     };
     use gpui_kit::component::{Theme, ThemeMode};
@@ -849,9 +849,9 @@ mod tests {
             // Enter sub_a (row 0, since directories sort alphabetically).
             window.double_click(("file-row", 0usize), cx);
         });
+        flush_async(&mut vcx);
 
         vcx.update(|window, cx| {
-            window.render_frame(cx);
             assert!(paths_equal(
                 &app.read(cx)
                     .workspaces()
@@ -865,9 +865,9 @@ mod tests {
             // Enter leaf (row 0 inside sub_a).
             window.double_click(("file-row", 0usize), cx);
         });
+        flush_async(&mut vcx);
 
         vcx.update(|window, cx| {
-            window.render_frame(cx);
             let app_ref = app.read(cx);
             assert!(paths_equal(
                 &app_ref
@@ -891,7 +891,10 @@ mod tests {
 
             // Back -> sub_a
             window.click("nav-back", cx);
-            window.render_frame(cx);
+        });
+        flush_async(&mut vcx);
+
+        vcx.update(|window, cx| {
             assert!(paths_equal(
                 &app.read(cx)
                     .workspaces()
@@ -905,7 +908,10 @@ mod tests {
 
             // Forward -> leaf
             window.click("nav-forward", cx);
-            window.render_frame(cx);
+        });
+        flush_async(&mut vcx);
+
+        vcx.update(|window, cx| {
             assert!(paths_equal(
                 &app.read(cx)
                     .workspaces()
@@ -969,7 +975,10 @@ mod tests {
 
             // Back again -> root (with sub_a in forward stack), then branch into sub_b (row 1)
             window.click("nav-up", cx);
-            window.render_frame(cx);
+        });
+        flush_async(&mut vcx);
+
+        vcx.update(|window, cx| {
             assert!(paths_equal(
                 &app.read(cx)
                     .workspaces()
@@ -981,11 +990,14 @@ mod tests {
             // Enter sub_a and go Back so forward_stack = [sub_a] while at root.
             window.double_click(("file-row", 0usize), cx);
         });
+        flush_async(&mut vcx);
 
         vcx.update(|window, cx| {
-            window.render_frame(cx);
             window.click("nav-back", cx);
-            window.render_frame(cx);
+        });
+        flush_async(&mut vcx);
+
+        vcx.update(|window, cx| {
             assert!(paths_equal(
                 &app.read(cx)
                     .workspaces()
@@ -1006,9 +1018,9 @@ mod tests {
             // Branching into sub_b (row 1) must clear forward stack.
             window.double_click(("file-row", 1usize), cx);
         });
+        flush_async(&mut vcx);
 
         vcx.update(|window, cx| {
-            window.render_frame(cx);
             assert!(paths_equal(
                 &app.read(cx)
                     .workspaces()
@@ -1093,8 +1105,10 @@ mod tests {
 
             // Clicking the ancestor root breadcrumb jumps directly to root.
             window.click(("crumb", root_ix), cx);
-            window.render_frame(cx);
+        });
+        flush_async(&mut vcx);
 
+        vcx.update(|window, cx| {
             let app_ref = app.read(cx);
             let active_tab = app_ref.workspaces().active_tab().expect("active tab");
             assert!(paths_equal(&active_tab.current_path, root.path()));
@@ -1152,8 +1166,10 @@ mod tests {
 
         vcx.update(|window, cx| {
             window.click("toolbar-refresh", cx);
-            window.render_frame(cx);
+        });
+        flush_async(&mut vcx);
 
+        vcx.update(|window, cx| {
             let table = app.read(cx).file_table.read(cx);
             assert_eq!(table.selected_row(), None);
             assert_eq!(table.delegate().entries_len(), 1);
@@ -1165,7 +1181,10 @@ mod tests {
 
             // Switch to missing directory tab -> error view.
             window.click(("tab-item", missing_tab_id.0), cx);
-            window.render_frame(cx);
+        });
+        flush_async(&mut vcx);
+
+        vcx.update(|window, _cx| {
             assert!(window.find("file-list-error").visible());
             assert_eq!(saved_sessions.borrow().len(), 1);
         });
@@ -1174,8 +1193,10 @@ mod tests {
         fs::create_dir(&missing_dir).expect("create missing_dir");
         vcx.update(|window, cx| {
             window.click("toolbar-refresh", cx);
-            window.render_frame(cx);
+        });
+        flush_async(&mut vcx);
 
+        vcx.update(|window, cx| {
             assert!(window.try_find("file-list-error").is_none());
             assert!(window.find("file-list-empty").visible());
             assert_eq!(
@@ -1281,9 +1302,9 @@ mod tests {
             window.pointer_down(center, MouseButton::Left, cx);
             window.pointer_up(center, MouseButton::Left, cx);
         });
+        flush_async(&mut vcx);
 
         vcx.update(|window, cx| {
-            window.render_frame(cx);
             let app_ref = app.read(cx);
             let active_tab = app_ref.workspaces().active_tab().expect("active tab");
             assert!(paths_equal(&active_tab.current_path, &level1));
@@ -1455,9 +1476,9 @@ mod tests {
             window.input(&quoted, cx);
             window.press("enter", cx);
         });
+        flush_async(&mut vcx);
 
         vcx.update(|window, cx| {
-            window.render_frame(cx);
             let app_ref = app.read(cx);
             assert!(app_ref.inputs.address_bar_editor().is_none());
             assert!(window.try_find("address-bar-input").is_none());
@@ -1484,9 +1505,9 @@ mod tests {
             window.input("../書類フォルダ", cx);
             window.press("enter", cx);
         });
+        flush_async(&mut vcx);
 
         vcx.update(|window, cx| {
-            window.render_frame(cx);
             let app_ref = app.read(cx);
             assert!(app_ref.inputs.address_bar_editor().is_none());
             assert!(paths_equal(

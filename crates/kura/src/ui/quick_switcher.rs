@@ -622,8 +622,8 @@ fn render_badge(label: impl Into<gpui_kit::SharedString>, bg: Hsla, fg: Hsla) ->
 #[cfg(test)]
 mod tests {
     use crate::ui::test_helpers::{
-        open_test_app, open_test_app_with_session, open_test_app_with_workspace, temp_fixture_dir,
-        workspace_from_paths,
+        flush_async, open_test_app, open_test_app_with_session, open_test_app_with_workspace,
+        temp_fixture_dir, workspace_from_paths,
     };
     use gpui_kit::component::{Theme, ThemeMode};
     use gpui_kit::test::TestWindowExt as _;
@@ -818,8 +818,9 @@ mod tests {
             let qs = app.read(cx).inputs.quick_switcher().expect("open");
             assert_eq!(qs.matched_titles(), vec!["議事録_2026"]);
             window.press("enter", cx);
-            window.render_frame(cx);
-
+        });
+        flush_async(&mut vcx);
+        vcx.update(|_window, cx| {
             assert!(paths_equal(
                 &app.read(cx)
                     .workspaces()
@@ -947,10 +948,10 @@ mod tests {
                 vec!["fin_invoices"]
             );
 
-            let saves_before = saved_sessions.borrow().len();
             window.click(("quick-switcher-item", 0usize), cx);
-            window.render_frame(cx);
-
+        });
+        flush_async(&mut vcx);
+        vcx.update(|window, cx| {
             assert!(window.try_find("quick-switcher-panel").is_none());
             assert_eq!(app.read(cx).workspaces().active_workspace_id(), fin_ws_id);
             assert!(paths_equal(
@@ -961,7 +962,7 @@ mod tests {
                     .current_path,
                 &fin_tab
             ));
-            assert_eq!(saved_sessions.borrow().len(), saves_before + 1);
+            assert_eq!(saved_sessions.borrow().len(), 2);
             assert_eq!(
                 app.read(cx)
                     .file_table
