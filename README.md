@@ -18,7 +18,7 @@ Designed to avoid scattered file explorer windows and organize folders by work c
 ### Navigation & File Browsing
 
 - Virtualized 4-column file list (`Type`, `Name`, `Modified`, `Size`) with folder/file icons, double-click folder navigation, and opening files in the OS default app
-- Back / Forward / Up history, clickable breadcrumbs (with overflow menu for deep paths), manual refresh, and quick drive switching
+- Back / Forward / Up history, clickable breadcrumbs (with overflow menu for deep paths), direct path input in the address bar (`Ctrl+L` or clicking empty space in the breadcrumb bar, with inline error feedback), manual refresh, and quick drive switching
 - Keyboard-driven file list navigation (`↑` / `↓` with scroll follow, `Enter` to open folders or launch files), history/parent navigation (`Backspace` / `Alt+↑`, `Alt+←` / `Alt+→`), and tab shortcuts (`Ctrl+T`, `Ctrl+W`, `Ctrl+Tab` / `Ctrl+Shift+Tab`)
 
 ### Appearance
@@ -30,7 +30,7 @@ Designed to avoid scattered file explorer windows and organize folders by work c
 
 ### Navigation & File Operations
 
-- Direct path input in the address bar (`Ctrl+L`) and quick tab/folder switcher (`Ctrl+K`)
+- Quick tab/folder switcher (`Ctrl+K`)
 - Resizable and reorderable file list columns
 - Incremental filename filtering within the current folder
 - Asynchronous directory loading and automatic reload on filesystem changes

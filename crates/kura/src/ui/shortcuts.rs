@@ -11,6 +11,7 @@ actions!(
     kura,
     [
         ActivateSelectedEntry,
+        FocusAddressBar,
         FocusFileListUp,
         FocusFileListDown,
         NavigateUp,
@@ -45,6 +46,7 @@ pub(crate) fn init(cx: &mut App) {
         KeyBinding::new("alt-up", NavigateUp, Some(NAV_KEY_CONTEXT)),
         KeyBinding::new("alt-left", NavigateBack, Some(NAV_KEY_CONTEXT)),
         KeyBinding::new("alt-right", NavigateForward, Some(NAV_KEY_CONTEXT)),
+        KeyBinding::new("ctrl-l", FocusAddressBar, Some(APP_KEY_CONTEXT)),
         KeyBinding::new("ctrl-t", NewTab, Some(APP_KEY_CONTEXT)),
         KeyBinding::new("ctrl-w", CloseActiveTab, Some(APP_KEY_CONTEXT)),
         KeyBinding::new("ctrl-tab", NextTab, Some(APP_KEY_CONTEXT)),
@@ -66,6 +68,15 @@ impl KuraApp {
         cx: &mut Context<Self>,
     ) {
         self.activate_selected_entry(cx);
+    }
+
+    pub(super) fn on_action_focus_address_bar(
+        &mut self,
+        _: &FocusAddressBar,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.start_address_bar_edit(window, cx);
     }
 
     pub(super) fn on_action_focus_file_list_up(
@@ -122,6 +133,7 @@ impl KuraApp {
         cx: &mut Context<Self>,
     ) {
         self.finish_workspace_rename_if_open(window, cx);
+        self.cancel_address_bar_edit_if_open(window, cx);
         self.open_new_tab(cx);
     }
 
@@ -132,6 +144,7 @@ impl KuraApp {
         cx: &mut Context<Self>,
     ) {
         self.finish_workspace_rename_if_open(window, cx);
+        self.cancel_address_bar_edit_if_open(window, cx);
         self.close_active_tab(cx);
     }
 
@@ -142,6 +155,7 @@ impl KuraApp {
         cx: &mut Context<Self>,
     ) {
         self.finish_workspace_rename_if_open(window, cx);
+        self.cancel_address_bar_edit_if_open(window, cx);
         self.select_next_tab(cx);
     }
 
@@ -152,6 +166,7 @@ impl KuraApp {
         cx: &mut Context<Self>,
     ) {
         self.finish_workspace_rename_if_open(window, cx);
+        self.cancel_address_bar_edit_if_open(window, cx);
         self.select_prev_tab(cx);
     }
 
@@ -177,6 +192,12 @@ impl KuraApp {
         if self.workspace_editor.is_some() {
             self.commit_workspace_rename(cx);
             self.focus_file_table(window, cx);
+        }
+    }
+
+    fn cancel_address_bar_edit_if_open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.address_bar_editor.is_some() {
+            self.cancel_address_bar_edit(window, cx);
         }
     }
 }

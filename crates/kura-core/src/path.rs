@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::path::{Component, Path, PathBuf};
 
 /// Returns a concise display name for a path after lexical normalization,
@@ -120,6 +121,117 @@ pub fn path_breadcrumbs(path: &Path) -> Vec<(String, PathBuf)> {
     }
 
     segments
+}
+
+/// Parses a user-entered address bar string into a lexically normalized target path.
+///
+/// Trims surrounding whitespace, strips a single pair of outer double quotes
+/// (e.g. from Windows "Copy as path"), expands Windows `%ENV_VAR%` references
+/// and leading `~`, expands bare Windows drive letters (`C:` -> `C:\`), resolves
+/// relative paths against `base_dir`, and normalizes the result.
+///
+/// Returns `None` when the input is empty or contains only whitespace/empty quotes.
+pub fn parse_address_input(raw: &str, base_dir: &Path) -> Option<PathBuf> {
+    parse_address_input_with(raw, base_dir, dirs::home_dir, |name| {
+        std::env::var(name).ok()
+    })
+}
+
+fn parse_address_input_with<FHome, FEnv>(
+    raw: &str,
+    base_dir: &Path,
+    home_dir: FHome,
+    env_var: FEnv,
+) -> Option<PathBuf>
+where
+    FHome: FnOnce() -> Option<PathBuf>,
+    FEnv: Fn(&str) -> Option<String>,
+{
+    let trimmed = raw.trim();
+    let unquoted = if trimmed.len() >= 2 && trimmed.starts_with('"') && trimmed.ends_with('"') {
+        trimmed[1..trimmed.len() - 1].trim()
+    } else {
+        trimmed
+    };
+    if unquoted.is_empty() {
+        return None;
+    }
+
+    let env_expanded = expand_windows_env_vars(unquoted, &env_var);
+    let drive_expanded = expand_windows_bare_drive(&env_expanded);
+    let candidate = expand_tilde(&drive_expanded, home_dir);
+
+    let resolved = if base_dir.as_os_str().is_empty() {
+        candidate
+    } else {
+        base_dir.join(&candidate)
+    };
+    Some(normalize_path(&resolved))
+}
+
+#[cfg(windows)]
+fn expand_windows_env_vars(input: &str, env_var: &impl Fn(&str) -> Option<String>) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut rest = input;
+    while let Some(start) = rest.find('%') {
+        out.push_str(&rest[..start]);
+        let after_start = &rest[start + 1..];
+        if let Some(end) = after_start.find('%') {
+            let var_name = &after_start[..end];
+            if !var_name.is_empty()
+                && let Some(val) = env_var(var_name)
+            {
+                out.push_str(&val);
+                rest = &after_start[end + 1..];
+                continue;
+            }
+            out.push('%');
+            rest = after_start;
+        } else {
+            out.push_str(&rest[start..]);
+            return out;
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+#[cfg(not(windows))]
+fn expand_windows_env_vars(input: &str, _env_var: &impl Fn(&str) -> Option<String>) -> String {
+    input.to_string()
+}
+
+#[cfg(windows)]
+fn expand_windows_bare_drive(input: &str) -> Cow<'_, str> {
+    let bytes = input.as_bytes();
+    if bytes.len() == 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+        Cow::Owned(format!("{}:\\", (bytes[0] as char).to_ascii_uppercase()))
+    } else {
+        Cow::Borrowed(input)
+    }
+}
+
+#[cfg(not(windows))]
+fn expand_windows_bare_drive(input: &str) -> Cow<'_, str> {
+    Cow::Borrowed(input)
+}
+
+fn expand_tilde(input: &str, home_dir: impl FnOnce() -> Option<PathBuf>) -> PathBuf {
+    if input == "~" {
+        return home_dir().unwrap_or_else(|| PathBuf::from(input));
+    }
+    if let Some(rest) = input
+        .strip_prefix("~/")
+        .or_else(|| input.strip_prefix("~\\"))
+        && let Some(home) = home_dir()
+    {
+        return if rest.is_empty() {
+            home
+        } else {
+            home.join(rest)
+        };
+    }
+    PathBuf::from(input)
 }
 
 #[cfg(test)]
@@ -616,5 +728,124 @@ mod tests {
                 "display_name_for_path mismatch for '{sample}'"
             );
         }
+    }
+
+    #[test]
+    fn parse_address_input_trims_unquotes_and_rejects_blank() {
+        let base = Path::new("projects/kura");
+        let no_home = || None;
+        let no_env = |_: &str| None;
+
+        assert_eq!(parse_address_input_with("", base, no_home, no_env), None);
+        assert_eq!(
+            parse_address_input_with("   \t  ", base, no_home, no_env),
+            None
+        );
+        assert_eq!(
+            parse_address_input_with(r#""""#, base, no_home, no_env),
+            None
+        );
+        assert_eq!(
+            parse_address_input_with(r#"  "   "  "#, base, no_home, no_env),
+            None
+        );
+        assert_eq!(
+            parse_address_input_with(r#"  "src/ui"  "#, base, no_home, no_env),
+            Some(
+                PathBuf::from("projects")
+                    .join("kura")
+                    .join("src")
+                    .join("ui")
+            )
+        );
+    }
+
+    #[test]
+    fn parse_address_input_resolves_relative_tilde_and_normalizes() {
+        let base = Path::new("projects/kura");
+        let fake_home = || Some(PathBuf::from("users/demo"));
+        let no_env = |_: &str| None;
+
+        assert_eq!(
+            parse_address_input_with("sub", base, fake_home, no_env),
+            Some(PathBuf::from("projects").join("kura").join("sub"))
+        );
+        assert_eq!(
+            parse_address_input_with("../docs/.", base, fake_home, no_env),
+            Some(PathBuf::from("projects").join("docs"))
+        );
+        assert_eq!(
+            parse_address_input_with(".", base, fake_home, no_env),
+            Some(PathBuf::from("projects").join("kura"))
+        );
+        assert_eq!(
+            parse_address_input_with("~", Path::new(""), fake_home, no_env),
+            Some(PathBuf::from("users").join("demo"))
+        );
+        assert_eq!(
+            parse_address_input_with("~/Documents", Path::new(""), fake_home, no_env),
+            Some(PathBuf::from("users").join("demo").join("Documents"))
+        );
+        assert_eq!(
+            parse_address_input_with("~\\Downloads", Path::new(""), fake_home, no_env),
+            Some(PathBuf::from("users").join("demo").join("Downloads"))
+        );
+        assert_eq!(
+            parse_address_input_with("~literal", base, fake_home, no_env),
+            Some(PathBuf::from("projects").join("kura").join("~literal"))
+        );
+        assert_eq!(
+            parse_address_input_with("~", base, || None, no_env),
+            Some(PathBuf::from("projects").join("kura").join("~"))
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn parse_address_input_handles_windows_drives_env_vars_and_unc() {
+        let base = Path::new(r"C:\Users\demo\work");
+        let fake_home = || Some(PathBuf::from(r"C:\Users\demo"));
+        let fake_env = |name: &str| match name {
+            "APPDATA" => Some(r"C:\Users\demo\AppData\Roaming".to_string()),
+            "APP_SUB" => Some("kura".to_string()),
+            _ => None,
+        };
+
+        assert_eq!(
+            parse_address_input_with("d:", base, fake_home, fake_env),
+            Some(PathBuf::from(r"D:\"))
+        );
+        assert_eq!(
+            parse_address_input_with(r#"  "c:"  "#, base, fake_home, fake_env),
+            Some(PathBuf::from(r"C:\"))
+        );
+        assert_eq!(
+            parse_address_input_with(r"%APPDATA%\%APP_SUB%", base, fake_home, fake_env),
+            Some(PathBuf::from(r"C:\Users\demo\AppData\Roaming\kura"))
+        );
+        assert_eq!(
+            parse_address_input_with(r"%UNKNOWN%\%APP_SUB%", base, fake_home, fake_env),
+            Some(PathBuf::from(r"C:\Users\demo\work\%UNKNOWN%\kura"))
+        );
+        assert_eq!(
+            parse_address_input_with("100%", base, fake_home, fake_env),
+            Some(PathBuf::from(r"C:\Users\demo\work\100%"))
+        );
+        assert_eq!(
+            parse_address_input_with("%%", base, fake_home, fake_env),
+            Some(PathBuf::from(r"C:\Users\demo\work\%%"))
+        );
+        assert_eq!(
+            parse_address_input_with(r"\Projects", base, fake_home, fake_env),
+            Some(PathBuf::from(r"C:\Projects"))
+        );
+        assert_eq!(
+            parse_address_input_with(r"\\server\share\docs\..\src", base, fake_home, fake_env),
+            Some(PathBuf::from(r"\\server\share\src"))
+        );
+        assert_eq!(
+            parse_address_input_with(r"~\Documents", base, fake_home, fake_env),
+            Some(PathBuf::from(r"C:\Users\demo\Documents"))
+        );
     }
 }

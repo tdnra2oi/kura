@@ -5,6 +5,7 @@ use super::file_list::{
 use super::folder_tree::{FolderTreeEvent, FolderTreePanel};
 use super::shortcuts::APP_KEY_CONTEXT;
 use super::sidebar::SidebarScrollHandles;
+use super::toolbar::AddressBarEditor;
 use super::workspaces::WorkspaceNameEditor;
 use gpui_kit::component::table::{TableEvent, TableState};
 use gpui_kit::component::{ActiveTheme as _, Theme, ThemeMode};
@@ -37,6 +38,7 @@ enum FileListReloadMode {
 pub struct KuraApp {
     workspaces: WorkspaceManager,
     pub(super) workspace_editor: Option<WorkspaceNameEditor>,
+    pub(super) address_bar_editor: Option<AddressBarEditor>,
     pub(super) sidebar: SidebarState,
     pub(super) sidebar_scroll: SidebarScrollHandles,
     pub(super) tab_bar_scroll: ScrollHandle,
@@ -127,6 +129,7 @@ impl KuraApp {
     }
 
     pub(super) fn navigate_active(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        self.clear_address_bar_editor(cx);
         if self.workspaces.navigate_active(path) {
             self.tab_view_states.remove(self.workspaces.active_tab_id());
             self.persist_and_refresh(Some(FileListReloadMode::Reset), cx);
@@ -134,6 +137,7 @@ impl KuraApp {
     }
 
     pub(super) fn go_back(&mut self, cx: &mut Context<Self>) {
+        self.clear_address_bar_editor(cx);
         if self.workspaces.go_back() {
             self.tab_view_states.remove(self.workspaces.active_tab_id());
             self.persist_and_refresh(Some(FileListReloadMode::Reset), cx);
@@ -141,6 +145,7 @@ impl KuraApp {
     }
 
     pub(super) fn go_forward(&mut self, cx: &mut Context<Self>) {
+        self.clear_address_bar_editor(cx);
         if self.workspaces.go_forward() {
             self.tab_view_states.remove(self.workspaces.active_tab_id());
             self.persist_and_refresh(Some(FileListReloadMode::Reset), cx);
@@ -148,6 +153,7 @@ impl KuraApp {
     }
 
     pub(super) fn go_up(&mut self, cx: &mut Context<Self>) {
+        self.clear_address_bar_editor(cx);
         if self.workspaces.go_up() {
             self.tab_view_states.remove(self.workspaces.active_tab_id());
             self.persist_and_refresh(Some(FileListReloadMode::Reset), cx);
@@ -169,6 +175,7 @@ impl KuraApp {
     }
 
     pub(super) fn open_or_focus_path(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        self.clear_address_bar_editor(cx);
         let prev_active = self.workspaces.active_tab_id();
         let target_tab = self.workspaces.open_or_focus_path(path);
         if target_tab != prev_active {
@@ -181,6 +188,7 @@ impl KuraApp {
     }
 
     pub(super) fn open_new_tab(&mut self, cx: &mut Context<Self>) {
+        self.clear_address_bar_editor(cx);
         let prev_active = self.workspaces.active_tab_id();
         let current_path = self
             .workspaces
@@ -194,6 +202,7 @@ impl KuraApp {
 
     /// Switches focus to `tab_id`, persists the session, and reloads the active directory.
     pub(super) fn select_tab(&mut self, tab_id: TabId, cx: &mut Context<Self>) {
+        self.clear_address_bar_editor(cx);
         let prev_active = self.workspaces.active_tab_id();
         self.workspaces.select_tab(tab_id);
         if self.workspaces.active_tab_id() != prev_active {
@@ -206,6 +215,7 @@ impl KuraApp {
     }
 
     pub(super) fn close_tab(&mut self, tab_id: TabId, cx: &mut Context<Self>) {
+        self.clear_address_bar_editor(cx);
         let prev_active = self.workspaces.active_tab_id();
         if self.workspaces.close_tab(tab_id) {
             self.tab_view_states.remove(tab_id);
@@ -221,6 +231,7 @@ impl KuraApp {
     }
 
     pub(super) fn select_next_tab(&mut self, cx: &mut Context<Self>) {
+        self.clear_address_bar_editor(cx);
         let prev_active = self.workspaces.active_tab_id();
         if self.workspaces.select_next_tab() {
             self.save_tab_view_state(prev_active, cx);
@@ -229,6 +240,7 @@ impl KuraApp {
     }
 
     pub(super) fn select_prev_tab(&mut self, cx: &mut Context<Self>) {
+        self.clear_address_bar_editor(cx);
         let prev_active = self.workspaces.active_tab_id();
         if self.workspaces.select_prev_tab() {
             self.save_tab_view_state(prev_active, cx);
@@ -303,6 +315,7 @@ impl KuraApp {
     }
 
     pub(super) fn select_workspace(&mut self, id: WorkspaceId, cx: &mut Context<Self>) {
+        self.clear_address_bar_editor(cx);
         let renamed = self.commit_workspace_rename_value(cx);
         let prev_active_tab = self.workspaces.active_tab_id();
         let switched = self.workspaces.select_workspace(id);
@@ -319,6 +332,7 @@ impl KuraApp {
     }
 
     pub(super) fn create_new_workspace(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.clear_address_bar_editor(cx);
         self.commit_workspace_rename_value(cx);
         let prev_active_tab = self.workspaces.active_tab_id();
         let initial_path = self
@@ -336,6 +350,7 @@ impl KuraApp {
     }
 
     pub(super) fn delete_workspace(&mut self, id: WorkspaceId, cx: &mut Context<Self>) {
+        self.clear_address_bar_editor(cx);
         let was_editing_target = self
             .workspace_editor
             .as_ref()
@@ -374,6 +389,12 @@ impl KuraApp {
             let reload_mode = active_changed.then_some(FileListReloadMode::RestoreTab);
             self.persist_and_refresh(reload_mode, cx);
         } else if was_editing_target {
+            cx.notify();
+        }
+    }
+
+    pub(super) fn clear_address_bar_editor(&mut self, cx: &mut Context<Self>) {
+        if self.address_bar_editor.take().is_some() {
             cx.notify();
         }
     }
@@ -506,6 +527,7 @@ impl KuraApp {
         let mut app = Self {
             workspaces,
             workspace_editor: None,
+            address_bar_editor: None,
             sidebar,
             sidebar_scroll: SidebarScrollHandles::default(),
             tab_bar_scroll: ScrollHandle::new(),
@@ -621,6 +643,7 @@ impl Render for KuraApp {
             .key_context(APP_KEY_CONTEXT)
             .track_focus(&self.focus_handle)
             .on_action(cx.listener(Self::on_action_activate_selected))
+            .on_action(cx.listener(Self::on_action_focus_address_bar))
             .on_action(cx.listener(Self::on_action_focus_file_list_up))
             .on_action(cx.listener(Self::on_action_focus_file_list_down))
             .on_action(cx.listener(Self::on_action_navigate_up))
