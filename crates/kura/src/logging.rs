@@ -1,6 +1,7 @@
-use chrono::{DateTime, Local, Utc};
+use jiff::{Timestamp, ZonedDateTime};
 use std::any::Any;
 use std::borrow::Cow;
+use std::fmt;
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
 use std::panic::PanicHookInfo;
@@ -10,7 +11,8 @@ use tracing_appender::non_blocking::{NonBlocking, WorkerGuard};
 use tracing_appender::rolling::{RollingFileAppender, Rotation};
 use tracing_subscriber::EnvFilter;
 use tracing_subscriber::fmt::MakeWriter;
-use tracing_subscriber::fmt::time::ChronoLocal;
+use tracing_subscriber::fmt::format::Writer;
+use tracing_subscriber::fmt::time::FormatTime;
 use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::util::SubscriberInitExt;
 
@@ -76,6 +78,15 @@ impl InitWarnings {
     }
 }
 
+#[derive(Clone, Copy)]
+struct LocalJiffTimer;
+
+impl FormatTime for LocalJiffTimer {
+    fn format_time(&self, w: &mut Writer<'_>) -> fmt::Result {
+        write!(w, "{}", ZonedDateTime::now().strftime(TIMESTAMP_FORMAT))
+    }
+}
+
 fn build_subscriber(
     raw_filter: Option<&str>,
     log_dir: Option<&Path>,
@@ -109,17 +120,16 @@ where
         ),
     };
 
-    let timer = ChronoLocal::new(TIMESTAMP_FORMAT.to_string());
     let file_layer = file_writer.map(|writer| {
         tracing_subscriber::fmt::layer()
             .with_writer(writer)
             .with_ansi(false)
-            .with_timer(timer.clone())
+            .with_timer(LocalJiffTimer)
     });
     let console_layer = console_writer.map(|writer| {
         tracing_subscriber::fmt::layer()
             .with_writer(writer)
-            .with_timer(timer)
+            .with_timer(LocalJiffTimer)
     });
 
     let subscriber = tracing_subscriber::registry()
@@ -205,8 +215,8 @@ fn install_panic_hook(log_dir: Option<PathBuf>) {
             )]
             let _ = append_panic_record_to_dir(
                 dir,
-                Utc::now(),
-                Local::now(),
+                Timestamp::now(),
+                &ZonedDateTime::now(),
                 thread_name,
                 &location,
                 &payload,
@@ -219,15 +229,15 @@ fn install_panic_hook(log_dir: Option<PathBuf>) {
 
 fn append_panic_record_to_dir(
     log_dir: &Path,
-    now_utc: DateTime<Utc>,
-    now_local: DateTime<Local>,
+    now_utc: Timestamp,
+    now_local: &ZonedDateTime,
     thread_name: &str,
     location: &str,
     payload: &str,
 ) -> io::Result<PathBuf> {
     fs::create_dir_all(log_dir)?;
     let path = log_dir.join(daily_log_filename(now_utc));
-    let timestamp = now_local.format(TIMESTAMP_FORMAT);
+    let timestamp = now_local.strftime(TIMESTAMP_FORMAT);
     let line = format!(
         "{timestamp} ERROR panic: thread={thread_name} location={location} payload={payload}\n"
     );
@@ -238,11 +248,11 @@ fn append_panic_record_to_dir(
     Ok(path)
 }
 
-fn daily_log_filename(now_utc: DateTime<Utc>) -> String {
+fn daily_log_filename(now_utc: Timestamp) -> String {
     // Match `tracing_appender::rolling::Rotation::DAILY`, which partitions files by UTC date.
     format!(
         "{LOG_FILE_PREFIX}.{}.{LOG_FILE_SUFFIX}",
-        now_utc.format("%Y-%m-%d")
+        now_utc.strftime("%Y-%m-%d")
     )
 }
 
@@ -266,7 +276,7 @@ fn format_panic_payload(payload: &(dyn Any + Send)) -> Cow<'_, str> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::TimeZone;
+    use jiff::tz::{TimeZone, offset};
     use std::sync::{Arc, Mutex};
     use tempfile::TempDir;
 
@@ -340,7 +350,7 @@ mod tests {
         });
         drop(guard);
 
-        let expected_file = log_dir.join(daily_log_filename(Utc::now()));
+        let expected_file = log_dir.join(daily_log_filename(Timestamp::now()));
         let contents = fs::read_to_string(&expected_file).expect("daily log file should exist");
         assert!(contents.contains("INFO"));
         assert!(contents.contains("kura info visible"));
@@ -378,7 +388,7 @@ mod tests {
         });
         drop(guard);
 
-        let expected_file = log_dir.join(daily_log_filename(Utc::now()));
+        let expected_file = log_dir.join(daily_log_filename(Timestamp::now()));
         let contents = fs::read_to_string(&expected_file).expect("daily log file should exist");
         assert!(contents.contains("DEBUG"));
         assert!(contents.contains("kura debug enabled"));
@@ -412,7 +422,7 @@ mod tests {
         });
         drop(guard);
 
-        let expected_file = log_dir.join(daily_log_filename(Utc::now()));
+        let expected_file = log_dir.join(daily_log_filename(Timestamp::now()));
         let contents = fs::read_to_string(&expected_file).expect("daily log file should exist");
         assert!(contents.contains("Invalid RUST_LOG filter 'kura=[invalid'"));
         assert!(contents.contains("fallback info visible"));
@@ -542,7 +552,7 @@ mod tests {
         writeln!(writer, "hello kura log").expect("write to non_blocking should succeed");
         drop(guard);
 
-        let expected_file = log_dir.join(daily_log_filename(Utc::now()));
+        let expected_file = log_dir.join(daily_log_filename(Timestamp::now()));
         let contents = fs::read_to_string(&expected_file).expect("daily log file should exist");
         assert!(contents.contains("hello kura log"));
     }
@@ -558,16 +568,45 @@ mod tests {
     }
 
     #[test]
+    fn local_jiff_timer_formats_iso8601_with_millis_and_offset() {
+        let mut output = String::new();
+        let mut writer = Writer::new(&mut output);
+        LocalJiffTimer
+            .format_time(&mut writer)
+            .expect("LocalJiffTimer::format_time should succeed");
+
+        // Expected shape: YYYY-MM-DDTHH:MM:SS.mmm±HH:MM (29 ASCII bytes).
+        assert_eq!(output.len(), 29, "unexpected timestamp format: {output}");
+        assert_eq!(&output[4..5], "-");
+        assert_eq!(&output[7..8], "-");
+        assert_eq!(&output[10..11], "T");
+        assert_eq!(&output[13..14], ":");
+        assert_eq!(&output[16..17], ":");
+        assert_eq!(&output[19..20], ".");
+        assert!(
+            matches!(&output[23..24], "+" | "-"),
+            "missing sign in offset: {output}"
+        );
+        assert_eq!(&output[26..27], ":");
+        assert!(
+            output.parse::<Timestamp>().is_ok(),
+            "formatted timestamp should be valid RFC 3339 / ISO 8601: {output}"
+        );
+    }
+
+    #[test]
     fn append_panic_record_writes_synchronously_to_daily_log() {
         let temp = TempDir::new().expect("failed to create temp test dir");
         let log_dir = temp.path().join("logs");
-        let now_utc = Utc.with_ymd_and_hms(2026, 12, 12, 7, 30, 0).unwrap();
-        let now_local = Local.with_ymd_and_hms(2026, 12, 12, 16, 30, 0).unwrap();
+        let now_utc: Timestamp = "2026-12-12T07:30:00Z"
+            .parse()
+            .expect("fixed UTC timestamp should parse");
+        let now_local = now_utc.to_zoned_datetime(TimeZone::fixed(offset(9)));
 
         let written_path = append_panic_record_to_dir(
             &log_dir,
             now_utc,
-            now_local,
+            &now_local,
             "main",
             "crates/kura/src/main.rs:10:5",
             "boom",
@@ -576,9 +615,10 @@ mod tests {
 
         assert_eq!(written_path, log_dir.join("kura.2026-12-12.log"));
         let contents = fs::read_to_string(&written_path).expect("panic log should be readable");
-        assert!(contents.contains("ERROR panic: thread=main"));
-        assert!(contents.contains("location=crates/kura/src/main.rs:10:5"));
-        assert!(contents.contains("payload=boom"));
+        assert_eq!(
+            contents,
+            "2026-12-12T16:30:00.000+09:00 ERROR panic: thread=main location=crates/kura/src/main.rs:10:5 payload=boom\n"
+        );
     }
 
     #[test]

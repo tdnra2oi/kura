@@ -1,4 +1,5 @@
-use chrono::{DateTime, Local};
+use jiff::Timestamp;
+use jiff::tz::TimeZone;
 use std::time::SystemTime;
 
 /// Formats a file size into human-readable units.
@@ -20,19 +21,22 @@ pub fn format_size(bytes: u64) -> String {
 }
 
 /// Formats an optional modification timestamp in local time.
+///
+/// Returns `"-"` when `time` is `None` or outside `jiff::Timestamp`'s representable range.
 pub fn format_modified(time: Option<SystemTime>) -> String {
-    match time {
-        Some(t) => {
-            let dt: DateTime<Local> = t.into();
-            dt.format("%Y-%m-%d %H:%M").to_string()
-        }
-        None => "-".to_string(),
-    }
+    time.and_then(|t| Timestamp::try_from(t).ok())
+        .map(|ts| {
+            ts.to_zoned_datetime(TimeZone::system())
+                .strftime("%Y-%m-%d %H:%M")
+                .to_string()
+        })
+        .unwrap_or_else(|| "-".to_string())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Duration;
 
     #[test]
     fn format_size_formats_bytes_kb_mb_and_gb() {
@@ -46,13 +50,30 @@ mod tests {
     }
 
     #[test]
-    fn format_modified_handles_none_and_timestamp() {
+    fn format_modified_handles_none_and_timestamps() {
         assert_eq!(format_modified(None), "-");
 
         let epoch = SystemTime::UNIX_EPOCH;
-        let expected = DateTime::<Local>::from(epoch)
-            .format("%Y-%m-%d %H:%M")
+        let expected_epoch = Timestamp::UNIX_EPOCH
+            .to_zoned_datetime(TimeZone::system())
+            .strftime("%Y-%m-%d %H:%M")
             .to_string();
-        assert_eq!(format_modified(Some(epoch)), expected);
+        assert_eq!(format_modified(Some(epoch)), expected_epoch);
+
+        // 2026-12-12T07:30:00Z
+        let known_secs = 1_797_060_600_u64;
+        let known_time = SystemTime::UNIX_EPOCH + Duration::from_secs(known_secs);
+        let expected_known = Timestamp::from_second(known_secs as i64)
+            .expect("known timestamp should be in range")
+            .to_zoned_datetime(TimeZone::system())
+            .strftime("%Y-%m-%d %H:%M")
+            .to_string();
+        let formatted = format_modified(Some(known_time));
+        assert_eq!(formatted, expected_known);
+        assert_eq!(formatted.len(), 16);
+        assert_eq!(&formatted[4..5], "-");
+        assert_eq!(&formatted[7..8], "-");
+        assert_eq!(&formatted[10..11], " ");
+        assert_eq!(&formatted[13..14], ":");
     }
 }

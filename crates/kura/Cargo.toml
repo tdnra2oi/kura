@@ -6,9 +6,9 @@ license.workspace = true
 description = "Single-window tabbed file explorer with a left vertical sidebar for Windows built with GPUI"
 
 [dependencies]
-chrono.workspace = true
 dirs.workspace = true
 gpui-kit.workspace = true
+jiff.workspace = true
 kura-core.workspace = true
 open.workspace = true
 tracing.workspace = true

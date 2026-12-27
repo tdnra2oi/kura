@@ -8,9 +8,6 @@ targets = [
 
 [advisories]
 unmaintained = "workspace"
-ignore = [
-    { id = "RUSTSEC-2026-0543", reason = "chrono is marked unmaintained (not a vulnerability); keep ignored until migrated to jiff/time" },
-]
 
 [licenses]
 confidence-threshold = 0.8
