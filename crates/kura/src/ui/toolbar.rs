@@ -94,7 +94,7 @@ impl KuraApp {
                         Input::new(&editor.input)
                             .id("address-bar-input")
                             .appearance(false)
-                            .xsmall()
+                            .small()
                             .w_full()
                             .aria_label("Address bar"),
                     ),
@@ -1766,6 +1766,28 @@ mod tests {
             window.render_frame(cx);
             assert!(app.read(cx).address_bar_editor.is_none());
             assert_eq!(app.read(cx).workspaces().tab_count(), 2);
+
+            // 4. Ctrl+L while renaming a workspace commits the rename and opens address bar;
+            // starting workspace rename while editing address bar closes address bar cleanly.
+            let ws_id = app.read(cx).workspaces().active_workspace_id();
+            window.click(("workspace-rename", ws_id.0), cx);
+            window.render_frame(cx);
+            window.input("RenamedWS", cx);
+            window.press("ctrl-l", cx);
+            window.render_frame(cx);
+            assert!(app.read(cx).workspace_editor.is_none());
+            assert_eq!(
+                app.read(cx).workspaces().active_workspace().name(),
+                "RenamedWS"
+            );
+            assert!(app.read(cx).address_bar_editor.is_some());
+
+            window.click(("workspace-rename", ws_id.0), cx);
+            window.render_frame(cx);
+            assert!(app.read(cx).address_bar_editor.is_none());
+            assert!(app.read(cx).workspace_editor.is_some());
+            window.press("escape", cx);
+            window.render_frame(cx);
             assert!(opened_files.borrow().is_empty());
         });
     }

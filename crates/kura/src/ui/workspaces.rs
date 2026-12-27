@@ -91,6 +91,7 @@ impl KuraApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.clear_address_bar_editor(cx);
         self.commit_workspace_rename(cx);
         let Some(current_name) = self
             .workspaces()
