@@ -91,8 +91,8 @@ impl KuraApp {
                     let target = drive.clone();
                     chip_button(("drive-chip", ix), cx)
                         .test_support()
-                        .on_click(cx.listener(move |this, _ev, _win, cx| {
-                            this.open_or_focus_path(target.clone(), cx);
+                        .on_click(cx.listener(move |this, _ev, window, cx| {
+                            this.open_or_focus_path(target.clone(), window, cx);
                         }))
                         .child(ui_icon(IconName::HardDrive, Size::XSmall))
                         .child(label)
@@ -314,8 +314,8 @@ impl KuraApp {
         section_header_icon_button(id, cx)
             .aria_label(aria_label)
             .test_support()
-            .on_click(cx.listener(move |this, _ev, _win, cx| {
-                this.minimize_sidebar_section(section, cx);
+            .on_click(cx.listener(move |this, _ev, window, cx| {
+                this.minimize_sidebar_section(section, window, cx);
             }))
             .child(ui_icon(IconName::Minus, Size::XSmall))
             .into_any_element()
@@ -351,8 +351,8 @@ impl KuraApp {
             .items_center()
             .justify_between()
             .gap_1()
-            .on_click(cx.listener(move |this, _ev, _win, cx| {
-                this.open_or_focus_path(target.clone(), cx);
+            .on_click(cx.listener(move |this, _ev, window, cx| {
+                this.open_or_focus_path(target.clone(), window, cx);
             }))
             .child(
                 div()

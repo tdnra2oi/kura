@@ -11,4 +11,5 @@ mod tab_bar;
 mod test_helpers;
 mod theme;
 mod toolbar;
+mod transient_inputs;
 mod workspaces;

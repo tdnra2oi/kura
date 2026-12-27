@@ -70,10 +70,10 @@ impl KuraApp {
     pub(super) fn on_action_activate_selected(
         &mut self,
         _: &ActivateSelectedEntry,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.activate_selected_entry(cx);
+        self.activate_selected_entry(window, cx);
     }
 
     pub(super) fn on_action_focus_address_bar(
@@ -100,7 +100,7 @@ impl KuraApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.file_filter.is_some() || self.file_table.read(cx).delegate().is_filtered() {
+        if self.inputs.has_file_filter() || self.file_table.read(cx).delegate().is_filtered() {
             self.close_file_filter(window, cx);
         } else {
             self.file_table.update(cx, |table, cx| {
@@ -132,28 +132,28 @@ impl KuraApp {
     pub(super) fn on_action_navigate_up(
         &mut self,
         _: &NavigateUp,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.go_up(cx);
+        self.go_up(window, cx);
     }
 
     pub(super) fn on_action_navigate_back(
         &mut self,
         _: &NavigateBack,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.go_back(cx);
+        self.go_back(window, cx);
     }
 
     pub(super) fn on_action_navigate_forward(
         &mut self,
         _: &NavigateForward,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.go_forward(cx);
+        self.go_forward(window, cx);
     }
 
     pub(super) fn on_action_new_tab(
@@ -162,7 +162,7 @@ impl KuraApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.run_tab_shortcut(window, cx, Self::open_new_tab);
+        self.open_new_tab(window, cx);
     }
 
     pub(super) fn on_action_close_active_tab(
@@ -171,7 +171,7 @@ impl KuraApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.run_tab_shortcut(window, cx, Self::close_active_tab);
+        self.close_active_tab(window, cx);
     }
 
     pub(super) fn on_action_next_tab(
@@ -180,7 +180,7 @@ impl KuraApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.run_tab_shortcut(window, cx, Self::select_next_tab);
+        self.select_next_tab(window, cx);
     }
 
     pub(super) fn on_action_prev_tab(
@@ -189,23 +189,7 @@ impl KuraApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.run_tab_shortcut(window, cx, Self::select_prev_tab);
-    }
-
-    fn run_tab_shortcut(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-        action: impl FnOnce(&mut Self, &mut Context<Self>),
-    ) {
-        self.finish_workspace_rename_if_open(window, cx);
-        self.cancel_address_bar_edit_if_open(window, cx);
-        let prev_tab = self.workspaces().active_tab_id();
-        let filter_was_focused = self.is_file_filter_focused(window, cx);
-        action(self, cx);
-        if filter_was_focused && self.workspaces().active_tab_id() != prev_tab {
-            self.focus_file_table(window, cx);
-        }
+        self.select_prev_tab(window, cx);
     }
 
     fn step_file_table_selection(&mut self, down: bool, cx: &mut Context<Self>) {
@@ -224,19 +208,6 @@ impl KuraApp {
             table.set_selected_row(target, cx);
             table.scroll_to_row(target, cx);
         });
-    }
-
-    fn finish_workspace_rename_if_open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.workspace_editor.is_some() {
-            self.commit_workspace_rename(cx);
-            self.focus_file_table(window, cx);
-        }
-    }
-
-    fn cancel_address_bar_edit_if_open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.address_bar_editor.is_some() {
-            self.cancel_address_bar_edit(window, cx);
-        }
     }
 }
 
@@ -677,7 +648,7 @@ mod tests {
         });
         vcx.update(|window, cx| {
             window.render_frame(cx);
-            assert!(app.read(cx).workspace_editor.is_none());
+            assert!(app.read(cx).inputs.workspace_editor().is_none());
             assert_eq!(app.read(cx).workspaces().active_workspace().name(), "Work");
             // Still in `sub`, file was not launched, and focus returned to file_table.
             assert!(paths_equal(
@@ -730,7 +701,7 @@ mod tests {
         });
         vcx.update(|window, cx| {
             window.render_frame(cx);
-            assert!(app.read(cx).workspace_editor.is_none());
+            assert!(app.read(cx).inputs.workspace_editor().is_none());
             assert_eq!(
                 app.read(cx).workspaces().active_workspace().name(),
                 "Committed"

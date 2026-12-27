@@ -55,8 +55,8 @@ impl KuraApp {
                 section_header_icon_button("new-tab-btn", cx)
                     .aria_label("New tab")
                     .test_support()
-                    .on_click(cx.listener(|this, _ev, _win, cx| {
-                        this.open_new_tab(cx);
+                    .on_click(cx.listener(|this, _ev, window, cx| {
+                        this.open_new_tab(window, cx);
                     }))
                     .child(ui_icon(IconName::Plus, Size::Small)),
             );
@@ -81,10 +81,10 @@ impl KuraApp {
                             menu = menu.item(
                                 PopupMenuItem::new(title.clone())
                                     .checked(*is_active)
-                                    .on_click(move |_ev, _win, cx| {
+                                    .on_click(move |_ev, window, cx| {
                                         if let Some(app) = app_weak.upgrade() {
                                             app.update(cx, |app, cx| {
-                                                app.select_tab(tab_id, cx);
+                                                app.select_tab(tab_id, window, cx);
                                             });
                                         }
                                     }),
@@ -230,8 +230,8 @@ impl KuraApp {
                     s.bg(hover_bg).text_color(active_fg)
                 }
             })
-            .on_click(cx.listener(move |this, _ev, _win, cx| {
-                this.select_tab(tab_id, cx);
+            .on_click(cx.listener(move |this, _ev, window, cx| {
+                this.select_tab(tab_id, window, cx);
             }))
             .child(ui_icon(folder_icon, Size::Small).text_color(folder_icon_color))
             .child(
@@ -256,9 +256,9 @@ impl KuraApp {
                         window.prevent_default();
                         cx.stop_propagation();
                     })
-                    .on_click(cx.listener(move |this, _ev, _win, cx| {
+                    .on_click(cx.listener(move |this, _ev, window, cx| {
                         cx.stop_propagation();
-                        this.close_tab(tab_id, cx);
+                        this.close_tab(tab_id, window, cx);
                     }))
                     .child(ui_icon(IconName::Close, Size::XSmall)),
             );

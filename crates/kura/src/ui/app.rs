@@ -2,12 +2,10 @@ use super::file_list::{
     FileTableDelegate, TabViewStateStore, apply_file_table_view_state,
     capture_file_table_view_state,
 };
-use super::filter_bar::FileFilterBar;
 use super::folder_tree::{FolderTreeEvent, FolderTreePanel};
 use super::shortcuts::APP_KEY_CONTEXT;
 use super::sidebar::SidebarScrollHandles;
-use super::toolbar::AddressBarEditor;
-use super::workspaces::WorkspaceNameEditor;
+use super::transient_inputs::TransientInputs;
 use gpui_kit::component::table::{TableEvent, TableState};
 use gpui_kit::component::{ActiveTheme as _, Theme, ThemeMode};
 use gpui_kit::prelude::*;
@@ -38,9 +36,7 @@ enum FileListReloadMode {
 /// Root GPUI view for Kura's single-window tabbed file explorer.
 pub struct KuraApp {
     workspaces: WorkspaceManager,
-    pub(super) workspace_editor: Option<WorkspaceNameEditor>,
-    pub(super) address_bar_editor: Option<AddressBarEditor>,
-    pub(super) file_filter: Option<FileFilterBar>,
+    pub(super) inputs: TransientInputs,
     pub(super) sidebar: SidebarState,
     pub(super) sidebar_scroll: SidebarScrollHandles,
     pub(super) tab_bar_scroll: ScrollHandle,
@@ -130,40 +126,33 @@ impl KuraApp {
         &self.workspaces
     }
 
-    pub(super) fn navigate_active(&mut self, path: PathBuf, cx: &mut Context<Self>) {
-        self.clear_address_bar_editor(cx);
-        if self.workspaces.navigate_active(path) {
-            self.tab_view_states.remove(self.workspaces.active_tab_id());
-            self.persist_and_refresh(Some(FileListReloadMode::Reset), cx);
-        }
+    pub(super) fn rename_workspace_value(&mut self, id: WorkspaceId, next_name: String) -> bool {
+        self.workspaces.rename_workspace(id, next_name)
     }
 
-    pub(super) fn go_back(&mut self, cx: &mut Context<Self>) {
-        self.clear_address_bar_editor(cx);
-        if self.workspaces.go_back() {
-            self.tab_view_states.remove(self.workspaces.active_tab_id());
-            self.persist_and_refresh(Some(FileListReloadMode::Reset), cx);
-        }
+    pub(super) fn navigate_active(
+        &mut self,
+        path: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.run_navigation_command(window, cx, |workspaces| workspaces.navigate_active(path));
     }
 
-    pub(super) fn go_forward(&mut self, cx: &mut Context<Self>) {
-        self.clear_address_bar_editor(cx);
-        if self.workspaces.go_forward() {
-            self.tab_view_states.remove(self.workspaces.active_tab_id());
-            self.persist_and_refresh(Some(FileListReloadMode::Reset), cx);
-        }
+    pub(super) fn go_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.run_navigation_command(window, cx, WorkspaceManager::go_back);
     }
 
-    pub(super) fn go_up(&mut self, cx: &mut Context<Self>) {
-        self.clear_address_bar_editor(cx);
-        if self.workspaces.go_up() {
-            self.tab_view_states.remove(self.workspaces.active_tab_id());
-            self.persist_and_refresh(Some(FileListReloadMode::Reset), cx);
-        }
+    pub(super) fn go_forward(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.run_navigation_command(window, cx, WorkspaceManager::go_forward);
     }
 
-    pub(super) fn refresh_active_directory(&mut self, cx: &mut Context<Self>) {
-        self.reload_active_file_table(FileListReloadMode::RefreshInPlace, cx);
+    pub(super) fn go_up(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.run_navigation_command(window, cx, WorkspaceManager::go_up);
+    }
+
+    pub(super) fn refresh_active_directory(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.reload_active_file_table(FileListReloadMode::RefreshInPlace, window, cx);
         if self.sidebar.is_visible(SidebarSection::Folders) {
             let active_path = self
                 .workspaces
@@ -176,21 +165,40 @@ impl KuraApp {
         cx.notify();
     }
 
-    pub(super) fn open_or_focus_path(&mut self, path: PathBuf, cx: &mut Context<Self>) {
-        self.clear_address_bar_editor(cx);
+    pub(super) fn open_or_focus_path(
+        &mut self,
+        path: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let dismissed = self.dismiss_inline_editor_for_mutation(window, cx);
+        let filter_was_focused = self.inputs.is_file_filter_focused(window, cx);
         let prev_active = self.workspaces.active_tab_id();
         let target_tab = self.workspaces.open_or_focus_path(path);
-        if target_tab != prev_active {
+        let tab_changed = target_tab != prev_active;
+        if tab_changed {
             self.save_tab_view_state(prev_active, cx);
-            self.persist_and_refresh(Some(FileListReloadMode::RestoreTab), cx);
+            self.persist_and_reload(FileListReloadMode::RestoreTab, window, cx);
         } else {
             self.scroll_active_tab_into_view();
-            cx.notify();
+            if dismissed.persisted_change {
+                self.persist_and_notify(cx);
+            } else {
+                cx.notify();
+            }
         }
+        self.restore_focus_after_view_change(
+            dismissed,
+            filter_was_focused,
+            tab_changed,
+            window,
+            cx,
+        );
     }
 
-    pub(super) fn open_new_tab(&mut self, cx: &mut Context<Self>) {
-        self.clear_address_bar_editor(cx);
+    pub(super) fn open_new_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let dismissed = self.dismiss_inline_editor_for_mutation(window, cx);
+        let filter_was_focused = self.inputs.is_file_filter_focused(window, cx);
         let prev_active = self.workspaces.active_tab_id();
         let current_path = self
             .workspaces
@@ -199,58 +207,83 @@ impl KuraApp {
             .unwrap_or_else(default_initial_path);
         self.save_tab_view_state(prev_active, cx);
         self.workspaces.open_new_tab(current_path);
-        self.persist_and_refresh(Some(FileListReloadMode::RestoreTab), cx);
+        self.persist_and_reload(FileListReloadMode::RestoreTab, window, cx);
+        self.restore_focus_after_view_change(dismissed, filter_was_focused, true, window, cx);
     }
 
     /// Switches focus to `tab_id`, persists the session, and reloads the active directory.
-    pub(super) fn select_tab(&mut self, tab_id: TabId, cx: &mut Context<Self>) {
-        self.clear_address_bar_editor(cx);
+    pub(super) fn select_tab(
+        &mut self,
+        tab_id: TabId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let dismissed = self.dismiss_inline_editor_for_mutation(window, cx);
+        let filter_was_focused = self.inputs.is_file_filter_focused(window, cx);
         let prev_active = self.workspaces.active_tab_id();
         self.workspaces.select_tab(tab_id);
-        if self.workspaces.active_tab_id() != prev_active {
+        let tab_changed = self.workspaces.active_tab_id() != prev_active;
+        if tab_changed {
             self.save_tab_view_state(prev_active, cx);
-            self.persist_and_refresh(Some(FileListReloadMode::RestoreTab), cx);
+            self.persist_and_reload(FileListReloadMode::RestoreTab, window, cx);
         } else {
             self.scroll_active_tab_into_view();
+            if dismissed.persisted_change {
+                self.persist_and_notify(cx);
+            } else {
+                cx.notify();
+            }
+        }
+        self.restore_focus_after_view_change(
+            dismissed,
+            filter_was_focused,
+            tab_changed,
+            window,
+            cx,
+        );
+    }
+
+    pub(super) fn close_tab(&mut self, tab_id: TabId, window: &mut Window, cx: &mut Context<Self>) {
+        let dismissed = self.dismiss_inline_editor_for_mutation(window, cx);
+        let filter_was_focused = self.inputs.is_file_filter_focused(window, cx);
+        let prev_active = self.workspaces.active_tab_id();
+        let closed = self.workspaces.close_tab(tab_id);
+        let active_changed = closed && self.workspaces.active_tab_id() != prev_active;
+        if closed {
+            self.tab_view_states.remove(tab_id);
+            if active_changed {
+                self.persist_and_reload(FileListReloadMode::RestoreTab, window, cx);
+            } else {
+                self.persist_and_notify(cx);
+            }
+        } else if dismissed.persisted_change {
+            self.persist_and_notify(cx);
+        } else if dismissed.was_open {
             cx.notify();
         }
+        self.restore_focus_after_view_change(
+            dismissed,
+            filter_was_focused,
+            active_changed,
+            window,
+            cx,
+        );
     }
 
-    pub(super) fn close_tab(&mut self, tab_id: TabId, cx: &mut Context<Self>) {
-        self.clear_address_bar_editor(cx);
-        let prev_active = self.workspaces.active_tab_id();
-        if self.workspaces.close_tab(tab_id) {
-            self.tab_view_states.remove(tab_id);
-            let reload_mode = (self.workspaces.active_tab_id() != prev_active)
-                .then_some(FileListReloadMode::RestoreTab);
-            self.persist_and_refresh(reload_mode, cx);
-        }
-    }
-
-    pub(super) fn close_active_tab(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn close_active_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let active_id = self.workspaces.active_tab_id();
-        self.close_tab(active_id, cx);
+        self.close_tab(active_id, window, cx);
     }
 
-    pub(super) fn select_next_tab(&mut self, cx: &mut Context<Self>) {
-        self.clear_address_bar_editor(cx);
-        let prev_active = self.workspaces.active_tab_id();
-        if self.workspaces.select_next_tab() {
-            self.save_tab_view_state(prev_active, cx);
-            self.persist_and_refresh(Some(FileListReloadMode::RestoreTab), cx);
-        }
+    pub(super) fn select_next_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.run_tab_cycle_command(window, cx, WorkspaceManager::select_next_tab);
     }
 
-    pub(super) fn select_prev_tab(&mut self, cx: &mut Context<Self>) {
-        self.clear_address_bar_editor(cx);
-        let prev_active = self.workspaces.active_tab_id();
-        if self.workspaces.select_prev_tab() {
-            self.save_tab_view_state(prev_active, cx);
-            self.persist_and_refresh(Some(FileListReloadMode::RestoreTab), cx);
-        }
+    pub(super) fn select_prev_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.run_tab_cycle_command(window, cx, WorkspaceManager::select_prev_tab);
     }
 
-    pub(super) fn activate_selected_entry(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn activate_selected_entry(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let entry = {
             let table = self.file_table.read(cx);
             table
@@ -258,7 +291,7 @@ impl KuraApp {
                 .and_then(|row_ix| table.delegate().entry(row_ix).cloned())
         };
         if let Some(entry) = entry {
-            self.activate_entry(entry, cx);
+            self.activate_entry(entry, window, cx);
         }
     }
 
@@ -267,75 +300,85 @@ impl KuraApp {
             if added {
                 self.sidebar_scroll.scroll_bookmarks_to_bottom();
             }
-            self.persist_and_refresh(None, cx);
+            self.persist_and_notify(cx);
         }
     }
 
     pub(super) fn remove_bookmark(&mut self, path: &Path, cx: &mut Context<Self>) {
         if self.workspaces.remove_bookmark(path) {
-            self.persist_and_refresh(None, cx);
+            self.persist_and_notify(cx);
         }
     }
 
     pub(super) fn toggle_sidebar_section(
         &mut self,
         section: SidebarSection,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         self.sidebar.toggle_section(section);
         if !self.sidebar.is_visible(SidebarSection::Workspaces) {
-            self.commit_workspace_rename_value(cx);
+            self.commit_workspace_editor_if_hidden(window, cx);
         }
         if section == SidebarSection::Folders && self.sidebar.is_visible(SidebarSection::Folders) {
             self.sync_folder_tree_to_active_tab(cx);
         }
-        self.persist_and_refresh(None, cx);
+        self.persist_and_notify(cx);
     }
 
     pub(super) fn minimize_sidebar_section(
         &mut self,
         section: SidebarSection,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if self.sidebar.minimize_section(section) {
             if !self.sidebar.is_visible(SidebarSection::Workspaces) {
-                self.commit_workspace_rename_value(cx);
+                self.commit_workspace_editor_if_hidden(window, cx);
             }
-            self.persist_and_refresh(None, cx);
+            self.persist_and_notify(cx);
         }
     }
 
-    pub(super) fn toggle_all_sidebar_sections(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn toggle_all_sidebar_sections(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.sidebar.toggle_all();
         if !self.sidebar.is_visible(SidebarSection::Workspaces) {
-            self.commit_workspace_rename_value(cx);
+            self.commit_workspace_editor_if_hidden(window, cx);
         }
         if self.sidebar.is_visible(SidebarSection::Folders) {
             self.sync_folder_tree_to_active_tab(cx);
         }
-        self.persist_and_refresh(None, cx);
+        self.persist_and_notify(cx);
     }
 
-    pub(super) fn select_workspace(&mut self, id: WorkspaceId, cx: &mut Context<Self>) {
-        self.clear_address_bar_editor(cx);
-        let renamed = self.commit_workspace_rename_value(cx);
+    pub(super) fn select_workspace(
+        &mut self,
+        id: WorkspaceId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let dismissed = self.dismiss_inline_editor_for_mutation(window, cx);
+        let filter_was_focused = self.inputs.is_file_filter_focused(window, cx);
         let prev_active_tab = self.workspaces.active_tab_id();
         let switched = self.workspaces.select_workspace(id);
         if switched {
             self.save_tab_view_state(prev_active_tab, cx);
             self.sidebar_scroll.reset_bookmarks();
-        }
-        if switched || renamed {
-            let reload_mode = switched.then_some(FileListReloadMode::RestoreTab);
-            self.persist_and_refresh(reload_mode, cx);
+            self.persist_and_reload(FileListReloadMode::RestoreTab, window, cx);
+        } else if dismissed.persisted_change {
+            self.persist_and_notify(cx);
         } else {
             cx.notify();
         }
+        self.restore_focus_after_view_change(dismissed, filter_was_focused, switched, window, cx);
     }
 
     pub(super) fn create_new_workspace(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.clear_address_bar_editor(cx);
-        self.commit_workspace_rename_value(cx);
+        self.dismiss_inline_editor_for_mutation(window, cx);
         let prev_active_tab = self.workspaces.active_tab_id();
         let initial_path = self
             .workspaces
@@ -344,25 +387,21 @@ impl KuraApp {
             .unwrap_or_else(default_initial_path);
         self.save_tab_view_state(prev_active_tab, cx);
         let id = self.workspaces.create_workspace(None, initial_path);
-        self.persist_and_refresh(Some(FileListReloadMode::RestoreTab), cx);
+        self.persist_and_reload(FileListReloadMode::RestoreTab, window, cx);
         self.start_workspace_rename(id, window, cx);
         self.sidebar_scroll.reset_bookmarks();
         // Scroll to the bottom after starting rename so the input row and bottom padding stay visible.
         self.sidebar_scroll.scroll_workspaces_to_bottom();
     }
 
-    pub(super) fn delete_workspace(&mut self, id: WorkspaceId, cx: &mut Context<Self>) {
-        self.clear_address_bar_editor(cx);
-        let was_editing_target = self
-            .workspace_editor
-            .as_ref()
-            .is_some_and(|editor| editor.workspace_id() == id);
-        let renamed_other = if was_editing_target {
-            self.workspace_editor = None;
-            false
-        } else {
-            self.commit_workspace_rename_value(cx)
-        };
+    pub(super) fn delete_workspace(
+        &mut self,
+        id: WorkspaceId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let dismissed = self.dismiss_inline_editor_for_deleted_workspace(id, window, cx);
+        let filter_was_focused = self.inputs.is_file_filter_focused(window, cx);
 
         let removed_tab_ids: Vec<TabId> = self
             .workspaces
@@ -387,38 +426,83 @@ impl KuraApp {
                 self.sidebar_scroll.scroll_workspace_into_view(ix);
             }
         }
-        if deleted || renamed_other {
-            let reload_mode = active_changed.then_some(FileListReloadMode::RestoreTab);
-            self.persist_and_refresh(reload_mode, cx);
-        } else if was_editing_target {
+        if active_changed {
+            self.persist_and_reload(FileListReloadMode::RestoreTab, window, cx);
+        } else if deleted || dismissed.persisted_change {
+            self.persist_and_notify(cx);
+        } else if dismissed.was_open {
             cx.notify();
         }
+        self.restore_focus_after_view_change(
+            dismissed,
+            filter_was_focused,
+            active_changed,
+            window,
+            cx,
+        );
     }
 
-    pub(super) fn clear_address_bar_editor(&mut self, cx: &mut Context<Self>) {
-        if self.address_bar_editor.take().is_some() {
+    pub(super) fn persist_and_notify(&mut self, cx: &mut Context<Self>) {
+        self.persist_session();
+        cx.notify();
+    }
+
+    fn run_navigation_command(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        navigate: impl FnOnce(&mut WorkspaceManager) -> bool,
+    ) {
+        let dismissed = self.dismiss_inline_editor_for_mutation(window, cx);
+        let filter_was_focused = self.inputs.is_file_filter_focused(window, cx);
+        let navigated = navigate(&mut self.workspaces);
+        if navigated {
+            self.tab_view_states.remove(self.workspaces.active_tab_id());
+            self.persist_and_reload(FileListReloadMode::Reset, window, cx);
+        } else if dismissed.persisted_change {
+            self.persist_and_notify(cx);
+        } else if dismissed.was_open {
             cx.notify();
         }
+        self.restore_focus_after_view_change(dismissed, filter_was_focused, navigated, window, cx);
     }
 
-    pub(super) fn commit_workspace_rename(&mut self, cx: &mut Context<Self>) {
-        if self.workspace_editor.is_none() {
-            return;
-        }
-        if self.commit_workspace_rename_value(cx) {
-            self.persist_and_refresh(None, cx);
-        } else {
+    fn run_tab_cycle_command(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        cycle: impl FnOnce(&mut WorkspaceManager) -> bool,
+    ) {
+        let dismissed = self.dismiss_inline_editor_for_mutation(window, cx);
+        let filter_was_focused = self.inputs.is_file_filter_focused(window, cx);
+        let prev_active = self.workspaces.active_tab_id();
+        let switched = cycle(&mut self.workspaces);
+        if switched {
+            self.save_tab_view_state(prev_active, cx);
+            self.persist_and_reload(FileListReloadMode::RestoreTab, window, cx);
+        } else if dismissed.persisted_change {
+            self.persist_and_notify(cx);
+        } else if dismissed.was_open {
             cx.notify();
         }
+        self.restore_focus_after_view_change(dismissed, filter_was_focused, switched, window, cx);
     }
 
-    fn commit_workspace_rename_value(&mut self, cx: &App) -> bool {
-        let Some(editor) = self.workspace_editor.take() else {
-            return false;
-        };
-        let next_name = editor.value(cx);
-        self.workspaces
-            .rename_workspace(editor.workspace_id(), next_name)
+    fn persist_and_reload(
+        &mut self,
+        mode: FileListReloadMode,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.persist_session();
+        self.reload_active_directory(mode, window, cx);
+        cx.notify();
+    }
+
+    fn persist_session(&self) {
+        if let Err(err) = (self.session_saver)(&self.current_session()) {
+            tracing::error!(error = %err, "Failed to save session");
+        }
     }
 
     fn save_tab_view_state(&mut self, tab_id: TabId, cx: &App) {
@@ -426,14 +510,24 @@ impl KuraApp {
         self.tab_view_states.save(tab_id, state);
     }
 
-    fn reload_active_directory(&mut self, mode: FileListReloadMode, cx: &mut Context<Self>) {
-        self.reload_active_file_table(mode, cx);
+    fn reload_active_directory(
+        &mut self,
+        mode: FileListReloadMode,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.reload_active_file_table(mode, window, cx);
         if self.sidebar.is_visible(SidebarSection::Folders) {
             self.sync_folder_tree_to_active_tab(cx);
         }
     }
 
-    fn reload_active_file_table(&mut self, mode: FileListReloadMode, cx: &mut Context<Self>) {
+    fn reload_active_file_table(
+        &mut self,
+        mode: FileListReloadMode,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let (active_tab_id, entries, error_message) = match self.workspaces.active_tab() {
             None => {
                 tracing::warn!("Attempted to reload directory with no active tab");
@@ -481,7 +575,7 @@ impl KuraApp {
         };
 
         if mode != FileListReloadMode::RefreshInPlace {
-            self.sync_file_filter_for_reload(&next_filter_query);
+            self.sync_file_filter_for_reload(&next_filter_query, window, cx);
         }
 
         self.file_table.update(cx, |table, cx| {
@@ -490,20 +584,6 @@ impl KuraApp {
             apply_file_table_view_state(table, target_state.as_ref(), cx);
         });
         self.scroll_active_tab_into_view();
-    }
-
-    fn persist_and_refresh(
-        &mut self,
-        reload_mode: Option<FileListReloadMode>,
-        cx: &mut Context<Self>,
-    ) {
-        if let Err(err) = (self.session_saver)(&self.current_session()) {
-            tracing::error!(error = %err, "Failed to save session");
-        }
-        if let Some(mode) = reload_mode {
-            self.reload_active_directory(mode, cx);
-        }
-        cx.notify();
     }
 
     fn current_session(&self) -> SessionData {
@@ -539,17 +619,17 @@ impl KuraApp {
                 .sortable(false)
                 .loop_selection(false)
         });
-        let file_table_subscription = cx.subscribe(&file_table, Self::on_file_table_event);
+        let file_table_subscription =
+            cx.subscribe_in(&file_table, window, Self::on_file_table_event);
 
         let tree_roots = drives.clone();
         let folder_tree = cx.new(|cx| FolderTreePanel::new(tree_roots, cx));
-        let folder_tree_subscription = cx.subscribe(&folder_tree, Self::on_folder_tree_event);
+        let folder_tree_subscription =
+            cx.subscribe_in(&folder_tree, window, Self::on_folder_tree_event);
 
         let mut app = Self {
             workspaces,
-            workspace_editor: None,
-            address_bar_editor: None,
-            file_filter: None,
+            inputs: TransientInputs::default(),
             sidebar,
             sidebar_scroll: SidebarScrollHandles::default(),
             tab_bar_scroll: ScrollHandle::new(),
@@ -571,7 +651,7 @@ impl KuraApp {
             drive_count = app.drives.len(),
             "Workspaces initialized"
         );
-        app.reload_active_directory(FileListReloadMode::Reset, cx);
+        app.reload_active_directory(FileListReloadMode::Reset, window, cx);
         app.focus_file_table(window, cx);
         app
     }
@@ -588,31 +668,33 @@ impl KuraApp {
 
     fn on_folder_tree_event(
         &mut self,
-        _tree: Entity<FolderTreePanel>,
+        _tree: &Entity<FolderTreePanel>,
         event: &FolderTreeEvent,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let FolderTreeEvent::Navigate(path) = event;
-        self.navigate_active(path.clone(), cx);
+        self.navigate_active(path.clone(), window, cx);
     }
 
     fn on_file_table_event(
         &mut self,
-        table: Entity<TableState<FileTableDelegate>>,
+        table: &Entity<TableState<FileTableDelegate>>,
         event: &TableEvent,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if let TableEvent::DoubleClickedRow(row_ix) = *event {
             let entry = table.read(cx).delegate().entry(row_ix).cloned();
             if let Some(entry) = entry {
-                self.activate_entry(entry, cx);
+                self.activate_entry(entry, window, cx);
             }
         }
     }
 
-    fn activate_entry(&mut self, entry: FileEntry, cx: &mut Context<Self>) {
+    fn activate_entry(&mut self, entry: FileEntry, window: &mut Window, cx: &mut Context<Self>) {
         if entry.is_dir {
-            self.navigate_active(entry.path, cx);
+            self.navigate_active(entry.path, window, cx);
         } else if let Err(err) = (self.file_opener)(&entry.path) {
             tracing::error!(
                 error = %err,
@@ -666,8 +748,6 @@ impl KuraApp {
 
 impl Render for KuraApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.materialize_pending_file_filter(window, cx);
-
         let theme = cx.theme();
         let bg = theme.background;
         let fg = theme.foreground;
@@ -707,7 +787,7 @@ impl Render for KuraApp {
                     .flex_col()
                     .child(self.render_tab_bar(cx))
                     .child(self.render_toolbar(cx))
-                    .when(self.file_filter.is_some(), |d| {
+                    .when(self.inputs.has_file_filter(), |d| {
                         d.child(self.render_filter_bar(window, cx))
                     })
                     .child(self.render_file_area(cx))

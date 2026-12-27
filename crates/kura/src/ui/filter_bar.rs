@@ -2,6 +2,7 @@ use super::app::KuraApp;
 use super::file_list::reset_file_table_scroll;
 use super::icons::{IconName, ui_icon};
 use super::theme::{ghost_action_button, surface_colors};
+use super::transient_inputs::FocusPolicy;
 use gpui_kit::component::input::{Escape, Input, InputEvent, InputState};
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, Size};
 use gpui_kit::prelude::*;
@@ -12,53 +13,33 @@ use gpui_kit::{
 
 const FILTER_INPUT_MAX_WIDTH: f32 = 360.0;
 
-enum FilterBarState {
-    /// Restored from `TabFileViewState` during a tab or workspace switch before a
-    /// `Window` is available; materialized into `Mounted` on the next render without
-    /// stealing focus from the file table.
-    Pending(String),
-    Mounted {
-        input: Entity<InputState>,
-        _subscription: Subscription,
-    },
-}
-
 /// Holds the transient inline filename filter bar state for the active tab.
 ///
 /// Dropping this value releases its `InputState` subscription automatically via RAII.
 pub(super) struct FileFilterBar {
-    state: FilterBarState,
+    input: Entity<InputState>,
+    _subscription: Subscription,
 }
 
 impl FileFilterBar {
-    pub(super) fn pending(query: String) -> Self {
+    fn new(input: Entity<InputState>, subscription: Subscription) -> Self {
         Self {
-            state: FilterBarState::Pending(query),
+            input,
+            _subscription: subscription,
         }
     }
 
-    fn mounted(input: Entity<InputState>, subscription: Subscription) -> Self {
-        Self {
-            state: FilterBarState::Mounted {
-                input,
-                _subscription: subscription,
-            },
-        }
+    pub(super) fn input(&self) -> &Entity<InputState> {
+        &self.input
     }
 
-    fn input(&self) -> Option<&Entity<InputState>> {
-        match &self.state {
-            FilterBarState::Pending(_) => None,
-            FilterBarState::Mounted { input, .. } => Some(input),
-        }
+    pub(super) fn is_focused(&self, window: &Window, cx: &App) -> bool {
+        self.input.focus_handle(cx).is_focused(window)
     }
 
     #[cfg(test)]
-    pub(super) fn value(&self, cx: &gpui_kit::App) -> String {
-        match &self.state {
-            FilterBarState::Pending(query) => query.clone(),
-            FilterBarState::Mounted { input, .. } => input.read(cx).value().to_string(),
-        }
+    pub(super) fn value(&self, cx: &App) -> String {
+        self.input.read(cx).value().to_string()
     }
 }
 
@@ -68,7 +49,7 @@ impl KuraApp {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
-        let Some(input) = self.file_filter.as_ref().and_then(FileFilterBar::input) else {
+        let Some(input) = self.inputs.file_filter().map(FileFilterBar::input) else {
             return div().into_any_element();
         };
 
@@ -192,47 +173,32 @@ impl KuraApp {
             .into_any_element()
     }
 
-    pub(super) fn is_file_filter_focused(&self, window: &Window, cx: &App) -> bool {
-        self.file_filter
-            .as_ref()
-            .and_then(FileFilterBar::input)
-            .is_some_and(|input| input.focus_handle(cx).is_focused(window))
-    }
-
-    pub(super) fn sync_file_filter_for_reload(&mut self, query: &str) {
-        self.file_filter = if query.is_empty() {
-            None
-        } else {
-            Some(FileFilterBar::pending(query.to_string()))
-        };
-    }
-
-    pub(super) fn materialize_pending_file_filter(
+    /// Synchronizes the mounted filter bar with `query` during a directory reload
+    /// without stealing keyboard focus from the file table.
+    pub(super) fn sync_file_filter_for_reload(
         &mut self,
+        query: &str,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let pending_query = match &self.file_filter {
-            Some(FileFilterBar {
-                state: FilterBarState::Pending(query),
-            }) => query.clone(),
-            _ => return,
-        };
+        if query.is_empty() {
+            self.inputs.clear_file_filter();
+            return;
+        }
 
         let input = cx.new(|cx| InputState::new(window, cx).placeholder("Filter files..."));
         input.update(cx, |state, cx| {
-            state.set_value(pending_query, window, cx);
+            state.set_value(query.to_string(), window, cx);
         });
         let subscription = cx.subscribe_in(&input, window, Self::on_file_filter_input_event);
-        self.file_filter = Some(FileFilterBar::mounted(input, subscription));
+        self.inputs
+            .set_file_filter(FileFilterBar::new(input, subscription));
     }
 
     pub(super) fn open_file_filter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.commit_workspace_rename(cx);
-        self.clear_address_bar_editor(cx);
-        self.materialize_pending_file_filter(window, cx);
+        self.dismiss_inline_editor(FocusPolicy::KeepCurrent, window, cx);
 
-        if let Some(input) = self.file_filter.as_ref().and_then(FileFilterBar::input) {
+        if let Some(input) = self.inputs.file_filter().map(FileFilterBar::input) {
             input.update(cx, |state, cx| {
                 state.select_all(window, cx);
                 state.focus(window, cx);
@@ -246,12 +212,13 @@ impl KuraApp {
             state.focus(window, cx);
         });
         let subscription = cx.subscribe_in(&input, window, Self::on_file_filter_input_event);
-        self.file_filter = Some(FileFilterBar::mounted(input, subscription));
+        self.inputs
+            .set_file_filter(FileFilterBar::new(input, subscription));
         cx.notify();
     }
 
     pub(super) fn toggle_file_filter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.file_filter.is_some() {
+        if self.inputs.has_file_filter() {
             self.close_file_filter(window, cx);
         } else {
             self.open_file_filter(window, cx);
@@ -259,8 +226,7 @@ impl KuraApp {
     }
 
     pub(super) fn clear_file_filter_query(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.materialize_pending_file_filter(window, cx);
-        if let Some(input) = self.file_filter.as_ref().and_then(FileFilterBar::input) {
+        if let Some(input) = self.inputs.file_filter().map(FileFilterBar::input) {
             input.update(cx, |state, cx| {
                 state.set_value(String::new(), window, cx);
                 state.focus(window, cx);
@@ -271,7 +237,7 @@ impl KuraApp {
     }
 
     pub(super) fn close_file_filter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let was_open = self.file_filter.take().is_some();
+        let was_open = self.inputs.clear_file_filter();
         let was_filtered = self.file_table.read(cx).delegate().is_filtered();
         if was_open || was_filtered {
             self.apply_file_filter_query(String::new(), cx);
@@ -622,8 +588,8 @@ mod tests {
             assert!(window.find("file-filter-bar").visible());
             assert_eq!(
                 app.read(cx)
-                    .file_filter
-                    .as_ref()
+                    .inputs
+                    .file_filter()
                     .expect("restored filter")
                     .value(cx),
                 "invoice"
@@ -642,8 +608,8 @@ mod tests {
             assert!(window.find("file-filter-bar").visible());
             assert_eq!(
                 app.read(cx)
-                    .file_filter
-                    .as_ref()
+                    .inputs
+                    .file_filter()
                     .expect("restored filter after ws switch")
                     .value(cx),
                 "invoice"
@@ -669,12 +635,12 @@ mod tests {
             window.press("/", cx);
             window.render_frame(cx);
             assert!(window.try_find("file-filter-bar").is_none());
-            assert!(app.read(cx).address_bar_editor.is_some());
+            assert!(app.read(cx).inputs.address_bar_editor().is_some());
 
             // Ctrl+F switches cleanly from address bar edit to filter bar.
             window.press("ctrl-f", cx);
             window.render_frame(cx);
-            assert!(app.read(cx).address_bar_editor.is_none());
+            assert!(app.read(cx).inputs.address_bar_editor().is_none());
             assert!(window.find("file-filter-bar").visible());
             window.input("missing", cx);
         });
@@ -710,7 +676,7 @@ mod tests {
         });
         vcx.update(|window, cx| {
             window.render_frame(cx);
-            assert!(app.read(cx).is_file_filter_focused(window, cx));
+            assert!(app.read(cx).inputs.is_file_filter_focused(window, cx));
             assert_eq!(app.read(cx).file_table.read(cx).delegate().entries_len(), 1);
 
             // Press Ctrl+Tab directly from the focused filter input -> switches to Tab B
@@ -732,7 +698,7 @@ mod tests {
             // Re-focus filter input, open a new tab with Ctrl+T, then close it with Ctrl+W.
             window.press("ctrl-f", cx);
             window.render_frame(cx);
-            assert!(app.read(cx).is_file_filter_focused(window, cx));
+            assert!(app.read(cx).inputs.is_file_filter_focused(window, cx));
 
             window.press("ctrl-t", cx);
             window.render_frame(cx);
