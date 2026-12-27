@@ -162,9 +162,7 @@ impl KuraApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.finish_workspace_rename_if_open(window, cx);
-        self.cancel_address_bar_edit_if_open(window, cx);
-        self.open_new_tab(cx);
+        self.run_tab_shortcut(window, cx, Self::open_new_tab);
     }
 
     pub(super) fn on_action_close_active_tab(
@@ -173,9 +171,7 @@ impl KuraApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.finish_workspace_rename_if_open(window, cx);
-        self.cancel_address_bar_edit_if_open(window, cx);
-        self.close_active_tab(cx);
+        self.run_tab_shortcut(window, cx, Self::close_active_tab);
     }
 
     pub(super) fn on_action_next_tab(
@@ -184,9 +180,7 @@ impl KuraApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.finish_workspace_rename_if_open(window, cx);
-        self.cancel_address_bar_edit_if_open(window, cx);
-        self.select_next_tab(cx);
+        self.run_tab_shortcut(window, cx, Self::select_next_tab);
     }
 
     pub(super) fn on_action_prev_tab(
@@ -195,9 +189,23 @@ impl KuraApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.run_tab_shortcut(window, cx, Self::select_prev_tab);
+    }
+
+    fn run_tab_shortcut(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        action: impl FnOnce(&mut Self, &mut Context<Self>),
+    ) {
         self.finish_workspace_rename_if_open(window, cx);
         self.cancel_address_bar_edit_if_open(window, cx);
-        self.select_prev_tab(cx);
+        let prev_tab = self.workspaces().active_tab_id();
+        let filter_was_focused = self.is_file_filter_focused(window, cx);
+        action(self, cx);
+        if filter_was_focused && self.workspaces().active_tab_id() != prev_tab {
+            self.focus_file_table(window, cx);
+        }
     }
 
     fn step_file_table_selection(&mut self, down: bool, cx: &mut Context<Self>) {

@@ -6,8 +6,8 @@ use gpui_kit::component::input::{Escape, Input, InputEvent, InputState};
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, Size};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    Context, Entity, Focusable as _, IntoElement, MouseButton, Subscription, TestSupportExt as _,
-    Window, div, px, rems,
+    App, Context, Entity, Focusable as _, IntoElement, MouseButton, Subscription,
+    TestSupportExt as _, Window, div, px, rems,
 };
 
 const FILTER_INPUT_MAX_WIDTH: f32 = 360.0;
@@ -190,6 +190,13 @@ impl KuraApp {
                     .child(ui_icon(IconName::Close, Size::XSmall)),
             )
             .into_any_element()
+    }
+
+    pub(super) fn is_file_filter_focused(&self, window: &Window, cx: &App) -> bool {
+        self.file_filter
+            .as_ref()
+            .and_then(FileFilterBar::input)
+            .is_some_and(|input| input.focus_handle(cx).is_focused(window))
     }
 
     pub(super) fn sync_file_filter_for_reload(&mut self, query: &str) {
@@ -680,6 +687,62 @@ mod tests {
                 assert!(window.find("file-filter-count").visible());
                 assert!(window.find("file-list-no-matches").visible());
             }
+            assert!(opened_files.borrow().is_empty());
+        });
+    }
+
+    #[gpui_kit::test]
+    fn tab_shortcuts_from_focused_filter_input_restore_file_table_focus(cx: &mut TestAppContext) {
+        let dir_a = temp_fixture_dir("filter_tab_focus_a");
+        let dir_b = temp_fixture_dir("filter_tab_focus_b");
+        fs::write(dir_a.path().join("alpha.txt"), b"a").expect("write alpha");
+        fs::write(dir_a.path().join("beta.txt"), b"b").expect("write beta");
+        fs::write(dir_b.path().join("gamma.txt"), b"g").expect("write gamma");
+
+        let ws = workspace_from_paths(&[], &[dir_a.path(), dir_b.path()]);
+        let (app, _saved, opened_files, mut vcx) = open_test_app_with_workspace(cx, ws);
+
+        // Focus filter input on Tab A and filter to "alpha".
+        vcx.update(|window, cx| {
+            window.press("ctrl-f", cx);
+            window.render_frame(cx);
+            window.input("alpha", cx);
+        });
+        vcx.update(|window, cx| {
+            window.render_frame(cx);
+            assert!(app.read(cx).is_file_filter_focused(window, cx));
+            assert_eq!(app.read(cx).file_table.read(cx).delegate().entries_len(), 1);
+
+            // Press Ctrl+Tab directly from the focused filter input -> switches to Tab B
+            // and restores keyboard focus to file_table so Down and Ctrl+Shift+Tab work immediately.
+            window.press("ctrl-tab", cx);
+            window.render_frame(cx);
+            assert!(window.try_find("file-filter-bar").is_none());
+            assert!(app.read(cx).file_table.focus_handle(cx).is_focused(window));
+
+            window.press("down", cx);
+            assert_eq!(app.read(cx).file_table.read(cx).selected_row(), Some(0));
+
+            window.press("ctrl-shift-tab", cx);
+            window.render_frame(cx);
+            assert!(window.find("file-filter-bar").visible());
+            assert_eq!(app.read(cx).file_table.read(cx).delegate().entries_len(), 1);
+            assert!(app.read(cx).file_table.focus_handle(cx).is_focused(window));
+
+            // Re-focus filter input, open a new tab with Ctrl+T, then close it with Ctrl+W.
+            window.press("ctrl-f", cx);
+            window.render_frame(cx);
+            assert!(app.read(cx).is_file_filter_focused(window, cx));
+
+            window.press("ctrl-t", cx);
+            window.render_frame(cx);
+            assert_eq!(app.read(cx).workspaces().tab_count(), 3);
+            assert!(window.try_find("file-filter-bar").is_none());
+            assert!(app.read(cx).file_table.focus_handle(cx).is_focused(window));
+
+            window.press("ctrl-w", cx);
+            window.render_frame(cx);
+            assert_eq!(app.read(cx).workspaces().tab_count(), 2);
             assert!(opened_files.borrow().is_empty());
         });
     }
