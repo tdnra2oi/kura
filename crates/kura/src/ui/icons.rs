@@ -61,6 +61,7 @@ mod tests {
         IconName::Pencil,
         IconName::Plus,
         IconName::RefreshCw,
+        IconName::Search,
         IconName::SquareStack,
         IconName::Star,
         IconName::StarFill,

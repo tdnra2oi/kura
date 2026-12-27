@@ -8,6 +8,7 @@ use gpui_kit::{
     App, Context, Div, FontWeight, IntoElement, MouseButton, Pixels, Point, SharedString, Stateful,
     TestSupportExt as _, WeakEntity, Window, div, px,
 };
+use kura_core::filter::filter_entry_indices;
 use kura_core::format::{format_modified, format_size};
 use kura_core::model::{FileEntry, TabId};
 use kura_core::path::paths_equal;
@@ -69,7 +70,9 @@ impl FileColumn {
 /// Table delegate backing Kura's file list via `gpui-kit`'s `DataTable`.
 pub(super) struct FileTableDelegate {
     columns: Vec<FileColumn>,
-    entries: Vec<FileEntry>,
+    all_entries: Vec<FileEntry>,
+    filter_query: String,
+    filtered_indices: Option<Vec<usize>>,
     error_message: Option<String>,
     app: Option<WeakEntity<KuraApp>>,
     /// Row index that received a fresh left mouse-down (`click_count == 1`) on
@@ -85,42 +88,97 @@ impl FileTableDelegate {
     pub(super) fn new(app: WeakEntity<KuraApp>) -> Self {
         Self {
             columns: FileColumn::default_columns(),
-            entries: Vec::new(),
+            all_entries: Vec::new(),
+            filter_query: String::new(),
+            filtered_indices: None,
             error_message: None,
             app: Some(app),
             armed_row: Rc::new(Cell::new(None)),
         }
     }
 
-    /// Replaces the displayed directory entries and optional error message.
+    /// Replaces the displayed directory entries and optional error message,
+    /// re-applying any active filename filter.
     pub(super) fn set_data(&mut self, entries: Vec<FileEntry>, error_message: Option<String>) {
-        self.entries = entries;
+        self.all_entries = entries;
         self.error_message = error_message;
+        self.recompute_filter();
         self.armed_row.set(None);
     }
 
-    /// Returns the number of entries currently loaded in the table.
+    /// Updates the active filename filter query and recomputes visible row indices.
+    ///
+    /// Returns `true` when the query changed.
+    pub(super) fn set_filter_query(&mut self, query: String) -> bool {
+        if self.filter_query == query {
+            return false;
+        }
+        self.filter_query = query;
+        self.recompute_filter();
+        self.armed_row.set(None);
+        true
+    }
+
+    /// Returns the number of visible entries currently displayed in the table.
     pub(super) fn entries_len(&self) -> usize {
-        self.entries.len()
+        self.filtered_indices
+            .as_ref()
+            .map_or(self.all_entries.len(), Vec::len)
     }
 
-    /// Returns the entry at `row_ix`, if in bounds.
+    /// Returns the total number of entries loaded for the current folder before filtering.
+    pub(super) fn total_entries_len(&self) -> usize {
+        self.all_entries.len()
+    }
+
+    /// Returns the active filename filter query (empty when unfiltered).
+    pub(super) fn filter_query(&self) -> &str {
+        &self.filter_query
+    }
+
+    /// Returns `true` when a non-empty filename filter is active.
+    pub(super) fn is_filtered(&self) -> bool {
+        !self.filter_query.is_empty()
+    }
+
+    /// Returns the visible entry at `row_ix`, if in bounds.
     pub(super) fn entry(&self, row_ix: usize) -> Option<&FileEntry> {
-        self.entries.get(row_ix)
+        match &self.filtered_indices {
+            Some(indices) => indices.get(row_ix).and_then(|&ix| self.all_entries.get(ix)),
+            None => self.all_entries.get(row_ix),
+        }
     }
 
-    /// Returns the row index matching `path` using Kura's platform path equality rules.
+    /// Returns the visible row index matching `path` using Kura's platform path equality rules.
     pub(super) fn find_row_by_path(&self, path: &Path) -> Option<usize> {
-        self.entries
-            .iter()
-            .position(|entry| paths_equal(&entry.path, path))
+        match &self.filtered_indices {
+            Some(indices) => indices.iter().position(|&ix| {
+                self.all_entries
+                    .get(ix)
+                    .is_some_and(|entry| paths_equal(&entry.path, path))
+            }),
+            None => self
+                .all_entries
+                .iter()
+                .position(|entry| paths_equal(&entry.path, path)),
+        }
+    }
+
+    fn recompute_filter(&mut self) {
+        self.filtered_indices = if self.filter_query.is_empty() {
+            None
+        } else {
+            Some(filter_entry_indices(&self.all_entries, &self.filter_query))
+        };
     }
 
     #[cfg(test)]
     fn new_detached() -> Self {
         Self {
             columns: FileColumn::default_columns(),
-            entries: Vec::new(),
+            all_entries: Vec::new(),
+            filter_query: String::new(),
+            filtered_indices: None,
             error_message: None,
             app: None,
             armed_row: Rc::new(Cell::new(None)),
@@ -139,7 +197,7 @@ impl TableDelegate for FileTableDelegate {
     }
 
     fn rows_count(&self, _cx: &App) -> usize {
-        self.entries.len()
+        self.entries_len()
     }
 
     fn column(&self, col_ix: usize, _cx: &App) -> Column {
@@ -171,7 +229,7 @@ impl TableDelegate for FileTableDelegate {
         _cx: &mut Context<TableState<Self>>,
     ) -> Stateful<Div> {
         let armed_row = Rc::clone(&self.armed_row);
-        let is_real_row = row_ix < self.entries.len();
+        let is_real_row = row_ix < self.entries_len();
 
         // Do not chain `.hover(...)` here: `TableState::render_table_row` already
         // attaches a hover style, and `gpui-pre` panics on duplicate `.hover(...)`.
@@ -200,7 +258,7 @@ impl TableDelegate for FileTableDelegate {
         _window: &mut Window,
         cx: &mut Context<TableState<Self>>,
     ) -> impl IntoElement {
-        let Some(entry) = self.entries.get(row_ix) else {
+        let Some(entry) = self.entry(row_ix) else {
             return div().into_any_element();
         };
         let Some(&col) = self.columns.get(col_ix) else {
@@ -311,7 +369,7 @@ impl TableDelegate for FileTableDelegate {
     }
 
     fn cell_label(&self, row_ix: usize, col_ix: usize, _cx: &App) -> Option<SharedString> {
-        let entry = self.entries.get(row_ix)?;
+        let entry = self.entry(row_ix)?;
         let &col = self.columns.get(col_ix)?;
         let text = match col {
             FileColumn::Type => {
@@ -357,6 +415,32 @@ impl TableDelegate for FileTableDelegate {
                 .text_color(error_fg)
                 .child(err.clone())
                 .into_any_element()
+        } else if self.is_filtered() && !self.all_entries.is_empty() {
+            let query = self.filter_query.clone();
+            let app = self.app.clone();
+            div()
+                .id("file-list-no-matches")
+                .test_support()
+                .p_6()
+                .flex()
+                .items_center()
+                .gap_3()
+                .text_sm()
+                .text_color(theme.muted_foreground)
+                .child(format!("No matching items for \"{query}\"."))
+                .child(
+                    pill_action_button("file-list-clear-filter", theme.foreground, cx)
+                        .test_support()
+                        .on_click(move |_ev, window, cx| {
+                            if let Some(app) = app.as_ref().and_then(WeakEntity::upgrade) {
+                                app.update(cx, |app, cx| {
+                                    app.close_file_filter(window, cx);
+                                });
+                            }
+                        })
+                        .child("Clear filter"),
+                )
+                .into_any_element()
         } else {
             div()
                 .id("file-list-empty")
@@ -379,6 +463,7 @@ impl TableDelegate for FileTableDelegate {
 pub(super) struct TabFileViewState {
     pub(super) selected_path: Option<PathBuf>,
     pub(super) scroll_offset: Point<Pixels>,
+    pub(super) filter_query: String,
 }
 
 /// In-memory map from globally unique `TabId` to its ephemeral file list view state.
@@ -439,6 +524,7 @@ pub(super) fn capture_file_table_view_state(
             x: scroll_x,
             y: scroll_y,
         },
+        filter_query: table.delegate().filter_query().to_string(),
     }
 }
 
@@ -478,7 +564,7 @@ pub(super) fn apply_file_table_view_state(
     });
 }
 
-fn reset_file_table_scroll(table: &mut TableState<FileTableDelegate>) {
+pub(super) fn reset_file_table_scroll(table: &mut TableState<FileTableDelegate>) {
     let mut vertical = table.vertical_scroll_handle.0.borrow_mut();
     vertical.deferred_scroll_to_item = None;
     vertical.base_handle.set_offset(Point::default());

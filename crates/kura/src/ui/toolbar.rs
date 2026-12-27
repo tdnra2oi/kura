@@ -173,6 +173,16 @@ impl KuraApp {
                     )
                     // Address bar (breadcrumbs or direct path input)
                     .child(address_bar)
+                    // Filter toggle for active folder
+                    .child(
+                        icon_toggle_button("toolbar-filter", self.file_filter.is_some(), cx)
+                            .aria_label("Filter")
+                            .test_support()
+                            .on_click(cx.listener(|this, _ev, window, cx| {
+                                this.toggle_file_filter(window, cx);
+                            }))
+                            .child(ui_icon(IconName::Search, Size::Small)),
+                    )
                     // Bookmark toggle for active folder
                     .child({
                         let (icon, label) = if is_bookmarked {

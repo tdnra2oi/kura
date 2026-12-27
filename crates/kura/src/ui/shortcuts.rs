@@ -12,6 +12,8 @@ actions!(
     [
         ActivateSelectedEntry,
         FocusAddressBar,
+        OpenFileFilter,
+        ClearFileFilter,
         FocusFileListUp,
         FocusFileListDown,
         NavigateUp,
@@ -47,6 +49,10 @@ pub(crate) fn init(cx: &mut App) {
         KeyBinding::new("alt-left", NavigateBack, Some(NAV_KEY_CONTEXT)),
         KeyBinding::new("alt-right", NavigateForward, Some(NAV_KEY_CONTEXT)),
         KeyBinding::new("ctrl-l", FocusAddressBar, Some(APP_KEY_CONTEXT)),
+        KeyBinding::new("ctrl-f", OpenFileFilter, Some(APP_KEY_CONTEXT)),
+        KeyBinding::new("/", OpenFileFilter, Some(NAV_KEY_CONTEXT)),
+        KeyBinding::new("escape", ClearFileFilter, Some("DataTable")),
+        KeyBinding::new("escape", ClearFileFilter, Some(NAV_KEY_CONTEXT)),
         KeyBinding::new("ctrl-t", NewTab, Some(APP_KEY_CONTEXT)),
         KeyBinding::new("ctrl-w", CloseActiveTab, Some(APP_KEY_CONTEXT)),
         KeyBinding::new("ctrl-tab", NextTab, Some(APP_KEY_CONTEXT)),
@@ -77,6 +83,30 @@ impl KuraApp {
         cx: &mut Context<Self>,
     ) {
         self.start_address_bar_edit(window, cx);
+    }
+
+    pub(super) fn on_action_open_file_filter(
+        &mut self,
+        _: &OpenFileFilter,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_file_filter(window, cx);
+    }
+
+    pub(super) fn on_action_clear_file_filter(
+        &mut self,
+        _: &ClearFileFilter,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.file_filter.is_some() || self.file_table.read(cx).delegate().is_filtered() {
+            self.close_file_filter(window, cx);
+        } else {
+            self.file_table.update(cx, |table, cx| {
+                table.clear_selection(cx);
+            });
+        }
     }
 
     pub(super) fn on_action_focus_file_list_up(

@@ -107,6 +107,88 @@ fn delegate_find_row_by_path_matches_normalized_paths() {
 }
 
 #[test]
+fn delegate_filters_entries_and_reapplies_filter_on_data_reload() {
+    let mut delegate = FileTableDelegate::new_detached();
+    let entries = vec![
+        FileEntry {
+            name: "Docs".to_string(),
+            path: PathBuf::from("fixtures/Docs"),
+            is_dir: true,
+            size: 0,
+            modified: None,
+        },
+        FileEntry {
+            name: "README.md".to_string(),
+            path: PathBuf::from("fixtures/README.md"),
+            is_dir: false,
+            size: 10,
+            modified: None,
+        },
+        FileEntry {
+            name: "report.txt".to_string(),
+            path: PathBuf::from("fixtures/report.txt"),
+            is_dir: false,
+            size: 20,
+            modified: None,
+        },
+    ];
+    delegate.set_data(entries, None);
+    assert_eq!(delegate.entries_len(), 3);
+    assert_eq!(delegate.total_entries_len(), 3);
+    assert!(!delegate.is_filtered());
+
+    assert!(delegate.set_filter_query("RE".to_string()));
+    assert!(!delegate.set_filter_query("RE".to_string()));
+    assert!(delegate.is_filtered());
+    assert_eq!(delegate.entries_len(), 2);
+    assert_eq!(delegate.total_entries_len(), 3);
+    assert_eq!(
+        delegate.entry(0).map(|e| e.name.as_str()),
+        Some("README.md")
+    );
+    assert_eq!(
+        delegate.entry(1).map(|e| e.name.as_str()),
+        Some("report.txt")
+    );
+    assert_eq!(
+        delegate.find_row_by_path(Path::new("fixtures/report.txt")),
+        Some(1)
+    );
+    assert_eq!(delegate.find_row_by_path(Path::new("fixtures/Docs")), None);
+
+    // Reloading data preserves and re-applies the active filter query.
+    delegate.set_data(
+        vec![
+            FileEntry {
+                name: "release.zip".to_string(),
+                path: PathBuf::from("fixtures/release.zip"),
+                is_dir: false,
+                size: 50,
+                modified: None,
+            },
+            FileEntry {
+                name: "notes.txt".to_string(),
+                path: PathBuf::from("fixtures/notes.txt"),
+                is_dir: false,
+                size: 5,
+                modified: None,
+            },
+        ],
+        None,
+    );
+    assert_eq!(delegate.total_entries_len(), 2);
+    assert_eq!(delegate.entries_len(), 1);
+    assert_eq!(
+        delegate.entry(0).map(|e| e.name.as_str()),
+        Some("release.zip")
+    );
+
+    assert!(delegate.set_filter_query(String::new()));
+    assert!(!delegate.is_filtered());
+    assert_eq!(delegate.entries_len(), 2);
+}
+
+#[test]
 fn tab_view_state_store_saves_reads_and_cleans_up_entries() {
     let mut store = TabViewStateStore::default();
     assert_eq!(store.len(), 0);
@@ -120,6 +202,7 @@ fn tab_view_state_store_saves_reads_and_cleans_up_entries() {
             x: px(-40.0),
             y: px(-240.0),
         },
+        filter_query: "file".to_string(),
     };
     store.save(t1, state1.clone());
     store.save(t2, TabFileViewState::default());

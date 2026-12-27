@@ -1,3 +1,4 @@
+pub mod filter;
 pub mod folder_tree;
 pub mod format;
 pub mod fs;
