@@ -15,6 +15,7 @@ use gpui_kit::{
 };
 use kura_core::fs::{available_drives, read_directory};
 use kura_core::model::{FileEntry, TabId, WorkspaceId};
+use kura_core::quick_switcher::QuickSwitcherTarget;
 use kura_core::session::{SessionData, default_initial_path, load_session, save_session};
 use kura_core::sidebar::{SidebarSection, SidebarState};
 use kura_core::workspace::WorkspaceManager;
@@ -375,6 +376,62 @@ impl KuraApp {
             cx.notify();
         }
         self.restore_focus_after_view_change(dismissed, filter_was_focused, switched, window, cx);
+    }
+
+    /// Closes the quick switcher and jumps to `target` (switching workspaces when needed)
+    /// in a single session save and directory reload, then restores focus to `file_table`.
+    pub(super) fn activate_quick_switcher_target(
+        &mut self,
+        target: QuickSwitcherTarget,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.inputs.clear_quick_switcher();
+
+        let prev_ws = self.workspaces.active_workspace_id();
+        let prev_tab = self.workspaces.active_tab_id();
+        let target_ws = target.workspace_id();
+
+        let ws_changed = if target_ws != prev_ws {
+            self.save_tab_view_state(prev_tab, cx);
+            if !self.workspaces.select_workspace(target_ws) {
+                self.focus_file_table(window, cx);
+                cx.notify();
+                return;
+            }
+            self.sidebar_scroll.reset_bookmarks();
+            if let Some(ix) = self
+                .workspaces
+                .workspaces()
+                .iter()
+                .position(|ws| ws.id() == target_ws)
+            {
+                self.sidebar_scroll.scroll_workspace_into_view(ix);
+            }
+            true
+        } else {
+            false
+        };
+
+        let target_tab = match target {
+            QuickSwitcherTarget::Tab { tab_id, .. } => {
+                self.workspaces.select_tab(tab_id);
+                self.workspaces.active_tab_id()
+            }
+            QuickSwitcherTarget::Bookmark { path, .. } => self.workspaces.open_or_focus_path(path),
+        };
+
+        let tab_changed = target_tab != prev_tab;
+        if ws_changed || tab_changed {
+            if !ws_changed {
+                self.save_tab_view_state(prev_tab, cx);
+            }
+            self.persist_and_reload(FileListReloadMode::RestoreTab, window, cx);
+        } else {
+            self.scroll_active_tab_into_view();
+            cx.notify();
+        }
+        self.focus_file_table(window, cx);
     }
 
     pub(super) fn create_new_workspace(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -753,6 +810,7 @@ impl Render for KuraApp {
         let fg = theme.foreground;
 
         div()
+            .relative()
             .size_full()
             .flex()
             .bg(bg)
@@ -763,6 +821,7 @@ impl Render for KuraApp {
             .on_action(cx.listener(Self::on_action_focus_address_bar))
             .on_action(cx.listener(Self::on_action_open_file_filter))
             .on_action(cx.listener(Self::on_action_clear_file_filter))
+            .on_action(cx.listener(Self::on_action_toggle_quick_switcher))
             .on_action(cx.listener(Self::on_action_focus_file_list_up))
             .on_action(cx.listener(Self::on_action_focus_file_list_down))
             .on_action(cx.listener(Self::on_action_navigate_up))
@@ -793,5 +852,8 @@ impl Render for KuraApp {
                     .child(self.render_file_area(cx))
                     .child(self.render_status_bar(cx)),
             )
+            .when(self.inputs.has_quick_switcher(), |d| {
+                d.child(self.render_quick_switcher(cx))
+            })
     }
 }
