@@ -1,6 +1,7 @@
 use super::app::KuraApp;
 use super::icons::{IconName, ui_icon};
 use super::theme::{icon_button, icon_toggle_button, surface_colors};
+use super::transient_inputs::{FocusPolicy, InlineEditorKind};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Escape, Input, InputEvent, InputState};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
@@ -8,9 +9,9 @@ use gpui_kit::component::{ActiveTheme as _, Sizable as _, Size};
 use gpui_kit::prelude::*;
 use gpui_kit::{
     Anchor, AnyElement, App, AvailableSpace, Bounds, Context, Element, ElementId, Entity,
-    GlobalElementId, InspectorElementId, IntoElement, LayoutId, MouseButton, Pixels, SharedString,
-    Style, Subscription, TestSupportExt as _, TextRun, WeakEntity, Window, div, px, relative, rems,
-    size,
+    Focusable as _, GlobalElementId, InspectorElementId, IntoElement, LayoutId, MouseButton,
+    Pixels, SharedString, Style, Subscription, TestSupportExt as _, TextRun, WeakEntity, Window,
+    div, px, relative, rems, size,
 };
 use kura_core::fs::validate_directory_path;
 use kura_core::path::{parse_address_input, path_breadcrumbs};
@@ -27,8 +28,20 @@ pub(super) struct AddressBarEditor {
     _subscription: Subscription,
 }
 
-#[cfg(test)]
 impl AddressBarEditor {
+    fn new(input: Entity<InputState>, subscription: Subscription) -> Self {
+        Self {
+            input,
+            error_message: None,
+            _subscription: subscription,
+        }
+    }
+
+    pub(super) fn is_focused(&self, window: &Window, cx: &App) -> bool {
+        self.input.focus_handle(cx).is_focused(window)
+    }
+
+    #[cfg(test)]
     pub(super) fn error_message(&self) -> Option<&str> {
         self.error_message.as_deref()
     }
@@ -57,11 +70,11 @@ impl KuraApp {
         let muted_fg = theme.muted_foreground;
         let focus_ring = theme.ring;
         let error_message = self
-            .address_bar_editor
-            .as_ref()
+            .inputs
+            .address_bar_editor()
             .and_then(|editor| editor.error_message.clone());
 
-        let address_bar = if let Some(editor) = &self.address_bar_editor {
+        let address_bar = if let Some(editor) = self.inputs.address_bar_editor() {
             let bar_border = if editor.error_message.is_some() {
                 error_fg
             } else {
@@ -82,12 +95,20 @@ impl KuraApp {
                 .flex()
                 .items_center()
                 .on_action(cx.listener(|this, _: &Escape, window, cx| {
-                    this.cancel_address_bar_edit(window, cx);
+                    this.cancel_inline_editor(
+                        InlineEditorKind::AddressBar,
+                        FocusPolicy::RestoreFileTable,
+                        window,
+                        cx,
+                    );
                 }))
-                .on_mouse_down_out(cx.listener(|this, _ev, _win, cx| {
-                    if this.address_bar_editor.take().is_some() {
-                        cx.notify();
-                    }
+                .on_mouse_down_out(cx.listener(|this, _ev, window, cx| {
+                    this.cancel_inline_editor(
+                        InlineEditorKind::AddressBar,
+                        FocusPolicy::KeepCurrent,
+                        window,
+                        cx,
+                    );
                 }))
                 .child(
                     div().w_full().h(rems(1.5)).flex().items_center().child(
@@ -146,8 +167,8 @@ impl KuraApp {
                         icon_button("nav-back", can_back, cx)
                             .aria_label("Back")
                             .test_support()
-                            .on_click(cx.listener(|this, _ev, _win, cx| {
-                                this.go_back(cx);
+                            .on_click(cx.listener(|this, _ev, window, cx| {
+                                this.go_back(window, cx);
                             }))
                             .child(ui_icon(IconName::ArrowLeft, Size::Medium)),
                     )
@@ -156,8 +177,8 @@ impl KuraApp {
                         icon_button("nav-forward", can_forward, cx)
                             .aria_label("Forward")
                             .test_support()
-                            .on_click(cx.listener(|this, _ev, _win, cx| {
-                                this.go_forward(cx);
+                            .on_click(cx.listener(|this, _ev, window, cx| {
+                                this.go_forward(window, cx);
                             }))
                             .child(ui_icon(IconName::ArrowRight, Size::Medium)),
                     )
@@ -166,8 +187,8 @@ impl KuraApp {
                         icon_button("nav-up", can_up, cx)
                             .aria_label("Up")
                             .test_support()
-                            .on_click(cx.listener(|this, _ev, _win, cx| {
-                                this.go_up(cx);
+                            .on_click(cx.listener(|this, _ev, window, cx| {
+                                this.go_up(window, cx);
                             }))
                             .child(ui_icon(IconName::ArrowUp, Size::Medium)),
                     )
@@ -175,7 +196,7 @@ impl KuraApp {
                     .child(address_bar)
                     // Filter toggle for active folder
                     .child(
-                        icon_toggle_button("toolbar-filter", self.file_filter.is_some(), cx)
+                        icon_toggle_button("toolbar-filter", self.inputs.has_file_filter(), cx)
                             .aria_label("Filter")
                             .test_support()
                             .on_click(cx.listener(|this, _ev, window, cx| {
@@ -203,8 +224,8 @@ impl KuraApp {
                         icon_button("toolbar-refresh", true, cx)
                             .aria_label("Refresh")
                             .test_support()
-                            .on_click(cx.listener(|this, _ev, _win, cx| {
-                                this.refresh_active_directory(cx);
+                            .on_click(cx.listener(|this, _ev, window, cx| {
+                                this.refresh_active_directory(window, cx);
                             }))
                             .child(ui_icon(IconName::RefreshCw, Size::Small)),
                     ),
@@ -238,7 +259,7 @@ impl KuraApp {
     }
 
     pub(super) fn start_address_bar_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(editor) = &self.address_bar_editor {
+        if let Some(editor) = self.inputs.address_bar_editor() {
             editor.input.update(cx, |state, cx| {
                 state.select_all(window, cx);
                 state.focus(window, cx);
@@ -246,7 +267,7 @@ impl KuraApp {
             return;
         }
 
-        self.commit_workspace_rename(cx);
+        self.dismiss_inline_editor(FocusPolicy::KeepCurrent, window, cx);
         let Some(current_path) = self
             .workspaces()
             .active_tab()
@@ -263,19 +284,9 @@ impl KuraApp {
         });
         let subscription = cx.subscribe_in(&input, window, Self::on_address_bar_input_event);
 
-        self.address_bar_editor = Some(AddressBarEditor {
-            input,
-            error_message: None,
-            _subscription: subscription,
-        });
+        self.inputs
+            .set_address_bar_editor(AddressBarEditor::new(input, subscription));
         cx.notify();
-    }
-
-    pub(super) fn cancel_address_bar_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.address_bar_editor.take().is_some() {
-            self.focus_file_table(window, cx);
-            cx.notify();
-        }
     }
 
     fn on_address_bar_input_event(
@@ -287,7 +298,7 @@ impl KuraApp {
     ) {
         match event {
             InputEvent::Change => {
-                if let Some(editor) = self.address_bar_editor.as_mut()
+                if let Some(editor) = self.inputs.address_bar_editor_mut()
                     && editor.error_message.take().is_some()
                 {
                     cx.notify();
@@ -297,9 +308,12 @@ impl KuraApp {
                 self.submit_address_bar_edit(input, window, cx);
             }
             InputEvent::Blur => {
-                if self.address_bar_editor.take().is_some() {
-                    cx.notify();
-                }
+                self.cancel_inline_editor(
+                    InlineEditorKind::AddressBar,
+                    FocusPolicy::KeepCurrent,
+                    window,
+                    cx,
+                );
             }
             InputEvent::Focus => {}
         }
@@ -319,19 +333,29 @@ impl KuraApp {
             .unwrap_or_default();
 
         let Some(candidate) = parse_address_input(&raw, &base_dir) else {
-            self.cancel_address_bar_edit(window, cx);
+            self.cancel_inline_editor(
+                InlineEditorKind::AddressBar,
+                FocusPolicy::RestoreFileTable,
+                window,
+                cx,
+            );
             return;
         };
 
         match validate_directory_path(&candidate) {
             Ok(valid_dir) => {
-                self.address_bar_editor = None;
-                self.navigate_active(valid_dir, cx);
+                self.cancel_inline_editor(
+                    InlineEditorKind::AddressBar,
+                    FocusPolicy::KeepCurrent,
+                    window,
+                    cx,
+                );
+                self.navigate_active(valid_dir, window, cx);
                 self.focus_file_table(window, cx);
                 cx.notify();
             }
             Err(err) => {
-                if let Some(editor) = self.address_bar_editor.as_mut() {
+                if let Some(editor) = self.inputs.address_bar_editor_mut() {
                     editor.error_message = Some(err.to_string());
                     cx.notify();
                 }
@@ -496,10 +520,10 @@ fn build_breadcrumb_row(
                                 let path = path.clone();
                                 let app_weak = app_weak_for_menu.clone();
                                 menu = menu.item(PopupMenuItem::new(label.clone()).on_click(
-                                    move |_ev, _win, cx| {
+                                    move |_ev, window, cx| {
                                         if let Some(app) = app_weak.upgrade() {
                                             app.update(cx, |app, cx| {
-                                                app.navigate_active(path.clone(), cx);
+                                                app.navigate_active(path.clone(), window, cx);
                                             });
                                         }
                                     },
@@ -548,11 +572,11 @@ fn build_breadcrumb_row(
             .on_mouse_down(MouseButton::Left, |_ev, _win, cx| {
                 cx.stop_propagation();
             })
-            .on_click(move |_ev, _win, cx| {
+            .on_click(move |_ev, window, cx| {
                 cx.stop_propagation();
                 if let Some(app) = app_weak.upgrade() {
                     app.update(cx, |app, cx| {
-                        app.navigate_active(path.clone(), cx);
+                        app.navigate_active(path.clone(), window, cx);
                     });
                 }
             });
@@ -1419,7 +1443,7 @@ mod tests {
             window.press("ctrl-l", cx);
             window.render_frame(cx);
 
-            assert!(app.read(cx).address_bar_editor.is_some());
+            assert!(app.read(cx).inputs.address_bar_editor().is_some());
             assert!(window.find("address-bar-input").visible());
             let height_editing = window.find("breadcrumb-bar").bounds().size.height;
             assert!(
@@ -1435,7 +1459,7 @@ mod tests {
         vcx.update(|window, cx| {
             window.render_frame(cx);
             let app_ref = app.read(cx);
-            assert!(app_ref.address_bar_editor.is_none());
+            assert!(app_ref.inputs.address_bar_editor().is_none());
             assert!(window.try_find("address-bar-input").is_none());
             assert!(window.try_find("address-bar-error").is_none());
             let active = app_ref.workspaces().active_tab().expect("active tab");
@@ -1464,7 +1488,7 @@ mod tests {
         vcx.update(|window, cx| {
             window.render_frame(cx);
             let app_ref = app.read(cx);
-            assert!(app_ref.address_bar_editor.is_none());
+            assert!(app_ref.inputs.address_bar_editor().is_none());
             assert!(paths_equal(
                 &app_ref
                     .workspaces()
@@ -1505,7 +1529,7 @@ mod tests {
 
         vcx.update(|window, cx| {
             window.render_frame(cx);
-            assert!(app.read(cx).address_bar_editor.is_none());
+            assert!(app.read(cx).inputs.address_bar_editor().is_none());
             assert_eq!(saved_sessions.borrow().len(), 3);
 
             // 4. Blank input + Enter cancels cleanly without error.
@@ -1517,7 +1541,7 @@ mod tests {
 
         vcx.update(|window, cx| {
             window.render_frame(cx);
-            assert!(app.read(cx).address_bar_editor.is_none());
+            assert!(app.read(cx).inputs.address_bar_editor().is_none());
             assert!(window.try_find("address-bar-error").is_none());
             assert!(app.read(cx).file_table.focus_handle(cx).is_focused(window));
             assert_eq!(saved_sessions.borrow().len(), 3);
@@ -1552,7 +1576,7 @@ mod tests {
             window.pointer_up(empty_point, MouseButton::Left, cx);
             window.render_frame(cx);
 
-            assert!(app.read(cx).address_bar_editor.is_some());
+            assert!(app.read(cx).inputs.address_bar_editor().is_some());
             assert!(window.find("address-bar-input").visible());
 
             // Cancel with Escape.
@@ -1561,26 +1585,26 @@ mod tests {
 
         vcx.update(|window, cx| {
             window.render_frame(cx);
-            assert!(app.read(cx).address_bar_editor.is_none());
+            assert!(app.read(cx).inputs.address_bar_editor().is_none());
 
             // 2. Navigate to deep path so overflow button appears; clicking overflow or crumb
             // must NOT enter edit mode.
             app.update(cx, |app, cx| {
-                app.navigate_active(deep.clone(), cx);
+                app.navigate_active(deep.clone(), window, cx);
             });
             window.render_frame(cx);
             assert!(window.find("crumb-overflow").visible());
 
             window.click("crumb-overflow", cx);
             window.render_frame(cx);
-            assert!(app.read(cx).address_bar_editor.is_none());
+            assert!(app.read(cx).inputs.address_bar_editor().is_none());
             assert!(window.find("popup-menu").visible());
 
             // Dismiss popup menu by clicking the trailing breadcrumb; still must not edit.
             let last_ix = path_breadcrumbs(&deep).len() - 1;
             window.click(("crumb", last_ix), cx);
             window.render_frame(cx);
-            assert!(app.read(cx).address_bar_editor.is_none());
+            assert!(app.read(cx).inputs.address_bar_editor().is_none());
             assert_eq!(saved_sessions.borrow().len(), 1);
             assert!(opened_files.borrow().is_empty());
         });
@@ -1612,8 +1636,8 @@ mod tests {
             window.render_frame(cx);
             let app_ref = app.read(cx);
             let editor = app_ref
-                .address_bar_editor
-                .as_ref()
+                .inputs
+                .address_bar_editor()
                 .expect("editor should remain open on error");
             assert!(
                 editor
@@ -1639,8 +1663,8 @@ mod tests {
             window.render_frame(cx);
             assert!(
                 app.read(cx)
-                    .address_bar_editor
-                    .as_ref()
+                    .inputs
+                    .address_bar_editor()
                     .expect("editor still open")
                     .error_message()
                     .is_none()
@@ -1658,8 +1682,8 @@ mod tests {
             window.render_frame(cx);
             let app_ref = app.read(cx);
             let editor = app_ref
-                .address_bar_editor
-                .as_ref()
+                .inputs
+                .address_bar_editor()
                 .expect("editor should remain open for non-directory path");
             assert!(
                 editor
@@ -1675,7 +1699,7 @@ mod tests {
 
         vcx.update(|window, cx| {
             window.render_frame(cx);
-            assert!(app.read(cx).address_bar_editor.is_none());
+            assert!(app.read(cx).inputs.address_bar_editor().is_none());
             assert!(window.try_find("address-bar-error").is_none());
             assert!(app.read(cx).file_table.focus_handle(cx).is_focused(window));
 
@@ -1688,7 +1712,7 @@ mod tests {
 
         vcx.update(|window, cx| {
             window.render_frame(cx);
-            assert!(app.read(cx).address_bar_editor.is_none());
+            assert!(app.read(cx).inputs.address_bar_editor().is_none());
             assert!(paths_equal(
                 &app.read(cx)
                     .workspaces()
@@ -1724,7 +1748,7 @@ mod tests {
             window.press("down", cx);
             window.render_frame(cx);
 
-            assert!(app.read(cx).address_bar_editor.is_some());
+            assert!(app.read(cx).inputs.address_bar_editor().is_some());
             assert!(paths_equal(
                 &app.read(cx)
                     .workspaces()
@@ -1757,7 +1781,7 @@ mod tests {
         vcx.update(|window, cx| {
             window.render_frame(cx);
             assert!(app.read(cx).file_table.focus_handle(cx).is_focused(window));
-            assert!(app.read(cx).address_bar_editor.is_none());
+            assert!(app.read(cx).inputs.address_bar_editor().is_none());
             assert!(window.try_find("address-bar-error").is_none());
             assert!(paths_equal(
                 &app.read(cx)
@@ -1774,7 +1798,7 @@ mod tests {
             window.render_frame(cx);
             window.press("ctrl-t", cx);
             window.render_frame(cx);
-            assert!(app.read(cx).address_bar_editor.is_none());
+            assert!(app.read(cx).inputs.address_bar_editor().is_none());
             assert_eq!(app.read(cx).workspaces().tab_count(), 2);
 
             // 4. Ctrl+L while renaming a workspace commits the rename and opens address bar;
@@ -1785,17 +1809,17 @@ mod tests {
             window.input("RenamedWS", cx);
             window.press("ctrl-l", cx);
             window.render_frame(cx);
-            assert!(app.read(cx).workspace_editor.is_none());
+            assert!(app.read(cx).inputs.workspace_editor().is_none());
             assert_eq!(
                 app.read(cx).workspaces().active_workspace().name(),
                 "RenamedWS"
             );
-            assert!(app.read(cx).address_bar_editor.is_some());
+            assert!(app.read(cx).inputs.address_bar_editor().is_some());
 
             window.click(("workspace-rename", ws_id.0), cx);
             window.render_frame(cx);
-            assert!(app.read(cx).address_bar_editor.is_none());
-            assert!(app.read(cx).workspace_editor.is_some());
+            assert!(app.read(cx).inputs.address_bar_editor().is_none());
+            assert!(app.read(cx).inputs.workspace_editor().is_some());
             window.press("escape", cx);
             window.render_frame(cx);
             assert!(opened_files.borrow().is_empty());

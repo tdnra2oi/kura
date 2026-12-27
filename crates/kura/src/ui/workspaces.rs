@@ -4,12 +4,13 @@ use super::sidebar::{
     SectionHeaderConfig, apply_sidebar_section_height, render_scrollable_section_body,
 };
 use super::theme::{ghost_action_button, section_header_icon_button};
+use super::transient_inputs::{FocusPolicy, InlineEditorKind};
 use gpui_kit::component::input::{Escape, Input, InputEvent, InputState};
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, Size};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, App, ClickEvent, Context, Entity, MouseButton, Subscription, TestSupportExt as _,
-    Window, div,
+    AnyElement, App, ClickEvent, Context, Entity, Focusable as _, MouseButton, Subscription,
+    TestSupportExt as _, Window, div,
 };
 use kura_core::model::WorkspaceId;
 use kura_core::sidebar::SidebarSection;
@@ -26,12 +27,28 @@ pub(super) struct WorkspaceNameEditor {
 }
 
 impl WorkspaceNameEditor {
+    fn new(
+        workspace_id: WorkspaceId,
+        input: Entity<InputState>,
+        subscription: Subscription,
+    ) -> Self {
+        Self {
+            workspace_id,
+            input,
+            _subscription: subscription,
+        }
+    }
+
     pub(super) fn workspace_id(&self) -> WorkspaceId {
         self.workspace_id
     }
 
     pub(super) fn value(&self, cx: &App) -> String {
         self.input.read(cx).value().to_string()
+    }
+
+    pub(super) fn is_focused(&self, window: &Window, cx: &App) -> bool {
+        self.input.focus_handle(cx).is_focused(window)
     }
 }
 
@@ -91,8 +108,7 @@ impl KuraApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.clear_address_bar_editor(cx);
-        self.commit_workspace_rename(cx);
+        self.dismiss_inline_editor(FocusPolicy::KeepCurrent, window, cx);
         let Some(current_name) = self
             .workspaces()
             .workspace(id)
@@ -109,11 +125,8 @@ impl KuraApp {
         });
         let subscription = cx.subscribe_in(&input, window, Self::on_workspace_name_input_event);
 
-        self.workspace_editor = Some(WorkspaceNameEditor {
-            workspace_id: id,
-            input,
-            _subscription: subscription,
-        });
+        self.inputs
+            .set_workspace_editor(WorkspaceNameEditor::new(id, input, subscription));
         if let Some(ix) = self
             .workspaces()
             .workspaces()
@@ -125,13 +138,6 @@ impl KuraApp {
         cx.notify();
     }
 
-    fn cancel_workspace_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.workspace_editor.take().is_some() {
-            self.focus_file_table(window, cx);
-            cx.notify();
-        }
-    }
-
     fn on_workspace_name_input_event(
         &mut self,
         _input: &Entity<InputState>,
@@ -141,11 +147,10 @@ impl KuraApp {
     ) {
         match event {
             InputEvent::PressEnter { .. } => {
-                self.commit_workspace_rename(cx);
-                self.focus_file_table(window, cx);
+                self.commit_workspace_rename(FocusPolicy::RestoreFileTable, window, cx);
             }
             InputEvent::Blur => {
-                self.commit_workspace_rename(cx);
+                self.commit_workspace_rename(FocusPolicy::KeepCurrent, window, cx);
             }
             InputEvent::Change | InputEvent::Focus => {}
         }
@@ -161,8 +166,8 @@ impl KuraApp {
         let ws_id = ws.id();
 
         if let Some(editor) = self
-            .workspace_editor
-            .as_ref()
+            .inputs
+            .workspace_editor()
             .filter(|e| e.workspace_id == ws_id)
         {
             return div()
@@ -174,7 +179,12 @@ impl KuraApp {
                 .flex()
                 .items_center()
                 .on_action(cx.listener(|this, _: &Escape, window, cx| {
-                    this.cancel_workspace_rename(window, cx);
+                    this.cancel_inline_editor(
+                        InlineEditorKind::WorkspaceName,
+                        FocusPolicy::RestoreFileTable,
+                        window,
+                        cx,
+                    );
                 }))
                 .child(
                     Input::new(&editor.input)
@@ -227,9 +237,9 @@ impl KuraApp {
                     .on_mouse_down(MouseButton::Left, |_ev, _win, cx| {
                         cx.stop_propagation();
                     })
-                    .on_click(cx.listener(move |this, _ev, _win, cx| {
+                    .on_click(cx.listener(move |this, _ev, window, cx| {
                         cx.stop_propagation();
-                        this.delete_workspace(ws_id, cx);
+                        this.delete_workspace(ws_id, window, cx);
                     }))
                     .child(ui_icon(IconName::Close, Size::XSmall)),
             );
@@ -254,7 +264,7 @@ impl KuraApp {
                 if ev.click_count() == 2 {
                     this.start_workspace_rename(ws_id, window, cx);
                 } else {
-                    this.select_workspace(ws_id, cx);
+                    this.select_workspace(ws_id, window, cx);
                 }
             }))
             .child(
@@ -480,7 +490,7 @@ mod tests {
         vcx.update(|window, cx| {
             window.render_frame(cx);
             let app_ref = app.read(cx);
-            assert!(app_ref.workspace_editor.is_none());
+            assert!(app_ref.inputs.workspace_editor().is_none());
             assert_eq!(app_ref.workspaces().active_workspace().name(), "経理・書類");
             assert!(window.find_by_label("経理・書類").visible());
             let last_saved = saved_sessions
@@ -528,7 +538,7 @@ mod tests {
         });
         vcx.update(|window, cx| {
             window.render_frame(cx);
-            assert!(app.read(cx).workspace_editor.is_none());
+            assert!(app.read(cx).inputs.workspace_editor().is_none());
             assert_eq!(
                 app.read(cx).workspaces().workspace(ws1_id).unwrap().name(),
                 "Alpha"
@@ -547,7 +557,7 @@ mod tests {
         });
         vcx.update(|window, cx| {
             window.render_frame(cx);
-            assert!(app.read(cx).workspace_editor.is_none());
+            assert!(app.read(cx).inputs.workspace_editor().is_none());
             assert_eq!(
                 app.read(cx).workspaces().workspace(ws2_id).unwrap().name(),
                 "Beta"
@@ -747,7 +757,7 @@ mod tests {
             window.render_frame(cx);
             // Open dir_b in Docs workspace and bookmark it
             app1.update(cx, |app, cx| {
-                app.open_or_focus_path(dir_b.path().to_path_buf(), cx);
+                app.open_or_focus_path(dir_b.path().to_path_buf(), window, cx);
                 app.toggle_active_bookmark(cx);
             });
             window.render_frame(cx);

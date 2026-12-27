@@ -52,8 +52,8 @@ impl KuraApp {
                 rail_action_button("rail-toggle-all", cx)
                     .aria_label(toggle_all_label)
                     .test_support()
-                    .on_click(cx.listener(|this, _ev, _win, cx| {
-                        this.toggle_all_sidebar_sections(cx);
+                    .on_click(cx.listener(|this, _ev, window, cx| {
+                        this.toggle_all_sidebar_sections(window, cx);
                     }))
                     .child(ui_icon(collapse_all_icon(any_visible), Size::Medium)),
             )
@@ -68,8 +68,8 @@ impl KuraApp {
         rail_icon_button(section_rail_id(section), visible, cx)
             .aria_label(section_rail_aria_label(section, visible))
             .test_support()
-            .on_click(cx.listener(move |this, _ev, _win, cx| {
-                this.toggle_sidebar_section(section, cx);
+            .on_click(cx.listener(move |this, _ev, window, cx| {
+                this.toggle_sidebar_section(section, window, cx);
             }))
             .child(ui_icon(section_rail_icon(section), Size::Medium))
             .into_any_element()

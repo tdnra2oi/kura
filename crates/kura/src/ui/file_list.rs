@@ -320,7 +320,7 @@ impl TableDelegate for FileTableDelegate {
                                 armed_row.set(None);
                                 cx.stop_propagation();
                             })
-                            .on_click(move |ev, _win, cx| {
+                            .on_click(move |ev, window, cx| {
                                 // Plain `on_click` (not `cx.listener`) avoids leasing `TableState`
                                 // while `open_or_focus_path` updates `file_table`.
                                 cx.stop_propagation();
@@ -329,7 +329,7 @@ impl TableDelegate for FileTableDelegate {
                                 }
                                 if let Some(app) = app.as_ref().and_then(WeakEntity::upgrade) {
                                     app.update(cx, |app, cx| {
-                                        app.open_or_focus_path(entry_path.clone(), cx);
+                                        app.open_or_focus_path(entry_path.clone(), window, cx);
                                     });
                                 }
                             })
