@@ -1,6 +1,7 @@
 use super::app::KuraApp;
 use super::icons::{IconName, ui_icon};
 use super::theme::{pill_action_button, surface_colors};
+use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::table::{Column, DataTable, TableDelegate, TableState};
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, Size};
 use gpui_kit::prelude::*;
@@ -67,13 +68,29 @@ impl FileColumn {
     }
 }
 
+/// Loading lifecycle of the active directory displayed in [`FileTableDelegate`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum DirectoryLoadStatus {
+    /// Directory entries are up to date (may be empty).
+    Loaded,
+    /// A background directory read is in flight.
+    Loading {
+        /// Becomes `true` once the grace period elapses to avoid flashing on fast local reads.
+        show_indicator: bool,
+        /// `true` during in-place refresh (existing entries remain visible while reloading).
+        keep_existing: bool,
+    },
+    /// The latest directory read failed with a user-visible error message.
+    Error(String),
+}
+
 /// Table delegate backing Kura's file list via `gpui-kit`'s `DataTable`.
 pub(super) struct FileTableDelegate {
     columns: Vec<FileColumn>,
     all_entries: Vec<FileEntry>,
     filter_query: String,
     filtered_indices: Option<Vec<usize>>,
-    error_message: Option<String>,
+    load_status: DirectoryLoadStatus,
     app: Option<WeakEntity<KuraApp>>,
     /// Row index that received a fresh left mouse-down (`click_count == 1`) on
     /// the current directory listing (excluding inline `+Tab` button presses).
@@ -91,19 +108,79 @@ impl FileTableDelegate {
             all_entries: Vec::new(),
             filter_query: String::new(),
             filtered_indices: None,
-            error_message: None,
+            load_status: DirectoryLoadStatus::Loaded,
             app: Some(app),
             armed_row: Rc::new(Cell::new(None)),
         }
     }
 
-    /// Replaces the displayed directory entries and optional error message,
-    /// re-applying any active filename filter.
-    pub(super) fn set_data(&mut self, entries: Vec<FileEntry>, error_message: Option<String>) {
+    /// Transitions the table into a loading state.
+    ///
+    /// When `keep_existing` is `false` (folder navigation or tab switch), stale entries from
+    /// the previous folder are cleared immediately so they cannot be accidentally activated.
+    pub(super) fn begin_loading(&mut self, keep_existing: bool) {
+        if !keep_existing {
+            self.all_entries.clear();
+            self.filtered_indices = None;
+            self.armed_row.set(None);
+        }
+        self.load_status = DirectoryLoadStatus::Loading {
+            show_indicator: false,
+            keep_existing,
+        };
+    }
+
+    /// Reveals the visible loading indicator after the grace period elapses.
+    ///
+    /// Returns `true` if the state changed.
+    pub(super) fn show_loading_indicator(&mut self) -> bool {
+        if let DirectoryLoadStatus::Loading {
+            show_indicator,
+            keep_existing,
+        } = self.load_status
+            && !show_indicator
+        {
+            self.load_status = DirectoryLoadStatus::Loading {
+                show_indicator: true,
+                keep_existing,
+            };
+            return true;
+        }
+        false
+    }
+
+    /// Replaces the displayed directory entries on successful load, re-applying any active filter.
+    pub(super) fn set_loaded(&mut self, entries: Vec<FileEntry>) {
         self.all_entries = entries;
-        self.error_message = error_message;
+        self.load_status = DirectoryLoadStatus::Loaded;
         self.recompute_filter();
         self.armed_row.set(None);
+    }
+
+    /// Clears displayed entries and records a user-visible directory read error.
+    pub(super) fn set_error(&mut self, message: String) {
+        self.all_entries.clear();
+        self.load_status = DirectoryLoadStatus::Error(message);
+        self.recompute_filter();
+        self.armed_row.set(None);
+    }
+
+    /// Returns the current directory loading status.
+    pub(super) fn load_status(&self) -> &DirectoryLoadStatus {
+        &self.load_status
+    }
+
+    /// Returns `true` when the currently displayed entries belong to the active tab
+    /// (either fully loaded or retained during an in-place refresh) and are safe to snapshot.
+    pub(super) fn has_settled_entries(&self) -> bool {
+        matches!(
+            self.load_status,
+            DirectoryLoadStatus::Loaded
+                | DirectoryLoadStatus::Loading {
+                    keep_existing: true,
+                    ..
+                }
+        )
     }
 
     /// Updates the active filename filter query and recomputes visible row indices.
@@ -179,7 +256,7 @@ impl FileTableDelegate {
             all_entries: Vec::new(),
             filter_query: String::new(),
             filtered_indices: None,
-            error_message: None,
+            load_status: DirectoryLoadStatus::Loaded,
             app: None,
             armed_row: Rc::new(Cell::new(None)),
         }
@@ -187,7 +264,10 @@ impl FileTableDelegate {
 
     #[cfg(test)]
     pub(super) fn error_message(&self) -> Option<&str> {
-        self.error_message.as_deref()
+        match &self.load_status {
+            DirectoryLoadStatus::Error(err) => Some(err.as_str()),
+            DirectoryLoadStatus::Loaded | DirectoryLoadStatus::Loading { .. } => None,
+        }
     }
 }
 
@@ -398,58 +478,79 @@ impl TableDelegate for FileTableDelegate {
         cx: &mut Context<TableState<Self>>,
     ) -> impl IntoElement {
         let theme = cx.theme();
-        if let Some(err) = &self.error_message {
-            let error_fg = theme.red;
-            let error_bg = theme.red.opacity(0.12);
-            let error_border = theme.red.opacity(0.3);
-            div()
-                .id("file-list-error")
-                .test_support()
-                .m_4()
-                .p_3()
-                .rounded_md()
-                .bg(error_bg)
-                .border_1()
-                .border_color(error_border)
-                .text_sm()
-                .text_color(error_fg)
-                .child(err.clone())
-                .into_any_element()
-        } else if self.is_filtered() && !self.all_entries.is_empty() {
-            let query = self.filter_query.clone();
-            let app = self.app.clone();
-            div()
-                .id("file-list-no-matches")
+        match &self.load_status {
+            DirectoryLoadStatus::Error(err) => {
+                let error_fg = theme.red;
+                let error_bg = theme.red.opacity(0.12);
+                let error_border = theme.red.opacity(0.3);
+                div()
+                    .id("file-list-error")
+                    .test_support()
+                    .m_4()
+                    .p_3()
+                    .rounded_md()
+                    .bg(error_bg)
+                    .border_1()
+                    .border_color(error_border)
+                    .text_sm()
+                    .text_color(error_fg)
+                    .child(err.clone())
+                    .into_any_element()
+            }
+            DirectoryLoadStatus::Loading {
+                show_indicator: true,
+                ..
+            } => div()
+                .id("file-list-loading")
                 .test_support()
                 .p_6()
                 .flex()
                 .items_center()
-                .gap_3()
+                .gap_2()
                 .text_sm()
                 .text_color(theme.muted_foreground)
-                .child(format!("No matching items for \"{query}\"."))
-                .child(
-                    pill_action_button("file-list-clear-filter", theme.foreground, cx)
-                        .test_support()
-                        .on_click(move |_ev, window, cx| {
-                            if let Some(app) = app.as_ref().and_then(WeakEntity::upgrade) {
-                                app.update(cx, |app, cx| {
-                                    app.close_file_filter(window, cx);
-                                });
-                            }
-                        })
-                        .child("Clear filter"),
-                )
-                .into_any_element()
-        } else {
-            div()
+                .child(Spinner::new().small().color(theme.muted_foreground))
+                .child("Loading...")
+                .into_any_element(),
+            DirectoryLoadStatus::Loading {
+                show_indicator: false,
+                ..
+            } => div().into_any_element(),
+            DirectoryLoadStatus::Loaded if self.is_filtered() && !self.all_entries.is_empty() => {
+                let query = self.filter_query.clone();
+                let app = self.app.clone();
+                div()
+                    .id("file-list-no-matches")
+                    .test_support()
+                    .p_6()
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .text_sm()
+                    .text_color(theme.muted_foreground)
+                    .child(format!("No matching items for \"{query}\"."))
+                    .child(
+                        pill_action_button("file-list-clear-filter", theme.foreground, cx)
+                            .test_support()
+                            .on_click(move |_ev, window, cx| {
+                                if let Some(app) = app.as_ref().and_then(WeakEntity::upgrade) {
+                                    app.update(cx, |app, cx| {
+                                        app.close_file_filter(window, cx);
+                                    });
+                                }
+                            })
+                            .child("Clear filter"),
+                    )
+                    .into_any_element()
+            }
+            DirectoryLoadStatus::Loaded => div()
                 .id("file-list-empty")
                 .test_support()
                 .p_6()
                 .text_sm()
                 .text_color(theme.muted_foreground)
                 .child("This folder is empty.")
-                .into_any_element()
+                .into_any_element(),
         }
     }
 }

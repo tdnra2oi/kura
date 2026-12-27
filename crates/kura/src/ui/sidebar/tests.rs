@@ -1,7 +1,7 @@
 use super::{SECTION_HEADER_HEIGHT, SidebarHeightLimits, sidebar_height_limits};
 use crate::ui::test_helpers::{
-    open_test_app_with_session, open_test_app_with_session_and_size, open_test_app_with_workspace,
-    temp_fixture_dir, workspace_from_paths,
+    flush_async, open_test_app_with_session, open_test_app_with_session_and_size,
+    open_test_app_with_workspace, temp_fixture_dir, workspace_from_paths,
 };
 use gpui_kit::component::{Theme, ThemeMode};
 use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
@@ -27,8 +27,9 @@ fn bookmark_click_opens_new_tab_or_focuses_existing_without_overwriting_active_t
     vcx.update(|window, cx| {
         assert!(window.find(("bookmark-item", 0usize)).visible());
         window.click(("bookmark-item", 0usize), cx);
-        window.render_frame(cx);
-
+    });
+    flush_async(&mut vcx);
+    vcx.update(|_window, cx| {
         let app_ref = app.read(cx);
         assert_eq!(app_ref.workspaces().tab_count(), 2);
         assert!(paths_equal(

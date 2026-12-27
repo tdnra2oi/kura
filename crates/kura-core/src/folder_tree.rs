@@ -1,5 +1,4 @@
 use crate::path::{normalize_path, paths_equal};
-use std::fs;
 use std::path::{Component, Path, PathBuf};
 
 /// Lazy-loading state of a directory node in [`FolderTree`].
@@ -99,11 +98,104 @@ impl FolderTree {
         None
     }
 
-    /// Toggles expansion of `path`, reading its child directories lazily when needed.
+    /// Returns `Some(true)` if the node at `path` is already loaded, `Some(false)` if unloaded,
+    /// or `None` if `path` is not currently in the tree.
+    pub fn is_node_loaded(&self, path: &Path) -> Option<bool> {
+        let normalized = normalize_path(path);
+        find_node(&self.roots, &normalized).map(|node| node.load_state == LoadState::Loaded)
+    }
+
+    /// Returns `Some(true)` if the node at `path` is currently expanded, `Some(false)` if
+    /// collapsed, or `None` if `path` is not currently in the tree.
+    pub fn is_node_expanded(&self, path: &Path) -> Option<bool> {
+        let normalized = normalize_path(path);
+        find_node(&self.roots, &normalized).map(|node| node.expanded)
+    }
+
+    /// Updates the selected path highlight without reading disk or changing expansion state.
+    pub fn set_selected_path(&mut self, target: Option<&Path>) {
+        self.selected_path = target
+            .map(normalize_path)
+            .filter(|path| !path.as_os_str().is_empty());
+    }
+
+    /// Collects all currently expanded node paths in depth-first order.
+    pub fn expanded_paths(&self) -> Vec<PathBuf> {
+        let mut out = Vec::new();
+        for root in &self.roots {
+            collect_expanded_paths(root, &mut out);
+        }
+        out
+    }
+
+    /// Returns the strict ancestor paths along the root-to-`target` chain that must be read
+    /// from disk before [`Self::reveal_path_with`] can expose `target` without touching disk.
+    ///
+    /// An empty return value means all required ancestors are already loaded in memory.
+    pub fn paths_to_load_for_reveal(&self, target: &Path) -> Vec<PathBuf> {
+        let normalized = normalize_path(target);
+        if normalized.as_os_str().is_empty() {
+            return Vec::new();
+        }
+        let target_comps: Vec<Component<'_>> = normalized.components().collect();
+        let Some((root_ix, prefix_len)) = find_best_root_index(&self.roots, &target_comps) else {
+            return Vec::new();
+        };
+
+        let mut to_load = Vec::new();
+        let mut current_opt: Option<&FolderNode> = Some(&self.roots[root_ix]);
+        let mut current_path = self.roots[root_ix].path.clone();
+
+        for comp in &target_comps[prefix_len..] {
+            let next_path = normalize_path(&current_path.join(comp.as_os_str()));
+            if let Some(node) = current_opt {
+                if node.load_state == LoadState::Unloaded {
+                    to_load.push(current_path.clone());
+                    current_opt = None;
+                } else if let Some(child) = node
+                    .children
+                    .iter()
+                    .find(|child| paths_equal(&child.path, &next_path))
+                {
+                    current_opt = Some(child);
+                } else {
+                    // Loaded parent does not contain the expected next segment (e.g. externally
+                    // created folder); reload this parent and any deeper ancestors.
+                    to_load.push(current_path.clone());
+                    current_opt = None;
+                }
+            } else {
+                to_load.push(current_path.clone());
+            }
+            current_path = next_path;
+        }
+
+        to_load
+    }
+
+    /// Applies an asynchronously fetched subdirectory listing to the node at `path`.
     ///
     /// Returns `true` if visible tree state changed.
-    pub fn toggle_expand(&mut self, path: &Path) -> bool {
-        self.toggle_expand_with(path, &mut read_subdirectories)
+    pub fn apply_loaded_children(
+        &mut self,
+        path: &Path,
+        result: Result<Vec<PathBuf>, String>,
+        expand_if_non_empty: bool,
+    ) -> bool {
+        let normalized = normalize_path(path);
+        let Some(node) = find_node_mut(&mut self.roots, &normalized) else {
+            return false;
+        };
+        let was_unloaded = node.load_state == LoadState::Unloaded;
+        let was_expanded = node.expanded;
+        apply_children_result(node, false, result);
+        if expand_if_non_empty && !node.children.is_empty() {
+            node.expanded = true;
+            true
+        } else {
+            node.expanded = false;
+            was_unloaded || was_expanded
+        }
     }
 
     /// Toggles expansion of `path` using a caller-supplied directory reader.
@@ -120,13 +212,6 @@ impl FolderTree {
             return true;
         }
         expand_node(node, reader)
-    }
-
-    /// Expands `path`, reading its child directories lazily when needed.
-    ///
-    /// Returns `true` if visible tree state changed.
-    pub fn expand(&mut self, path: &Path) -> bool {
-        self.expand_with(path, &mut read_subdirectories)
     }
 
     /// Expands `path` using a caller-supplied directory reader.
@@ -162,14 +247,6 @@ impl FolderTree {
     /// Clears the active selection highlight without altering expansion state.
     pub fn clear_selection(&mut self) {
         self.selected_path = None;
-    }
-
-    /// Selects `target` and lazily expands its strict ancestors so it becomes visible.
-    ///
-    /// The target node's own expansion state is left unchanged. Returns `true` when `target`
-    /// resides under a known root and was located in the tree.
-    pub fn reveal_path(&mut self, target: &Path) -> bool {
-        self.reveal_path_with(target, &mut read_subdirectories)
     }
 
     /// Selects and reveals `target` using a caller-supplied directory reader.
@@ -220,11 +297,6 @@ impl FolderTree {
         true
     }
 
-    /// Reloads all currently expanded nodes and resets collapsed nodes to `Unloaded`.
-    pub fn refresh_expanded(&mut self) {
-        self.refresh_expanded_with(&mut read_subdirectories);
-    }
-
     /// Reloads all currently expanded nodes using a caller-supplied directory reader.
     pub fn refresh_expanded_with<F>(&mut self, reader: &mut F)
     where
@@ -234,34 +306,6 @@ impl FolderTree {
             refresh_node(root, reader);
         }
     }
-}
-
-/// Reads immediate subdirectories of `path`, excluding files and sorting case-insensitively.
-pub fn read_subdirectories(path: &Path) -> Result<Vec<PathBuf>, String> {
-    let read_dir = fs::read_dir(path)
-        .map_err(|err| format!("Failed to read '{}': {}", path.display(), err))?;
-
-    let mut dirs = Vec::new();
-    for item in read_dir {
-        let entry = match item {
-            Ok(entry) => entry,
-            Err(_) => continue,
-        };
-        let entry_path = entry.path();
-        let is_dir = match entry.file_type() {
-            Ok(file_type) if file_type.is_dir() => true,
-            Ok(file_type) if file_type.is_file() => false,
-            _ => fs::metadata(&entry_path)
-                .map(|m| m.is_dir())
-                .unwrap_or(false),
-        };
-        if is_dir {
-            dirs.push(normalize_path(&entry_path));
-        }
-    }
-
-    dirs.sort_by_cached_key(|dir| folder_node_label(dir).to_lowercase());
-    Ok(dirs)
 }
 
 impl FolderNode {
@@ -324,6 +368,18 @@ fn find_visible_index(node: &FolderNode, selected: &Path, cursor: &mut usize) ->
     None
 }
 
+fn find_node<'a>(nodes: &'a [FolderNode], target: &Path) -> Option<&'a FolderNode> {
+    for node in nodes {
+        if paths_equal(&node.path, target) {
+            return Some(node);
+        }
+        if let Some(found) = find_node(&node.children, target) {
+            return Some(found);
+        }
+    }
+    None
+}
+
 fn find_node_mut<'a>(nodes: &'a mut [FolderNode], target: &Path) -> Option<&'a mut FolderNode> {
     for node in nodes {
         if paths_equal(&node.path, target) {
@@ -334,6 +390,15 @@ fn find_node_mut<'a>(nodes: &'a mut [FolderNode], target: &Path) -> Option<&'a m
         }
     }
     None
+}
+
+fn collect_expanded_paths(node: &FolderNode, out: &mut Vec<PathBuf>) {
+    if node.expanded {
+        out.push(node.path.clone());
+        for child in &node.children {
+            collect_expanded_paths(child, out);
+        }
+    }
 }
 
 fn find_best_root_index(
@@ -377,13 +442,22 @@ fn load_node_children<F>(node: &mut FolderNode, preserve_existing: bool, reader:
 where
     F: FnMut(&Path) -> Result<Vec<PathBuf>, String>,
 {
+    let result = reader(&node.path);
+    apply_children_result(node, preserve_existing, result);
+}
+
+fn apply_children_result(
+    node: &mut FolderNode,
+    preserve_existing: bool,
+    result: Result<Vec<PathBuf>, String>,
+) {
     let mut existing = if preserve_existing {
         std::mem::take(&mut node.children)
     } else {
         Vec::new()
     };
 
-    match reader(&node.path) {
+    match result {
         Ok(raw_paths) => {
             let mut normalized_paths: Vec<PathBuf> = Vec::new();
             for raw in raw_paths {
@@ -442,7 +516,6 @@ where
 mod tests {
     use super::*;
     use std::collections::HashMap;
-    use tempfile::TempDir;
 
     fn mock_reader<'a>(
         map: &'a HashMap<PathBuf, Result<Vec<PathBuf>, String>>,
@@ -701,18 +774,48 @@ mod tests {
     }
 
     #[test]
-    fn read_subdirectories_excludes_files_and_sorts_case_insensitively() {
-        let temp = TempDir::new().expect("failed to create temp test dir");
-        fs::create_dir(temp.path().join("z_dir")).expect("create z_dir");
-        fs::create_dir(temp.path().join("B_dir")).expect("create B_dir");
-        fs::create_dir(temp.path().join("a_dir")).expect("create a_dir");
-        fs::write(temp.path().join("file.txt"), b"ignore me").expect("write file.txt");
+    fn pure_async_helpers_plan_reveal_ancestors_and_apply_loaded_children() {
+        let root = PathBuf::from("root");
+        let a = root.join("a");
+        let b = a.join("b");
+        let c = b.join("c");
 
-        let dirs = read_subdirectories(temp.path()).expect("read_subdirectories should succeed");
-        let names: Vec<String> = dirs.iter().map(|p| folder_node_label(p)).collect();
-        assert_eq!(names, vec!["a_dir", "B_dir", "z_dir"]);
+        let mut tree = FolderTree::new(vec![root.clone()]);
+        assert_eq!(tree.is_node_loaded(&root), Some(false));
+        assert_eq!(tree.is_node_expanded(&root), Some(false));
+        assert_eq!(tree.is_node_loaded(&a), None);
 
-        let missing = read_subdirectories(&temp.path().join("does_not_exist"));
-        assert!(missing.is_err());
+        // Unloaded root -> needs `root`, `root/a`, `root/a/b` to reveal `root/a/b/c`.
+        assert_eq!(
+            tree.paths_to_load_for_reveal(&c),
+            vec![root.clone(), a.clone(), b.clone()]
+        );
+
+        // Apply loaded children asynchronously for `root` and `a`.
+        assert!(tree.apply_loaded_children(&root, Ok(vec![a.clone()]), true));
+        assert_eq!(tree.is_node_loaded(&root), Some(true));
+        assert_eq!(tree.is_node_expanded(&root), Some(true));
+        assert_eq!(tree.expanded_paths(), vec![root.clone()]);
+
+        // Now `root` is loaded and contains `a`, so only `a` and `b` need loading.
+        assert_eq!(
+            tree.paths_to_load_for_reveal(&c),
+            vec![a.clone(), b.clone()]
+        );
+
+        // Apply loaded children for `a` and `b` -> `paths_to_load_for_reveal(&c)` becomes empty.
+        assert!(tree.apply_loaded_children(&a, Ok(vec![b.clone()]), true));
+        assert!(tree.apply_loaded_children(&b, Ok(vec![c.clone()]), false));
+        assert!(tree.paths_to_load_for_reveal(&c).is_empty());
+
+        // Externally added sibling under loaded `b` still marks `b` for reload.
+        let newly_created = b.join("new_dir");
+        assert_eq!(tree.paths_to_load_for_reveal(&newly_created), vec![b]);
+
+        // Unrooted path needs no loads.
+        assert!(
+            tree.paths_to_load_for_reveal(Path::new("other/dir"))
+                .is_empty()
+        );
     }
 }

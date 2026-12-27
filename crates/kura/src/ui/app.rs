@@ -1,6 +1,9 @@
+use super::dir_loader::{
+    DirectoryLoader, DirectoryReader, LOADING_INDICATOR_DELAY, default_directory_reader,
+};
 use super::file_list::{
-    FileTableDelegate, TabViewStateStore, apply_file_table_view_state,
-    capture_file_table_view_state,
+    DirectoryLoadStatus, FileTableDelegate, TabFileViewState, TabViewStateStore,
+    apply_file_table_view_state, capture_file_table_view_state,
 };
 use super::folder_tree::{FolderTreeEvent, FolderTreePanel};
 use super::icons::{IconName, ui_icon};
@@ -15,7 +18,7 @@ use gpui_kit::{
     App, AppContext, Context, Entity, FocusHandle, IntoElement, MouseButton, Render, ScrollHandle,
     Subscription, TestSupportExt as _, Window, div,
 };
-use kura_core::fs::{available_drives, read_directory};
+use kura_core::fs::available_drives;
 use kura_core::model::{FileEntry, TabId, WorkspaceId};
 use kura_core::quick_switcher::QuickSwitcherTarget;
 use kura_core::session::{SessionData, default_initial_path, load_session, save_session};
@@ -25,6 +28,12 @@ use std::path::{Path, PathBuf};
 
 type SessionSaver = Box<dyn Fn(&SessionData) -> Result<(), String>>;
 type FileOpener = Box<dyn Fn(&Path) -> std::io::Result<()>>;
+
+struct AppDependencies {
+    directory_reader: DirectoryReader,
+    session_saver: SessionSaver,
+    file_opener: FileOpener,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum FileListReloadMode {
@@ -75,6 +84,7 @@ pub struct KuraApp {
     pub(super) file_table: Entity<TableState<FileTableDelegate>>,
     pub(super) folder_tree: Entity<FolderTreePanel>,
     pub(super) drives: Vec<PathBuf>,
+    dir_loader: DirectoryLoader,
     error_banner: Option<AppError>,
     focus_handle: FocusHandle,
     session_saver: SessionSaver,
@@ -95,8 +105,11 @@ impl KuraApp {
             workspaces,
             sidebar,
             drives,
-            Box::new(save_session),
-            Box::new(|path| open::that(path)),
+            AppDependencies {
+                directory_reader: default_directory_reader(),
+                session_saver: Box::new(save_session),
+                file_opener: Box::new(|path| open::that(path)),
+            },
             window,
             cx,
         )
@@ -124,8 +137,11 @@ impl KuraApp {
             workspaces,
             SidebarState::default(),
             Vec::new(),
-            session_saver,
-            file_opener,
+            AppDependencies {
+                directory_reader: default_directory_reader(),
+                session_saver,
+                file_opener,
+            },
             window,
             cx,
         )
@@ -146,8 +162,32 @@ impl KuraApp {
             workspaces,
             sidebar,
             drives,
-            session_saver,
-            file_opener,
+            AppDependencies {
+                directory_reader: default_directory_reader(),
+                session_saver,
+                file_opener,
+            },
+            window,
+            cx,
+        )
+    }
+
+    #[cfg(test)]
+    pub(super) fn new_for_test_with_reader(
+        workspaces: WorkspaceManager,
+        directory_reader: DirectoryReader,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        Self::init_with(
+            workspaces,
+            SidebarState::default(),
+            Vec::new(),
+            AppDependencies {
+                directory_reader,
+                session_saver: Box::new(|_| Ok(())),
+                file_opener: Box::new(|_| Ok(())),
+            },
             window,
             cx,
         )
@@ -611,8 +651,32 @@ impl KuraApp {
     }
 
     fn save_tab_view_state(&mut self, tab_id: TabId, cx: &App) {
-        let state = capture_file_table_view_state(self.file_table.read(cx));
-        self.tab_view_states.save(tab_id, state);
+        let table = self.file_table.read(cx);
+        if table.delegate().has_settled_entries() {
+            let state = capture_file_table_view_state(table);
+            self.tab_view_states.save(tab_id, state);
+        } else {
+            // While a tab is still loading (or errored with empty entries), preserve any
+            // previously saved selection/scroll and only sync the live filter query.
+            let filter_query = table.delegate().filter_query().to_string();
+            if let Some(existing) = self.tab_view_states.get(tab_id).cloned() {
+                self.tab_view_states.save(
+                    tab_id,
+                    TabFileViewState {
+                        filter_query,
+                        ..existing
+                    },
+                );
+            } else if !filter_query.is_empty() {
+                self.tab_view_states.save(
+                    tab_id,
+                    TabFileViewState {
+                        filter_query,
+                        ..Default::default()
+                    },
+                );
+            }
+        }
     }
 
     fn reload_active_directory(
@@ -633,35 +697,34 @@ impl KuraApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let (active_tab_id, entries, error_message) = match self.workspaces.active_tab() {
-            None => {
-                tracing::warn!("Attempted to reload directory with no active tab");
-                (None, Vec::new(), Some("No active tab".to_string()))
+        let Some((tab_id, target_path)) = self
+            .workspaces
+            .active_tab()
+            .map(|tab| (tab.id, tab.current_path.clone()))
+        else {
+            tracing::warn!("Attempted to reload directory with no active tab");
+            self.dir_loader.cancel();
+            if mode != FileListReloadMode::RefreshInPlace {
+                self.sync_file_filter_for_reload("", window, cx);
             }
-            Some(tab) => match read_directory(&tab.current_path) {
-                Ok(entries) => {
-                    tracing::debug!(
-                        tab_id = tab.id.0,
-                        path = %tab.current_path.display(),
-                        entry_count = entries.len(),
-                        "Loaded directory"
-                    );
-                    (Some(tab.id), entries, None)
-                }
-                Err(err) => {
-                    tracing::warn!(tab_id = tab.id.0, error = %err, "Failed to read active directory");
-                    (Some(tab.id), Vec::new(), Some(err))
-                }
-            },
+            self.file_table.update(cx, |table, cx| {
+                table.delegate_mut().set_filter_query(String::new());
+                table.delegate_mut().set_error("No active tab".to_string());
+                apply_file_table_view_state(table, None, cx);
+            });
+            self.scroll_active_tab_into_view();
+            return;
         };
 
         let target_state = match mode {
             FileListReloadMode::Reset => None,
-            FileListReloadMode::RestoreTab => {
-                active_tab_id.and_then(|id| self.tab_view_states.get(id).cloned())
-            }
+            FileListReloadMode::RestoreTab => self.tab_view_states.get(tab_id).cloned(),
             FileListReloadMode::RefreshInPlace => {
-                Some(capture_file_table_view_state(self.file_table.read(cx)))
+                if self.file_table.read(cx).delegate().has_settled_entries() {
+                    Some(capture_file_table_view_state(self.file_table.read(cx)))
+                } else {
+                    self.tab_view_states.get(tab_id).cloned()
+                }
             }
         };
 
@@ -683,12 +746,78 @@ impl KuraApp {
             self.sync_file_filter_for_reload(&next_filter_query, window, cx);
         }
 
+        let keep_existing = mode == FileListReloadMode::RefreshInPlace;
         self.file_table.update(cx, |table, cx| {
             table.delegate_mut().set_filter_query(next_filter_query);
-            table.delegate_mut().set_data(entries, error_message);
-            apply_file_table_view_state(table, target_state.as_ref(), cx);
+            table.delegate_mut().begin_loading(keep_existing);
+            if !keep_existing {
+                apply_file_table_view_state(table, None, cx);
+            }
         });
         self.scroll_active_tab_into_view();
+
+        let generation = self.dir_loader.begin_load();
+        let read_fut = self
+            .dir_loader
+            .read(target_path.clone(), cx.background_executor().clone());
+
+        let indicator_task = cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(LOADING_INDICATOR_DELAY)
+                .await;
+            if let Err(err) = this.update(cx, |app, cx| {
+                if !app.dir_loader.is_current(generation) {
+                    return;
+                }
+                let changed = app.file_table.update(cx, |table, _cx| {
+                    table.delegate_mut().show_loading_indicator()
+                });
+                if changed {
+                    cx.notify();
+                }
+            }) {
+                tracing::trace!(error = %err, "KuraApp dropped before loading indicator timer elapsed");
+            }
+        });
+
+        let load_task = cx.spawn(async move |this, cx| {
+            let result = read_fut.await;
+            if let Err(err) = this.update(cx, |app, cx| {
+                if !app.dir_loader.finish(generation) {
+                    return;
+                }
+                match result {
+                    Ok(entries) => {
+                        tracing::debug!(
+                            tab_id = tab_id.0,
+                            path = %target_path.display(),
+                            entry_count = entries.len(),
+                            "Loaded directory"
+                        );
+                        app.file_table.update(cx, |table, cx| {
+                            table.delegate_mut().set_loaded(entries);
+                            apply_file_table_view_state(table, target_state.as_ref(), cx);
+                        });
+                    }
+                    Err(err) => {
+                        tracing::warn!(
+                            tab_id = tab_id.0,
+                            error = %err,
+                            "Failed to read active directory"
+                        );
+                        app.file_table.update(cx, |table, cx| {
+                            table.delegate_mut().set_error(err);
+                            apply_file_table_view_state(table, None, cx);
+                        });
+                    }
+                }
+                cx.notify();
+            }) {
+                tracing::trace!(error = %err, "KuraApp dropped before directory load completed");
+            }
+        });
+
+        self.dir_loader.set_tasks(load_task, indicator_task);
     }
 
     fn current_session(&self) -> SessionData {
@@ -701,8 +830,7 @@ impl KuraApp {
         workspaces: WorkspaceManager,
         sidebar: SidebarState,
         drives: Vec<PathBuf>,
-        session_saver: SessionSaver,
-        file_opener: FileOpener,
+        deps: AppDependencies,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -742,10 +870,11 @@ impl KuraApp {
             file_table,
             folder_tree,
             drives,
+            dir_loader: DirectoryLoader::new(deps.directory_reader),
             error_banner: None,
             focus_handle: cx.focus_handle().tab_stop(false),
-            session_saver,
-            file_opener,
+            session_saver: deps.session_saver,
+            file_opener: deps.file_opener,
             _appearance_subscription: appearance_subscription,
             _file_table_subscription: file_table_subscription,
             _folder_tree_subscription: folder_tree_subscription,
@@ -904,19 +1033,50 @@ impl KuraApp {
             .active_tab()
             .map(|t| t.current_path.display().to_string())
             .unwrap_or_default();
-        let (visible_count, total_count, is_filtered) = {
+        let (visible_count, total_count, is_filtered, load_status) = {
             let table = self.file_table.read(cx);
             let delegate = table.delegate();
             (
                 delegate.entries_len(),
                 delegate.total_entries_len(),
                 delegate.is_filtered(),
+                delegate.load_status().clone(),
             )
         };
-        let count_label = if is_filtered {
-            format!("{visible_count} / {total_count} items")
-        } else {
-            format!("{total_count} items")
+        let status_right = match load_status {
+            DirectoryLoadStatus::Loading {
+                show_indicator: true,
+                keep_existing: true,
+            } => div()
+                .id("status-bar-loading")
+                .test_support()
+                .child("Refreshing...")
+                .into_any_element(),
+            DirectoryLoadStatus::Loading {
+                show_indicator: true,
+                keep_existing: false,
+            } => div()
+                .id("status-bar-loading")
+                .test_support()
+                .child("Loading...")
+                .into_any_element(),
+            DirectoryLoadStatus::Loading {
+                show_indicator: false,
+                keep_existing: false,
+            }
+            | DirectoryLoadStatus::Error(_) => div().into_any_element(),
+            DirectoryLoadStatus::Loaded
+            | DirectoryLoadStatus::Loading {
+                show_indicator: false,
+                keep_existing: true,
+            } => {
+                let count_label = if is_filtered {
+                    format!("{visible_count} / {total_count} items")
+                } else {
+                    format!("{total_count} items")
+                };
+                div().child(count_label).into_any_element()
+            }
         };
 
         div()
@@ -931,7 +1091,7 @@ impl KuraApp {
             .text_xs()
             .text_color(theme.muted_foreground)
             .child(div().flex_1().min_w_0().truncate().child(active_path))
-            .child(div().child(count_label))
+            .child(status_right)
     }
 }
 

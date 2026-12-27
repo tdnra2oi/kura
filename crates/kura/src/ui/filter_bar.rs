@@ -289,8 +289,8 @@ impl KuraApp {
 #[cfg(test)]
 mod tests {
     use crate::ui::test_helpers::{
-        open_test_app, open_test_app_with_session, open_test_app_with_workspace, temp_fixture_dir,
-        workspace_from_paths,
+        flush_async, open_test_app, open_test_app_with_session, open_test_app_with_workspace,
+        temp_fixture_dir, workspace_from_paths,
     };
     use gpui_kit::component::{Theme, ThemeMode};
     use gpui_kit::test::TestWindowExt as _;
@@ -433,7 +433,9 @@ mod tests {
 
             // Truly empty folder still shows "file-list-empty".
             window.press("ctrl-tab", cx);
-            window.render_frame(cx);
+        });
+        flush_async(&mut vcx);
+        vcx.update(|window, _cx| {
             assert!(window.find("file-list-empty").visible());
             assert!(window.try_find("file-list-no-matches").is_none());
             assert!(opened_files.borrow().is_empty());
@@ -492,7 +494,9 @@ mod tests {
         vcx.update(|window, cx| {
             window.render_frame(cx);
             window.press("enter", cx);
-            window.render_frame(cx);
+        });
+        flush_async(&mut vcx);
+        vcx.update(|window, cx| {
             assert!(paths_equal(
                 &app.read(cx)
                     .workspaces()
@@ -564,7 +568,9 @@ mod tests {
             fs::write(dir_ws1_a.path().join("invoice_jan.pdf"), b"new").expect("write invoice_jan");
             fs::write(dir_ws1_a.path().join("other.log"), b"other").expect("write other");
             window.click("toolbar-refresh", cx);
-            window.render_frame(cx);
+        });
+        flush_async(&mut vcx);
+        vcx.update(|window, cx| {
             assert!(window.find("file-filter-bar").visible());
             assert_eq!(app.read(cx).file_table.read(cx).delegate().entries_len(), 2);
             assert_eq!(
@@ -578,13 +584,17 @@ mod tests {
 
             // Switch to WS1 Tab B -> Tab B has no filter, so filter bar hides.
             window.press("ctrl-tab", cx);
-            window.render_frame(cx);
+        });
+        flush_async(&mut vcx);
+        vcx.update(|window, cx| {
             assert!(window.try_find("file-filter-bar").is_none());
             assert_eq!(app.read(cx).file_table.read(cx).delegate().entries_len(), 1);
 
             // Switch back to WS1 Tab A -> filter bar and "invoice" query are restored.
             window.press("ctrl-shift-tab", cx);
-            window.render_frame(cx);
+        });
+        flush_async(&mut vcx);
+        vcx.update(|window, cx| {
             assert!(window.find("file-filter-bar").visible());
             assert_eq!(
                 app.read(cx)
@@ -598,13 +608,17 @@ mod tests {
 
             // Switch to WS2 -> WS2 has no filter.
             window.click(("workspace-item", ws2_id.0), cx);
-            window.render_frame(cx);
+        });
+        flush_async(&mut vcx);
+        vcx.update(|window, cx| {
             assert!(window.try_find("file-filter-bar").is_none());
             assert_eq!(app.read(cx).file_table.read(cx).delegate().entries_len(), 1);
 
             // Switch back to WS1 -> WS1 Tab A's "invoice" filter is still restored!
             window.click(("workspace-item", ws1_id.0), cx);
-            window.render_frame(cx);
+        });
+        flush_async(&mut vcx);
+        vcx.update(|window, cx| {
             assert!(window.find("file-filter-bar").visible());
             assert_eq!(
                 app.read(cx)
@@ -682,7 +696,9 @@ mod tests {
             // Press Ctrl+Tab directly from the focused filter input -> switches to Tab B
             // and restores keyboard focus to file_table so Down and Ctrl+Shift+Tab work immediately.
             window.press("ctrl-tab", cx);
-            window.render_frame(cx);
+        });
+        flush_async(&mut vcx);
+        vcx.update(|window, cx| {
             assert!(window.try_find("file-filter-bar").is_none());
             assert!(app.read(cx).file_table.focus_handle(cx).is_focused(window));
 
@@ -690,7 +706,9 @@ mod tests {
             assert_eq!(app.read(cx).file_table.read(cx).selected_row(), Some(0));
 
             window.press("ctrl-shift-tab", cx);
-            window.render_frame(cx);
+        });
+        flush_async(&mut vcx);
+        vcx.update(|window, cx| {
             assert!(window.find("file-filter-bar").visible());
             assert_eq!(app.read(cx).file_table.read(cx).delegate().entries_len(), 1);
             assert!(app.read(cx).file_table.focus_handle(cx).is_focused(window));
@@ -701,13 +719,17 @@ mod tests {
             assert!(app.read(cx).inputs.is_file_filter_focused(window, cx));
 
             window.press("ctrl-t", cx);
-            window.render_frame(cx);
+        });
+        flush_async(&mut vcx);
+        vcx.update(|window, cx| {
             assert_eq!(app.read(cx).workspaces().tab_count(), 3);
             assert!(window.try_find("file-filter-bar").is_none());
             assert!(app.read(cx).file_table.focus_handle(cx).is_focused(window));
 
             window.press("ctrl-w", cx);
-            window.render_frame(cx);
+        });
+        flush_async(&mut vcx);
+        vcx.update(|_window, cx| {
             assert_eq!(app.read(cx).workspaces().tab_count(), 2);
             assert!(opened_files.borrow().is_empty());
         });

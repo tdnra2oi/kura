@@ -329,7 +329,9 @@ impl KuraApp {
 
 #[cfg(test)]
 mod tests {
-    use crate::ui::test_helpers::{open_test_app, open_test_app_with_session, temp_fixture_dir};
+    use crate::ui::test_helpers::{
+        flush_async, open_test_app, open_test_app_with_session, temp_fixture_dir,
+    };
     use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{Focusable as _, TestAppContext};
     use kura_core::path::display_name_for_path;
@@ -493,7 +495,9 @@ mod tests {
 
             // Click Tab B -> filter clears and keyboard navigation resumes immediately via Down.
             window.click(("tab-item", tab_b_id.0), cx);
-            window.render_frame(cx);
+        });
+        flush_async(&mut vcx);
+        vcx.update(|window, cx| {
             assert!(app.read(cx).inputs.file_filter().is_none());
             window.press("down", cx);
             assert!(app.read(cx).file_table.focus_handle(cx).is_focused(window));
@@ -520,7 +524,9 @@ mod tests {
             assert!(app.read(cx).inputs.is_file_filter_focused(window, cx));
 
             window.click(("workspace-item", ws2_id.0), cx);
-            window.render_frame(cx);
+        });
+        flush_async(&mut vcx);
+        vcx.update(|window, cx| {
             assert!(app.read(cx).inputs.file_filter().is_none());
             window.press("down", cx);
             assert!(app.read(cx).file_table.focus_handle(cx).is_focused(window));

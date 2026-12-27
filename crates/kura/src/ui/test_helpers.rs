@@ -1,4 +1,5 @@
 use super::app::KuraApp;
+use super::dir_loader::DirectoryReader;
 use gpui_kit::base::Root;
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{
@@ -45,6 +46,34 @@ pub(super) fn workspace_from_paths(bookmarks: &[&Path], tabs: &[&Path]) -> Works
     })
 }
 
+/// Flushes all ready background/foreground async tasks and renders one frame.
+pub(super) fn flush_async(vcx: &mut VisualTestContext) {
+    vcx.run_until_parked();
+    vcx.update(|window, cx| window.render_frame(cx));
+}
+
+pub(super) fn open_test_app_with_reader(
+    cx: &mut TestAppContext,
+    paths: &[&Path],
+    directory_reader: DirectoryReader,
+) -> (Entity<KuraApp>, VisualTestContext) {
+    cx.update(gpui_kit::init);
+    let workspaces = workspace_from_paths(&[], paths);
+    let app_slot: Rc<RefCell<Option<Entity<KuraApp>>>> = Rc::new(RefCell::new(None));
+    let app_slot_for_closure = Rc::clone(&app_slot);
+
+    let window = cx.open_window(size(px(1180.0), px(760.0)), move |window, cx| {
+        let view = cx
+            .new(|cx| KuraApp::new_for_test_with_reader(workspaces, directory_reader, window, cx));
+        *app_slot_for_closure.borrow_mut() = Some(view.clone());
+        Root::new(view, window, cx)
+    });
+    let view = app_slot.borrow_mut().take().expect("missing KuraApp view");
+    let mut visual_cx = VisualTestContext::from_window(window.into(), cx);
+    visual_cx.update(|window, cx| window.render_frame(cx));
+    (view, visual_cx)
+}
+
 pub(super) fn open_test_app(
     cx: &mut TestAppContext,
     paths: &[&Path],
@@ -88,7 +117,7 @@ pub(super) fn open_test_app_with_options(
     });
     let view = app_slot.borrow_mut().take().expect("missing KuraApp view");
     let mut visual_cx = VisualTestContext::from_window(window.into(), cx);
-    visual_cx.update(|window, cx| window.render_frame(cx));
+    flush_async(&mut visual_cx);
     (view, opened_files, visual_cx)
 }
 
@@ -134,7 +163,7 @@ pub(super) fn open_test_app_with_workspace(
     });
     let view = app_slot.borrow_mut().take().expect("missing KuraApp view");
     let mut visual_cx = VisualTestContext::from_window(window.into(), cx);
-    visual_cx.update(|window, cx| window.render_frame(cx));
+    flush_async(&mut visual_cx);
     (view, saved_sessions, opened_files, visual_cx)
 }
 
@@ -194,6 +223,6 @@ pub(super) fn open_test_app_with_session_and_size(
     });
     let view = app_slot.borrow_mut().take().expect("missing KuraApp view");
     let mut visual_cx = VisualTestContext::from_window(window.into(), cx);
-    visual_cx.update(|window, cx| window.render_frame(cx));
+    flush_async(&mut visual_cx);
     (view, saved_sessions, opened_files, visual_cx)
 }

@@ -292,7 +292,7 @@ impl KuraApp {
 
 #[cfg(test)]
 mod tests {
-    use crate::ui::test_helpers::{open_test_app_with_session, temp_fixture_dir};
+    use crate::ui::test_helpers::{flush_async, open_test_app_with_session, temp_fixture_dir};
     use gpui_kit::TestAppContext;
     use gpui_kit::component::{Theme, ThemeMode};
     use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
@@ -374,15 +374,16 @@ mod tests {
         vcx.update(|window, cx| {
             window.double_click(("file-row", 0usize), cx);
         });
+        flush_async(&mut vcx);
         vcx.update(|window, cx| {
-            window.render_frame(cx);
             window.double_click(("file-row", 0usize), cx);
         });
+        flush_async(&mut vcx);
         vcx.update(|window, cx| {
-            window.render_frame(cx);
             window.click("nav-back", cx);
-            window.render_frame(cx);
-
+        });
+        flush_async(&mut vcx);
+        vcx.update(|window, cx| {
             let app_ref = app.read(cx);
             let active = app_ref.workspaces().active_tab().expect("ws1 active tab");
             assert!(paths_equal(&active.current_path, &dir_a_sub));
@@ -391,8 +392,9 @@ mod tests {
 
             // Switch to Workspace 2 -> bookmarks, tabs, and file list swap immediately
             window.click(("workspace-item", ws2_id.0), cx);
-            window.render_frame(cx);
-
+        });
+        flush_async(&mut vcx);
+        vcx.update(|window, cx| {
             let app_ref = app.read(cx);
             assert_eq!(app_ref.workspaces().active_workspace_id(), ws2_id);
             assert_eq!(app_ref.workspaces().bookmarks().len(), 1);
@@ -423,8 +425,9 @@ mod tests {
 
             // Switch back to Workspace 1 -> previous path and Back/Forward history remain intact
             window.click(("workspace-item", ws1_id.0), cx);
-            window.render_frame(cx);
-
+        });
+        flush_async(&mut vcx);
+        vcx.update(|_window, cx| {
             let app_ref = app.read(cx);
             assert_eq!(app_ref.workspaces().active_workspace_id(), ws1_id);
             let restored = app_ref.workspaces().active_tab().expect("ws1 restored tab");
@@ -642,7 +645,9 @@ mod tests {
 
             // Delete active ws3 -> switches to ws2 and reloads its directory
             window.click(("workspace-delete", ws3_id.0), cx);
-            window.render_frame(cx);
+        });
+        flush_async(&mut vcx);
+        vcx.update(|window, cx| {
             let app_ref = app.read(cx);
             assert_eq!(app_ref.workspaces().workspace_count(), 1);
             assert_eq!(app_ref.workspaces().active_workspace_id(), ws2_id);

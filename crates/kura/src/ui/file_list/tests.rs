@@ -4,7 +4,7 @@ use super::{
 };
 use crate::ui::app::KuraApp;
 use crate::ui::test_helpers::{
-    open_test_app, open_test_app_with_options, open_test_app_with_session,
+    flush_async, open_test_app, open_test_app_with_options, open_test_app_with_session,
     open_test_app_with_session_and_size, temp_fixture_dir,
 };
 use gpui_kit::component::table::TableDelegate as _;
@@ -54,7 +54,7 @@ fn delegate_updates_entries_and_error_state() {
         size: 42,
         modified: None,
     };
-    delegate.set_data(vec![entry], None);
+    delegate.set_loaded(vec![entry]);
     assert_eq!(delegate.entries_len(), 1);
     assert_eq!(
         delegate.entry(0).map(|e| e.name.as_str()),
@@ -62,7 +62,7 @@ fn delegate_updates_entries_and_error_state() {
     );
     assert!(delegate.entry(1).is_none());
 
-    delegate.set_data(Vec::new(), Some("Access denied".to_string()));
+    delegate.set_error("Access denied".to_string());
     assert_eq!(delegate.entries_len(), 0);
     assert_eq!(delegate.error_message(), Some("Access denied"));
 }
@@ -70,25 +70,22 @@ fn delegate_updates_entries_and_error_state() {
 #[test]
 fn delegate_find_row_by_path_matches_normalized_paths() {
     let mut delegate = FileTableDelegate::new_detached();
-    delegate.set_data(
-        vec![
-            FileEntry {
-                name: "alpha".to_string(),
-                path: PathBuf::from("fixtures/alpha"),
-                is_dir: true,
-                size: 0,
-                modified: None,
-            },
-            FileEntry {
-                name: "notes.txt".to_string(),
-                path: PathBuf::from("fixtures/notes.txt"),
-                is_dir: false,
-                size: 42,
-                modified: None,
-            },
-        ],
-        None,
-    );
+    delegate.set_loaded(vec![
+        FileEntry {
+            name: "alpha".to_string(),
+            path: PathBuf::from("fixtures/alpha"),
+            is_dir: true,
+            size: 0,
+            modified: None,
+        },
+        FileEntry {
+            name: "notes.txt".to_string(),
+            path: PathBuf::from("fixtures/notes.txt"),
+            is_dir: false,
+            size: 42,
+            modified: None,
+        },
+    ]);
 
     assert_eq!(
         delegate.find_row_by_path(Path::new("fixtures/./notes.txt")),
@@ -132,7 +129,7 @@ fn delegate_filters_entries_and_reapplies_filter_on_data_reload() {
             modified: None,
         },
     ];
-    delegate.set_data(entries, None);
+    delegate.set_loaded(entries);
     assert_eq!(delegate.entries_len(), 3);
     assert_eq!(delegate.total_entries_len(), 3);
     assert!(!delegate.is_filtered());
@@ -157,25 +154,22 @@ fn delegate_filters_entries_and_reapplies_filter_on_data_reload() {
     assert_eq!(delegate.find_row_by_path(Path::new("fixtures/Docs")), None);
 
     // Reloading data preserves and re-applies the active filter query.
-    delegate.set_data(
-        vec![
-            FileEntry {
-                name: "release.zip".to_string(),
-                path: PathBuf::from("fixtures/release.zip"),
-                is_dir: false,
-                size: 50,
-                modified: None,
-            },
-            FileEntry {
-                name: "notes.txt".to_string(),
-                path: PathBuf::from("fixtures/notes.txt"),
-                is_dir: false,
-                size: 5,
-                modified: None,
-            },
-        ],
-        None,
-    );
+    delegate.set_loaded(vec![
+        FileEntry {
+            name: "release.zip".to_string(),
+            path: PathBuf::from("fixtures/release.zip"),
+            is_dir: false,
+            size: 50,
+            modified: None,
+        },
+        FileEntry {
+            name: "notes.txt".to_string(),
+            path: PathBuf::from("fixtures/notes.txt"),
+            is_dir: false,
+            size: 5,
+            modified: None,
+        },
+    ]);
     assert_eq!(delegate.total_entries_len(), 2);
     assert_eq!(delegate.entries_len(), 1);
     assert_eq!(
@@ -323,9 +317,8 @@ fn double_click_navigates_into_directory_and_opens_file_via_opener(cx: &mut Test
         // Double-click directory row 0 -> emits `TableEvent::DoubleClickedRow(0)`.
         window.double_click(("file-row", 0usize), cx);
     });
-    vcx.update(|window, cx| {
-        window.render_frame(cx);
-
+    flush_async(&mut vcx);
+    vcx.update(|_window, cx| {
         let active_path = app
             .read(cx)
             .workspaces()
@@ -368,9 +361,8 @@ fn open_tab_button_opens_new_tab_without_reentrancy_or_row_navigation(cx: &mut T
         assert_eq!(app.read(cx).workspaces().tab_count(), 1);
         window.click(("row-open-tab", 0usize), cx);
     });
-    vcx.update(|window, cx| {
-        window.render_frame(cx);
-
+    flush_async(&mut vcx);
+    vcx.update(|_window, cx| {
         let app_ref = app.read(cx);
         assert_eq!(app_ref.workspaces().tab_count(), 2);
         assert!(opened_files.borrow().is_empty());
@@ -410,12 +402,13 @@ fn open_tab_button_opens_new_tab_without_reentrancy_or_row_navigation(cx: &mut T
         app.update(cx, |app, cx| {
             app.select_tab(original_tab_id, window, cx);
         });
-        window.render_frame(cx);
+    });
+    flush_async(&mut vcx);
+    vcx.update(|window, cx| {
         window.click(("row-open-tab", 0usize), cx);
     });
-    vcx.update(|window, cx| {
-        window.render_frame(cx);
-
+    flush_async(&mut vcx);
+    vcx.update(|_window, cx| {
         let app_ref = app.read(cx);
         assert_eq!(app_ref.workspaces().tab_count(), 2);
         assert!(opened_files.borrow().is_empty());
@@ -456,8 +449,9 @@ fn renders_empty_and_error_states_while_keeping_table_mounted(cx: &mut TestAppCo
         app.update(cx, |app, cx| {
             app.select_tab(missing_tab_id, window, cx);
         });
-        window.render_frame(cx);
-
+    });
+    flush_async(&mut vcx);
+    vcx.update(|window, cx| {
         assert!(window.find("table").visible());
         assert!(window.find("file-list-error").visible());
         assert!(window.try_find("file-list-empty").is_none());
@@ -500,8 +494,9 @@ fn switching_tabs_syncs_entries_and_clears_stale_selection(cx: &mut TestAppConte
         app.update(cx, |app, cx| {
             app.select_tab(tab_b_id, window, cx);
         });
-        window.render_frame(cx);
-
+    });
+    flush_async(&mut vcx);
+    vcx.update(|window, cx| {
         let table = app.read(cx).file_table.read(cx);
         assert_eq!(table.selected_row(), None);
         assert_eq!(table.delegate().entries_len(), 1);
@@ -534,8 +529,9 @@ fn refresh_syncs_filesystem_changes_and_recovers_from_error(cx: &mut TestAppCont
 
     vcx.update(|window, cx| {
         app.update(cx, |app, cx| app.refresh_active_directory(window, cx));
-        window.render_frame(cx);
-
+    });
+    flush_async(&mut vcx);
+    vcx.update(|_window, cx| {
         let table = app.read(cx).file_table.read(cx);
         assert_eq!(table.selected_row(), None);
         assert_eq!(table.delegate().entries_len(), 1);
@@ -558,15 +554,18 @@ fn refresh_syncs_filesystem_changes_and_recovers_from_error(cx: &mut TestAppCont
         app.update(cx, |app, cx| {
             app.select_tab(missing_tab_id, window, cx);
         });
-        window.render_frame(cx);
+    });
+    flush_async(&mut vcx);
+    vcx.update(|window, _cx| {
         assert!(window.find("file-list-error").visible());
     });
 
     fs::create_dir(&missing_dir).expect("create previously missing dir");
     vcx.update(|window, cx| {
         app.update(cx, |app, cx| app.refresh_active_directory(window, cx));
-        window.render_frame(cx);
-
+    });
+    flush_async(&mut vcx);
+    vcx.update(|window, cx| {
         assert!(window.try_find("file-list-error").is_none());
         assert!(window.find("file-list-empty").visible());
         assert_eq!(
@@ -665,9 +664,8 @@ fn double_clicking_open_tab_does_not_activate_destination_file_or_mutate_origin_
         assert_eq!(app.read(cx).workspaces().tab_count(), 1);
         window.double_click(("row-open-tab", 0usize), cx);
     });
-    vcx.update(|window, cx| {
-        window.render_frame(cx);
-
+    flush_async(&mut vcx);
+    vcx.update(|_window, cx| {
         let app_ref = app.read(cx);
         assert_eq!(app_ref.workspaces().tab_count(), 2);
         assert!(
@@ -708,12 +706,13 @@ fn double_clicking_open_tab_does_not_activate_destination_file_or_mutate_origin_
         app.update(cx, |app, cx| {
             app.select_tab(original_tab_id, window, cx);
         });
-        window.render_frame(cx);
+    });
+    flush_async(&mut vcx);
+    vcx.update(|window, cx| {
         window.double_click(("row-open-tab", 0usize), cx);
     });
-    vcx.update(|window, cx| {
-        window.render_frame(cx);
-
+    flush_async(&mut vcx);
+    vcx.update(|_window, cx| {
         let app_ref = app.read(cx);
         assert_eq!(app_ref.workspaces().tab_count(), 2);
         assert!(opened_files.borrow().is_empty());
@@ -754,9 +753,8 @@ fn double_clicking_open_tab_does_not_advance_into_destination_subfolder(cx: &mut
         assert_eq!(app.read(cx).workspaces().tab_count(), 1);
         window.double_click(("row-open-tab", 0usize), cx);
     });
-    vcx.update(|window, cx| {
-        window.render_frame(cx);
-
+    flush_async(&mut vcx);
+    vcx.update(|_window, cx| {
         let app_ref = app.read(cx);
         assert_eq!(app_ref.workspaces().tab_count(), 2);
         assert!(opened_files.borrow().is_empty());
@@ -793,9 +791,13 @@ fn double_clicking_open_tab_does_not_advance_into_destination_subfolder(cx: &mut
         app.update(cx, |app, cx| {
             app.select_tab(original_tab_id, window, cx);
         });
-        window.render_frame(cx);
-
+    });
+    flush_async(&mut vcx);
+    vcx.update(|window, cx| {
         window.click(("row-open-tab", 0usize), cx);
+    });
+    flush_async(&mut vcx);
+    vcx.update(|window, cx| {
         let row_pos = window.find(("file-row", 0usize)).bounds().center();
         window.dispatch_event(
             MouseMoveEvent {
@@ -831,9 +833,8 @@ fn double_clicking_open_tab_does_not_advance_into_destination_subfolder(cx: &mut
         );
         window.render_frame(cx);
     });
-    vcx.update(|window, cx| {
-        window.render_frame(cx);
-
+    flush_async(&mut vcx);
+    vcx.update(|_window, cx| {
         let app_ref = app.read(cx);
         assert_eq!(app_ref.workspaces().tab_count(), 2);
         assert!(opened_files.borrow().is_empty());
@@ -943,7 +944,9 @@ fn folder_navigation_resets_scroll_position_including_empty_and_error(cx: &mut T
         app.update(cx, |app, cx| {
             app.navigate_active(sub_dir.clone(), window, cx)
         });
-        window.render_frame(cx);
+    });
+    flush_async(&mut vcx);
+    vcx.update(|window, cx| {
         assert_eq!(file_table_vertical_offset_y(&app, cx), px(0.0));
         assert_eq!(file_table_horizontal_offset_x(&app, cx), px(0.0));
         assert!(window.find(("file-row", 0usize)).visible());
@@ -952,7 +955,9 @@ fn folder_navigation_resets_scroll_position_including_empty_and_error(cx: &mut T
         scroll_file_table(&app, px(-600.0), px(-200.0), window, cx);
         assert!(file_table_vertical_offset_y(&app, cx) < px(0.0));
         app.update(cx, |app, cx| app.go_back(window, cx));
-        window.render_frame(cx);
+    });
+    flush_async(&mut vcx);
+    vcx.update(|window, cx| {
         assert_eq!(file_table_vertical_offset_y(&app, cx), px(0.0));
         assert_eq!(file_table_horizontal_offset_x(&app, cx), px(0.0));
 
@@ -960,7 +965,9 @@ fn folder_navigation_resets_scroll_position_including_empty_and_error(cx: &mut T
         scroll_file_table(&app, px(-600.0), px(-200.0), window, cx);
         assert!(file_table_vertical_offset_y(&app, cx) < px(0.0));
         app.update(cx, |app, cx| app.go_forward(window, cx));
-        window.render_frame(cx);
+    });
+    flush_async(&mut vcx);
+    vcx.update(|window, cx| {
         assert_eq!(file_table_vertical_offset_y(&app, cx), px(0.0));
         assert_eq!(file_table_horizontal_offset_x(&app, cx), px(0.0));
 
@@ -968,7 +975,9 @@ fn folder_navigation_resets_scroll_position_including_empty_and_error(cx: &mut T
         scroll_file_table(&app, px(-600.0), px(-200.0), window, cx);
         assert!(file_table_vertical_offset_y(&app, cx) < px(0.0));
         app.update(cx, |app, cx| app.go_up(window, cx));
-        window.render_frame(cx);
+    });
+    flush_async(&mut vcx);
+    vcx.update(|window, cx| {
         assert_eq!(file_table_vertical_offset_y(&app, cx), px(0.0));
         assert_eq!(file_table_horizontal_offset_x(&app, cx), px(0.0));
 
@@ -978,20 +987,26 @@ fn folder_navigation_resets_scroll_position_including_empty_and_error(cx: &mut T
         app.update(cx, |app, cx| {
             app.navigate_active(empty_dir.clone(), window, cx)
         });
-        window.render_frame(cx);
+    });
+    flush_async(&mut vcx);
+    vcx.update(|window, cx| {
         assert!(window.find("file-list-empty").visible());
         assert_eq!(file_table_vertical_offset_y(&app, cx), px(0.0));
         assert_eq!(file_table_horizontal_offset_x(&app, cx), px(0.0));
 
         // Return to root, scroll down, then navigate to missing folder (error view) -> resets scroll.
         app.update(cx, |app, cx| app.go_back(window, cx));
-        window.render_frame(cx);
+    });
+    flush_async(&mut vcx);
+    vcx.update(|window, cx| {
         scroll_file_table(&app, px(-600.0), px(-200.0), window, cx);
         assert!(file_table_vertical_offset_y(&app, cx) < px(0.0));
         app.update(cx, |app, cx| {
             app.navigate_active(missing_dir.clone(), window, cx)
         });
-        window.render_frame(cx);
+    });
+    flush_async(&mut vcx);
+    vcx.update(|window, cx| {
         assert!(window.find("file-list-error").visible());
         assert_eq!(file_table_vertical_offset_y(&app, cx), px(0.0));
         assert_eq!(file_table_horizontal_offset_x(&app, cx), px(0.0));
@@ -1043,7 +1058,7 @@ fn tab_and_workspace_switches_restore_saved_scroll_while_new_views_start_at_top(
         (ws1, ws2, tabs[0].id, tabs[1].id)
     });
 
-    vcx.update(|window, cx| {
+    let (scrolled_y, saves_before) = vcx.update(|window, cx| {
         // Re-selecting the already-active tab or focusing its path must preserve scroll.
         scroll_file_table(&app, px(-600.0), px(0.0), window, cx);
         let scrolled_y = file_table_vertical_offset_y(&app, cx);
@@ -1063,7 +1078,12 @@ fn tab_and_workspace_switches_restore_saved_scroll_while_new_views_start_at_top(
 
         // Switching to unvisited Tab B starts at top and saves Tab A's scroll.
         app.update(cx, |app, cx| app.select_tab(tab_b_id, window, cx));
-        window.render_frame(cx);
+        (scrolled_y, saves_before)
+    });
+    let _ = scrolled_y;
+    flush_async(&mut vcx);
+
+    let scrolled_b_y = vcx.update(|window, cx| {
         assert_eq!(file_table_vertical_offset_y(&app, cx), px(0.0));
         assert_eq!(saved_sessions.borrow().len(), saves_before + 1);
         assert!(app.read(cx).tab_view_states.contains(tab_a_id));
@@ -1074,7 +1094,11 @@ fn tab_and_workspace_switches_restore_saved_scroll_while_new_views_start_at_top(
         let scrolled_b_y = file_table_vertical_offset_y(&app, cx);
         assert!(scrolled_b_y < px(0.0));
         app.update(cx, |app, cx| app.open_new_tab(window, cx));
-        window.render_frame(cx);
+        scrolled_b_y
+    });
+    flush_async(&mut vcx);
+
+    let tab_c_id = vcx.update(|window, cx| {
         assert_eq!(file_table_vertical_offset_y(&app, cx), px(0.0));
         let tab_c_id = app.read(cx).workspaces().active_tab_id();
 
@@ -1089,14 +1113,21 @@ fn tab_and_workspace_switches_restore_saved_scroll_while_new_views_start_at_top(
 
         // Closing active Tab C switches back to Tab B, restores Tab B's scroll, and does not leak Tab C.
         app.update(cx, |app, cx| app.close_tab(tab_c_id, window, cx));
-        window.render_frame(cx);
+        tab_c_id
+    });
+    flush_async(&mut vcx);
+
+    vcx.update(|window, cx| {
         assert_eq!(app.read(cx).workspaces().active_tab_id(), tab_b_id);
         assert_eq!(file_table_vertical_offset_y(&app, cx), scrolled_b_y);
         assert!(!app.read(cx).tab_view_states.contains(tab_c_id));
 
         // Switching workspace to unvisited WS2 starts at top and saves Tab B's state.
         app.update(cx, |app, cx| app.select_workspace(ws2_id, window, cx));
-        window.render_frame(cx);
+    });
+    flush_async(&mut vcx);
+
+    let scrolled_ws2_y = vcx.update(|window, cx| {
         assert_eq!(file_table_vertical_offset_y(&app, cx), px(0.0));
         assert!(app.read(cx).tab_view_states.contains(tab_b_id));
 
@@ -1111,7 +1142,11 @@ fn tab_and_workspace_switches_restore_saved_scroll_while_new_views_start_at_top(
 
         // Creating WS3 starts at top; deleting active WS3 switches back to WS2 and restores WS2's scroll.
         app.update(cx, |app, cx| app.create_new_workspace(window, cx));
-        window.render_frame(cx);
+        scrolled_ws2_y
+    });
+    flush_async(&mut vcx);
+
+    let ws3_tab_id = vcx.update(|window, cx| {
         assert_eq!(file_table_vertical_offset_y(&app, cx), px(0.0));
         let ws3_id = app.read(cx).workspaces().active_workspace_id();
         let ws3_tab_id = app.read(cx).workspaces().active_tab_id();
@@ -1119,7 +1154,11 @@ fn tab_and_workspace_switches_restore_saved_scroll_while_new_views_start_at_top(
         scroll_file_table(&app, px(-360.0), px(0.0), window, cx);
         assert!(file_table_vertical_offset_y(&app, cx) < px(0.0));
         app.update(cx, |app, cx| app.delete_workspace(ws3_id, window, cx));
-        window.render_frame(cx);
+        ws3_tab_id
+    });
+    flush_async(&mut vcx);
+
+    vcx.update(|_window, cx| {
         assert_eq!(app.read(cx).workspaces().active_workspace_id(), ws2_id);
         assert_eq!(file_table_vertical_offset_y(&app, cx), scrolled_ws2_y);
         assert!(!app.read(cx).tab_view_states.contains(ws3_tab_id));
@@ -1135,7 +1174,7 @@ fn refresh_preserves_scroll_clamps_on_shrink_and_resets_after_empty(cx: &mut Tes
     let (app, opened_files, mut vcx) =
         open_test_app_with_options(cx, &[fixture.path()], size(px(700.0), px(500.0)), false);
 
-    vcx.update(|window, cx| {
+    let (y_before, x_before) = vcx.update(|window, cx| {
         // In-place refresh with unchanged list length preserves both vertical and horizontal scroll.
         scroll_file_table(&app, px(-600.0), px(-200.0), window, cx);
         let y_before = file_table_vertical_offset_y(&app, cx);
@@ -1144,7 +1183,11 @@ fn refresh_preserves_scroll_clamps_on_shrink_and_resets_after_empty(cx: &mut Tes
         assert!(x_before < px(0.0));
 
         app.update(cx, |app, cx| app.refresh_active_directory(window, cx));
-        window.render_frame(cx);
+        (y_before, x_before)
+    });
+    flush_async(&mut vcx);
+
+    vcx.update(|window, cx| {
         assert_eq!(file_table_vertical_offset_y(&app, cx), y_before);
         assert_eq!(file_table_horizontal_offset_x(&app, cx), x_before);
 
@@ -1154,7 +1197,10 @@ fn refresh_preserves_scroll_clamps_on_shrink_and_resets_after_empty(cx: &mut Tes
                 .expect("remove fixture file");
         }
         app.update(cx, |app, cx| app.refresh_active_directory(window, cx));
-        window.render_frame(cx);
+    });
+    flush_async(&mut vcx);
+
+    vcx.update(|window, cx| {
         assert_eq!(file_table_vertical_offset_y(&app, cx), px(0.0));
         assert!(window.find(("file-row", 0usize)).visible());
 
@@ -1162,7 +1208,10 @@ fn refresh_preserves_scroll_clamps_on_shrink_and_resets_after_empty(cx: &mut Tes
         // so stale offset does not resurface when files are later added back.
         populate_numbered_files(fixture.path(), "item", 60);
         app.update(cx, |app, cx| app.refresh_active_directory(window, cx));
-        window.render_frame(cx);
+    });
+    flush_async(&mut vcx);
+
+    vcx.update(|window, cx| {
         scroll_file_table(&app, px(-600.0), px(0.0), window, cx);
         assert!(file_table_vertical_offset_y(&app, cx) < px(0.0));
 
@@ -1171,13 +1220,19 @@ fn refresh_preserves_scroll_clamps_on_shrink_and_resets_after_empty(cx: &mut Tes
                 .expect("remove all fixture files");
         }
         app.update(cx, |app, cx| app.refresh_active_directory(window, cx));
-        window.render_frame(cx);
+    });
+    flush_async(&mut vcx);
+
+    vcx.update(|window, cx| {
         assert!(window.find("file-list-empty").visible());
         assert_eq!(file_table_vertical_offset_y(&app, cx), px(0.0));
 
         populate_numbered_files(fixture.path(), "item", 60);
         app.update(cx, |app, cx| app.refresh_active_directory(window, cx));
-        window.render_frame(cx);
+    });
+    flush_async(&mut vcx);
+
+    vcx.update(|window, cx| {
         assert_eq!(file_table_vertical_offset_y(&app, cx), px(0.0));
         assert!(window.find(("file-row", 0usize)).visible());
         assert!(opened_files.borrow().is_empty());
@@ -1203,7 +1258,7 @@ fn tab_switches_preserve_and_restore_selection_and_both_scroll_axes(cx: &mut Tes
         (tabs[0].id, tabs[1].id)
     });
 
-    vcx.update(|window, cx| {
+    let (a_y, a_x) = vcx.update(|window, cx| {
         // Tab A: select row 18 (`a_18.txt`) and scroll both axes.
         select_file_table_row(&app, 18, cx);
         scroll_file_table(&app, px(-420.0), px(-160.0), window, cx);
@@ -1214,7 +1269,11 @@ fn tab_switches_preserve_and_restore_selection_and_both_scroll_axes(cx: &mut Tes
 
         // Switch to Tab B via select_tab -> unvisited tab starts at origin with no selection.
         app.update(cx, |app, cx| app.select_tab(tab_b_id, window, cx));
-        window.render_frame(cx);
+        (a_y, a_x)
+    });
+    flush_async(&mut vcx);
+
+    let (b_y, b_x) = vcx.update(|window, cx| {
         assert_eq!(app.read(cx).file_table.read(cx).selected_row(), None);
         assert_eq!(file_table_vertical_offset_y(&app, cx), px(0.0));
         assert_eq!(file_table_horizontal_offset_x(&app, cx), px(0.0));
@@ -1231,7 +1290,11 @@ fn tab_switches_preserve_and_restore_selection_and_both_scroll_axes(cx: &mut Tes
 
         // Return to Tab A via Ctrl+Tab -> restores row 18 (`a_18.txt`) and both scroll axes.
         window.press("ctrl-tab", cx);
-        window.render_frame(cx);
+        (b_y, b_x)
+    });
+    flush_async(&mut vcx);
+
+    vcx.update(|window, cx| {
         assert_eq!(app.read(cx).workspaces().active_tab_id(), tab_a_id);
         let table = app.read(cx).file_table.read(cx);
         assert_eq!(table.selected_row(), Some(18));
@@ -1246,7 +1309,10 @@ fn tab_switches_preserve_and_restore_selection_and_both_scroll_axes(cx: &mut Tes
         app.update(cx, |app, cx| {
             app.open_or_focus_path(dir_b.path().to_path_buf(), window, cx);
         });
-        window.render_frame(cx);
+    });
+    flush_async(&mut vcx);
+
+    vcx.update(|_window, cx| {
         assert_eq!(app.read(cx).workspaces().active_tab_id(), tab_b_id);
         let table = app.read(cx).file_table.read(cx);
         assert_eq!(table.selected_row(), Some(32));
@@ -1297,14 +1363,18 @@ fn workspace_switches_preserve_and_restore_selection_and_scroll(cx: &mut TestApp
         (list[0].id(), list[1].id())
     });
 
-    vcx.update(|window, cx| {
+    let (ws1_y, ws1_x) = vcx.update(|window, cx| {
         select_file_table_row(&app, 14, cx);
         scroll_file_table(&app, px(-360.0), px(-110.0), window, cx);
         let ws1_y = file_table_vertical_offset_y(&app, cx);
         let ws1_x = file_table_horizontal_offset_x(&app, cx);
 
         app.update(cx, |app, cx| app.select_workspace(ws2_id, window, cx));
-        window.render_frame(cx);
+        (ws1_y, ws1_x)
+    });
+    flush_async(&mut vcx);
+
+    let (ws2_y, ws2_x) = vcx.update(|window, cx| {
         assert_eq!(app.read(cx).file_table.read(cx).selected_row(), None);
         assert_eq!(file_table_vertical_offset_y(&app, cx), px(0.0));
 
@@ -1315,14 +1385,21 @@ fn workspace_switches_preserve_and_restore_selection_and_scroll(cx: &mut TestApp
 
         // Switch back to WS1 -> restores WS1 selection and scroll.
         app.update(cx, |app, cx| app.select_workspace(ws1_id, window, cx));
-        window.render_frame(cx);
+        (ws2_y, ws2_x)
+    });
+    flush_async(&mut vcx);
+
+    vcx.update(|window, cx| {
         assert_eq!(app.read(cx).file_table.read(cx).selected_row(), Some(14));
         assert_eq!(file_table_vertical_offset_y(&app, cx), ws1_y);
         assert_eq!(file_table_horizontal_offset_x(&app, cx), ws1_x);
 
         // Switch back to WS2 -> restores WS2 selection and scroll.
         app.update(cx, |app, cx| app.select_workspace(ws2_id, window, cx));
-        window.render_frame(cx);
+    });
+    flush_async(&mut vcx);
+
+    vcx.update(|_window, cx| {
         assert_eq!(app.read(cx).file_table.read(cx).selected_row(), Some(27));
         assert_eq!(file_table_vertical_offset_y(&app, cx), ws2_y);
         assert_eq!(file_table_horizontal_offset_x(&app, cx), ws2_x);
@@ -1360,15 +1437,21 @@ fn in_tab_navigation_resets_view_state_without_resurrecting_stale_snapshot(
         select_file_table_row(&app, 12, cx);
         scroll_file_table(&app, px(-450.0), px(-120.0), window, cx);
         app.update(cx, |app, cx| app.select_tab(tab_b_id, window, cx));
-        window.render_frame(cx);
+    });
+    flush_async(&mut vcx);
+    vcx.update(|window, cx| {
         app.update(cx, |app, cx| app.select_tab(tab_a_id, window, cx));
-        window.render_frame(cx);
+    });
+    flush_async(&mut vcx);
+    vcx.update(|window, cx| {
         assert_eq!(app.read(cx).file_table.read(cx).selected_row(), Some(12));
         assert!(app.read(cx).tab_view_states.contains(tab_a_id));
 
         // Navigate into sub_a -> resets selection & scroll and clears Tab A's stale snapshot.
         app.update(cx, |app, cx| app.navigate_active(sub_a.clone(), window, cx));
-        window.render_frame(cx);
+    });
+    flush_async(&mut vcx);
+    vcx.update(|window, cx| {
         assert_eq!(app.read(cx).file_table.read(cx).selected_row(), None);
         assert_eq!(file_table_vertical_offset_y(&app, cx), px(0.0));
         assert_eq!(file_table_horizontal_offset_x(&app, cx), px(0.0));
@@ -1378,7 +1461,9 @@ fn in_tab_navigation_resets_view_state_without_resurrecting_stale_snapshot(
         select_file_table_row(&app, 8, cx);
         scroll_file_table(&app, px(-300.0), px(-90.0), window, cx);
         app.update(cx, |app, cx| app.go_back(window, cx));
-        window.render_frame(cx);
+    });
+    flush_async(&mut vcx);
+    vcx.update(|window, cx| {
         assert_eq!(app.read(cx).file_table.read(cx).selected_row(), None);
         assert_eq!(file_table_vertical_offset_y(&app, cx), px(0.0));
         assert_eq!(file_table_horizontal_offset_x(&app, cx), px(0.0));
@@ -1387,7 +1472,9 @@ fn in_tab_navigation_resets_view_state_without_resurrecting_stale_snapshot(
         select_file_table_row(&app, 5, cx);
         scroll_file_table(&app, px(-240.0), px(-80.0), window, cx);
         app.update(cx, |app, cx| app.go_forward(window, cx));
-        window.render_frame(cx);
+    });
+    flush_async(&mut vcx);
+    vcx.update(|window, cx| {
         assert_eq!(app.read(cx).file_table.read(cx).selected_row(), None);
         assert_eq!(file_table_vertical_offset_y(&app, cx), px(0.0));
         assert_eq!(file_table_horizontal_offset_x(&app, cx), px(0.0));
@@ -1396,16 +1483,22 @@ fn in_tab_navigation_resets_view_state_without_resurrecting_stale_snapshot(
         select_file_table_row(&app, 7, cx);
         scroll_file_table(&app, px(-240.0), px(-80.0), window, cx);
         app.update(cx, |app, cx| app.go_up(window, cx));
-        window.render_frame(cx);
+    });
+    flush_async(&mut vcx);
+    vcx.update(|window, cx| {
         assert_eq!(app.read(cx).file_table.read(cx).selected_row(), None);
         assert_eq!(file_table_vertical_offset_y(&app, cx), px(0.0));
         assert_eq!(file_table_horizontal_offset_x(&app, cx), px(0.0));
 
         // Switching away and back now restores the post-navigation clean state, not row 12.
         app.update(cx, |app, cx| app.select_tab(tab_b_id, window, cx));
-        window.render_frame(cx);
+    });
+    flush_async(&mut vcx);
+    vcx.update(|window, cx| {
         app.update(cx, |app, cx| app.select_tab(tab_a_id, window, cx));
-        window.render_frame(cx);
+    });
+    flush_async(&mut vcx);
+    vcx.update(|_window, cx| {
         assert_eq!(app.read(cx).file_table.read(cx).selected_row(), None);
         assert_eq!(file_table_vertical_offset_y(&app, cx), px(0.0));
         assert_eq!(file_table_horizontal_offset_x(&app, cx), px(0.0));
@@ -1441,15 +1534,20 @@ fn restoring_tab_tracks_selected_path_across_mutations_and_clears_when_missing(
             Some("m_10.txt")
         );
         app.update(cx, |app, cx| app.select_tab(tab_b_id, window, cx));
-        window.render_frame(cx);
+    });
+    flush_async(&mut vcx);
 
-        // Insert two files sorting before `m_10.txt` while Tab B is active.
-        fs::write(dir_a.path().join("a_00_inserted.txt"), b"x").expect("write inserted 1");
-        fs::write(dir_a.path().join("a_01_inserted.txt"), b"x").expect("write inserted 2");
+    // Insert two files sorting before `m_10.txt` while Tab B is active.
+    fs::write(dir_a.path().join("a_00_inserted.txt"), b"x").expect("write inserted 1");
+    fs::write(dir_a.path().join("a_01_inserted.txt"), b"x").expect("write inserted 2");
 
-        // Return to Tab A -> `m_10.txt` is re-selected at its new row index (12).
+    // Return to Tab A -> `m_10.txt` is re-selected at its new row index (12).
+    vcx.update(|window, cx| {
         app.update(cx, |app, cx| app.select_tab(tab_a_id, window, cx));
-        window.render_frame(cx);
+    });
+    flush_async(&mut vcx);
+
+    vcx.update(|window, cx| {
         let table = app.read(cx).file_table.read(cx);
         assert_eq!(table.selected_row(), Some(12));
         assert_eq!(
@@ -1459,11 +1557,16 @@ fn restoring_tab_tracks_selected_path_across_mutations_and_clears_when_missing(
 
         // Switch to Tab B, delete `m_10.txt`, then return to Tab A -> selection clears cleanly.
         app.update(cx, |app, cx| app.select_tab(tab_b_id, window, cx));
-        window.render_frame(cx);
-        fs::remove_file(dir_a.path().join("m_10.txt")).expect("remove m_10.txt");
+    });
+    flush_async(&mut vcx);
 
+    fs::remove_file(dir_a.path().join("m_10.txt")).expect("remove m_10.txt");
+    vcx.update(|window, cx| {
         app.update(cx, |app, cx| app.select_tab(tab_a_id, window, cx));
-        window.render_frame(cx);
+    });
+    flush_async(&mut vcx);
+
+    vcx.update(|_window, cx| {
         assert_eq!(app.read(cx).file_table.read(cx).selected_row(), None);
         assert!(opened_files.borrow().is_empty());
     });
@@ -1490,20 +1593,26 @@ fn restoring_tab_clamps_scroll_on_shrink_and_resets_on_empty_or_error(cx: &mut T
         (tabs[0].id, tabs[1].id)
     });
 
-    vcx.update(|window, cx| {
+    let deep_y = vcx.update(|window, cx| {
         // Scroll deep on Tab A (60 items), switch to Tab B.
         scroll_file_table(&app, px(-1200.0), px(-150.0), window, cx);
         let deep_y = file_table_vertical_offset_y(&app, cx);
         assert!(deep_y < px(-500.0));
         app.update(cx, |app, cx| app.select_tab(tab_b_id, window, cx));
-        window.render_frame(cx);
+        deep_y
+    });
+    flush_async(&mut vcx);
 
-        // Partial shrink (60 -> 25 items): returning clamps vertical offset to the new valid max.
-        for i in 25..60 {
-            fs::remove_file(removable_a.join(format!("item_{i:02}.txt"))).expect("remove file");
-        }
+    // Partial shrink (60 -> 25 items): returning clamps vertical offset to the new valid max.
+    for i in 25..60 {
+        fs::remove_file(removable_a.join(format!("item_{i:02}.txt"))).expect("remove file");
+    }
+    vcx.update(|window, cx| {
         app.update(cx, |app, cx| app.select_tab(tab_a_id, window, cx));
-        window.render_frame(cx);
+    });
+    flush_async(&mut vcx);
+
+    vcx.update(|window, cx| {
         let clamped_y = file_table_vertical_offset_y(&app, cx);
         let max_y = app
             .read(cx)
@@ -1523,28 +1632,42 @@ fn restoring_tab_clamps_scroll_on_shrink_and_resets_on_empty_or_error(cx: &mut T
 
         // Full shrink below viewport (25 -> 3 items): returning clamps vertical offset to 0.
         app.update(cx, |app, cx| app.select_tab(tab_b_id, window, cx));
-        window.render_frame(cx);
-        for i in 3..25 {
-            fs::remove_file(removable_a.join(format!("item_{i:02}.txt"))).expect("remove file");
-        }
+    });
+    flush_async(&mut vcx);
+
+    for i in 3..25 {
+        fs::remove_file(removable_a.join(format!("item_{i:02}.txt"))).expect("remove file");
+    }
+    vcx.update(|window, cx| {
         app.update(cx, |app, cx| app.select_tab(tab_a_id, window, cx));
-        window.render_frame(cx);
+    });
+    flush_async(&mut vcx);
+
+    vcx.update(|window, cx| {
         assert_eq!(file_table_vertical_offset_y(&app, cx), px(0.0));
 
         // Repopulate, select & scroll, then empty folder while away -> returning resets to 0 & None.
         populate_numbered_files(&removable_a, "item", 60);
         app.update(cx, |app, cx| app.refresh_active_directory(window, cx));
-        window.render_frame(cx);
+    });
+    flush_async(&mut vcx);
+
+    vcx.update(|window, cx| {
         select_file_table_row(&app, 10, cx);
         scroll_file_table(&app, px(-600.0), px(-150.0), window, cx);
         app.update(cx, |app, cx| app.select_tab(tab_b_id, window, cx));
-        window.render_frame(cx);
+    });
+    flush_async(&mut vcx);
 
-        for i in 0..60 {
-            fs::remove_file(removable_a.join(format!("item_{i:02}.txt"))).expect("remove all");
-        }
+    for i in 0..60 {
+        fs::remove_file(removable_a.join(format!("item_{i:02}.txt"))).expect("remove all");
+    }
+    vcx.update(|window, cx| {
         app.update(cx, |app, cx| app.select_tab(tab_a_id, window, cx));
-        window.render_frame(cx);
+    });
+    flush_async(&mut vcx);
+
+    vcx.update(|window, cx| {
         assert!(window.find("file-list-empty").visible());
         assert_eq!(app.read(cx).file_table.read(cx).selected_row(), None);
         assert_eq!(file_table_vertical_offset_y(&app, cx), px(0.0));
@@ -1553,15 +1676,23 @@ fn restoring_tab_clamps_scroll_on_shrink_and_resets_on_empty_or_error(cx: &mut T
         // Repopulate, select & scroll, then delete folder (error view) while away -> resets to 0 & None.
         populate_numbered_files(&removable_a, "item", 60);
         app.update(cx, |app, cx| app.refresh_active_directory(window, cx));
-        window.render_frame(cx);
+    });
+    flush_async(&mut vcx);
+
+    vcx.update(|window, cx| {
         select_file_table_row(&app, 5, cx);
         scroll_file_table(&app, px(-500.0), px(-150.0), window, cx);
         app.update(cx, |app, cx| app.select_tab(tab_b_id, window, cx));
-        window.render_frame(cx);
+    });
+    flush_async(&mut vcx);
 
-        fs::remove_dir_all(&removable_a).expect("remove dir");
+    fs::remove_dir_all(&removable_a).expect("remove dir");
+    vcx.update(|window, cx| {
         app.update(cx, |app, cx| app.select_tab(tab_a_id, window, cx));
-        window.render_frame(cx);
+    });
+    flush_async(&mut vcx);
+
+    vcx.update(|window, cx| {
         assert!(window.find("file-list-error").visible());
         assert_eq!(app.read(cx).file_table.read(cx).selected_row(), None);
         assert_eq!(file_table_vertical_offset_y(&app, cx), px(0.0));
@@ -1654,8 +1785,10 @@ fn refresh_preserves_selection_by_path_across_row_shift_and_clears_when_deleted(
         // Add a file sorting before `item_10.txt` and refresh -> selection follows `item_10.txt` to row 11.
         fs::write(fixture.path().join("aaa_before.txt"), b"x").expect("write aaa_before.txt");
         app.update(cx, |app, cx| app.refresh_active_directory(window, cx));
-        window.render_frame(cx);
+    });
+    flush_async(&mut vcx);
 
+    vcx.update(|window, cx| {
         let table = app.read(cx).file_table.read(cx);
         assert_eq!(table.selected_row(), Some(11));
         assert_eq!(
@@ -1666,7 +1799,10 @@ fn refresh_preserves_selection_by_path_across_row_shift_and_clears_when_deleted(
         // Delete `item_10.txt` and refresh -> selection clears without mis-selecting row 11.
         fs::remove_file(fixture.path().join("item_10.txt")).expect("remove item_10.txt");
         app.update(cx, |app, cx| app.refresh_active_directory(window, cx));
-        window.render_frame(cx);
+    });
+    flush_async(&mut vcx);
+
+    vcx.update(|_window, cx| {
         assert_eq!(app.read(cx).file_table.read(cx).selected_row(), None);
         assert!(opened_files.borrow().is_empty());
     });

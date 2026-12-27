@@ -84,6 +84,34 @@ pub fn read_directory(path: &Path) -> Result<Vec<FileEntry>, String> {
     Ok(entries)
 }
 
+/// Reads immediate subdirectories of `path`, excluding files and sorting case-insensitively.
+pub fn read_subdirectories(path: &Path) -> Result<Vec<PathBuf>, String> {
+    let read_dir = fs::read_dir(path)
+        .map_err(|err| format!("Failed to read '{}': {}", path.display(), err))?;
+
+    let mut dirs = Vec::new();
+    for item in read_dir {
+        let entry = match item {
+            Ok(entry) => entry,
+            Err(_) => continue,
+        };
+        let entry_path = entry.path();
+        let is_dir = match entry.file_type() {
+            Ok(file_type) if file_type.is_dir() => true,
+            Ok(file_type) if file_type.is_file() => false,
+            _ => fs::metadata(&entry_path)
+                .map(|m| m.is_dir())
+                .unwrap_or(false),
+        };
+        if is_dir {
+            dirs.push(normalize_path(&entry_path));
+        }
+    }
+
+    dirs.sort_by_cached_key(|dir| subdir_label(dir).to_lowercase());
+    Ok(dirs)
+}
+
 /// Discovers available drive roots on Windows, or `/` on non-Windows platforms.
 pub fn available_drives() -> Vec<PathBuf> {
     #[cfg(windows)]
@@ -98,6 +126,16 @@ pub fn available_drives() -> Vec<PathBuf> {
     {
         vec![PathBuf::from("/")]
     }
+}
+
+fn subdir_label(normalized: &Path) -> String {
+    if let Some(name) = normalized.file_name() {
+        let name = name.to_string_lossy();
+        if !name.is_empty() {
+            return name.into_owned();
+        }
+    }
+    normalized.to_string_lossy().into_owned()
 }
 
 #[cfg(test)]
@@ -193,5 +231,21 @@ mod tests {
             AddressTargetError::NotADirectory(normalize_path(&file))
         );
         assert!(file_err.to_string().contains("Path is not a folder:"));
+    }
+
+    #[test]
+    fn read_subdirectories_excludes_files_and_sorts_case_insensitively() {
+        let temp = TempDir::new().expect("failed to create temp test dir");
+        fs::create_dir(temp.path().join("z_dir")).expect("create z_dir");
+        fs::create_dir(temp.path().join("B_dir")).expect("create B_dir");
+        fs::create_dir(temp.path().join("a_dir")).expect("create a_dir");
+        fs::write(temp.path().join("file.txt"), b"ignore me").expect("write file.txt");
+
+        let dirs = read_subdirectories(temp.path()).expect("read_subdirectories should succeed");
+        let names: Vec<String> = dirs.iter().map(|p| subdir_label(p)).collect();
+        assert_eq!(names, vec!["a_dir", "B_dir", "z_dir"]);
+
+        let missing = read_subdirectories(&temp.path().join("does_not_exist"));
+        assert!(missing.is_err());
     }
 }
