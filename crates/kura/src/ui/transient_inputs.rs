@@ -5,16 +5,30 @@ use super::workspaces::WorkspaceNameEditor;
 use gpui_kit::{App, Context, Window};
 use kura_core::model::WorkspaceId;
 
+/// Identifies a mutually exclusive inline editor managed by [`TransientInputs`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum InlineEditorKind {
+    WorkspaceName,
+    AddressBar,
+}
+
 /// Mutually exclusive inline editors that cannot be active simultaneously.
 ///
 /// [`FileFilterBar`] is intentionally stored alongside rather than inside this enum
 /// so opening the address bar or renaming a workspace preserves an active folder filter.
-pub(super) enum InlineEditor {
+enum InlineEditor {
     WorkspaceName(WorkspaceNameEditor),
     AddressBar(AddressBarEditor),
 }
 
 impl InlineEditor {
+    fn kind(&self) -> InlineEditorKind {
+        match self {
+            Self::WorkspaceName(_) => InlineEditorKind::WorkspaceName,
+            Self::AddressBar(_) => InlineEditorKind::AddressBar,
+        }
+    }
+
     fn is_focused(&self, window: &Window, cx: &App) -> bool {
         match self {
             Self::WorkspaceName(editor) => editor.is_focused(window, cx),
@@ -87,10 +101,18 @@ impl TransientInputs {
     }
 
     pub(super) fn set_workspace_editor(&mut self, editor: WorkspaceNameEditor) {
+        debug_assert!(
+            self.inline_editor.is_none(),
+            "dismiss_inline_editor must be called before installing a new InlineEditor"
+        );
         self.inline_editor = Some(InlineEditor::WorkspaceName(editor));
     }
 
     pub(super) fn set_address_bar_editor(&mut self, editor: AddressBarEditor) {
+        debug_assert!(
+            self.inline_editor.is_none(),
+            "dismiss_inline_editor must be called before installing a new InlineEditor"
+        );
         self.inline_editor = Some(InlineEditor::AddressBar(editor));
     }
 
@@ -130,13 +152,25 @@ impl KuraApp {
         }
     }
 
-    /// Cancels any active exclusive inline editor without committing pending edits.
+    /// Cancels the active exclusive inline editor if it matches `kind`, without committing edits.
+    ///
+    /// Matching `kind` prevents a late `Blur` or `on_mouse_down_out` callback from an outgoing
+    /// editor from accidentally discarding a newly opened editor of another kind.
     pub(super) fn cancel_inline_editor(
         &mut self,
+        kind: InlineEditorKind,
         focus: FocusPolicy,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if !self
+            .inputs
+            .inline_editor
+            .as_ref()
+            .is_some_and(|editor| editor.kind() == kind)
+        {
+            return;
+        }
         if self.inputs.take_inline_editor().is_some() {
             if focus == FocusPolicy::RestoreFileTable {
                 self.focus_file_table(window, cx);
@@ -224,26 +258,21 @@ impl KuraApp {
 
     /// Commits any active workspace rename when the Workspaces sidebar section is hidden,
     /// restoring focus to `file_table` if the hidden editor held keyboard focus.
-    pub(super) fn commit_workspace_editor_if_hidden(
-        &mut self,
-        window: &mut Window,
-        cx: &mut App,
-    ) -> bool {
+    pub(super) fn commit_workspace_editor_if_hidden(&mut self, window: &mut Window, cx: &mut App) {
         if !matches!(
             self.inputs.inline_editor,
             Some(InlineEditor::WorkspaceName(_))
         ) {
-            return false;
+            return;
         }
         let Some(InlineEditor::WorkspaceName(editor)) = self.inputs.take_inline_editor() else {
-            return false;
+            return;
         };
         let was_focused = editor.is_focused(window, cx);
-        let changed = self.rename_workspace_value(editor.workspace_id(), editor.value(cx));
+        let _ = self.rename_workspace_value(editor.workspace_id(), editor.value(cx));
         if was_focused {
             self.focus_file_table(window, cx);
         }
-        changed
     }
 
     /// Restores keyboard focus to `file_table` after a navigation, tab, or workspace command
@@ -555,6 +584,45 @@ mod tests {
             assert!(app.read(cx).inputs.workspace_editor().is_none());
             assert_eq!(app.read(cx).workspaces().workspace_count(), 1);
             assert!(app.read(cx).workspaces().workspace(ws3_id).is_none());
+            assert!(app.read(cx).file_table.focus_handle(cx).is_focused(window));
+            assert!(opened_files.borrow().is_empty());
+        });
+    }
+
+    #[gpui_kit::test]
+    fn cancel_inline_editor_ignores_mismatched_editor_kind(cx: &mut TestAppContext) {
+        use super::{FocusPolicy, InlineEditorKind};
+
+        let dir = temp_fixture_dir("ti_mismatch");
+        let (app, opened_files, mut vcx) = open_test_app(cx, &[dir.path()]);
+        let ws_id = vcx.update(|_window, cx| app.read(cx).workspaces().active_workspace_id());
+
+        vcx.update(|window, cx| {
+            // Open workspace rename editor; a stale AddressBar cancel must be ignored.
+            window.click(("workspace-rename", ws_id.0), cx);
+            window.render_frame(cx);
+            assert!(app.read(cx).inputs.workspace_editor().is_some());
+
+            app.update(cx, |app, cx| {
+                app.cancel_inline_editor(
+                    InlineEditorKind::AddressBar,
+                    FocusPolicy::KeepCurrent,
+                    window,
+                    cx,
+                );
+            });
+            assert!(app.read(cx).inputs.workspace_editor().is_some());
+
+            // Matching WorkspaceName cancel dismisses it and restores focus to file_table.
+            app.update(cx, |app, cx| {
+                app.cancel_inline_editor(
+                    InlineEditorKind::WorkspaceName,
+                    FocusPolicy::RestoreFileTable,
+                    window,
+                    cx,
+                );
+            });
+            assert!(app.read(cx).inputs.workspace_editor().is_none());
             assert!(app.read(cx).file_table.focus_handle(cx).is_focused(window));
             assert!(opened_files.borrow().is_empty());
         });

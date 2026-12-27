@@ -4,7 +4,7 @@ use super::sidebar::{
     SectionHeaderConfig, apply_sidebar_section_height, render_scrollable_section_body,
 };
 use super::theme::{ghost_action_button, section_header_icon_button};
-use super::transient_inputs::FocusPolicy;
+use super::transient_inputs::{FocusPolicy, InlineEditorKind};
 use gpui_kit::component::input::{Escape, Input, InputEvent, InputState};
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, Size};
 use gpui_kit::prelude::*;
@@ -179,7 +179,12 @@ impl KuraApp {
                 .flex()
                 .items_center()
                 .on_action(cx.listener(|this, _: &Escape, window, cx| {
-                    this.cancel_inline_editor(FocusPolicy::RestoreFileTable, window, cx);
+                    this.cancel_inline_editor(
+                        InlineEditorKind::WorkspaceName,
+                        FocusPolicy::RestoreFileTable,
+                        window,
+                        cx,
+                    );
                 }))
                 .child(
                     Input::new(&editor.input)

@@ -1,7 +1,7 @@
 use super::app::KuraApp;
 use super::icons::{IconName, ui_icon};
 use super::theme::{icon_button, icon_toggle_button, surface_colors};
-use super::transient_inputs::FocusPolicy;
+use super::transient_inputs::{FocusPolicy, InlineEditorKind};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Escape, Input, InputEvent, InputState};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
@@ -95,10 +95,20 @@ impl KuraApp {
                 .flex()
                 .items_center()
                 .on_action(cx.listener(|this, _: &Escape, window, cx| {
-                    this.cancel_inline_editor(FocusPolicy::RestoreFileTable, window, cx);
+                    this.cancel_inline_editor(
+                        InlineEditorKind::AddressBar,
+                        FocusPolicy::RestoreFileTable,
+                        window,
+                        cx,
+                    );
                 }))
                 .on_mouse_down_out(cx.listener(|this, _ev, window, cx| {
-                    this.cancel_inline_editor(FocusPolicy::KeepCurrent, window, cx);
+                    this.cancel_inline_editor(
+                        InlineEditorKind::AddressBar,
+                        FocusPolicy::KeepCurrent,
+                        window,
+                        cx,
+                    );
                 }))
                 .child(
                     div().w_full().h(rems(1.5)).flex().items_center().child(
@@ -298,7 +308,12 @@ impl KuraApp {
                 self.submit_address_bar_edit(input, window, cx);
             }
             InputEvent::Blur => {
-                self.cancel_inline_editor(FocusPolicy::KeepCurrent, window, cx);
+                self.cancel_inline_editor(
+                    InlineEditorKind::AddressBar,
+                    FocusPolicy::KeepCurrent,
+                    window,
+                    cx,
+                );
             }
             InputEvent::Focus => {}
         }
@@ -318,13 +333,23 @@ impl KuraApp {
             .unwrap_or_default();
 
         let Some(candidate) = parse_address_input(&raw, &base_dir) else {
-            self.cancel_inline_editor(FocusPolicy::RestoreFileTable, window, cx);
+            self.cancel_inline_editor(
+                InlineEditorKind::AddressBar,
+                FocusPolicy::RestoreFileTable,
+                window,
+                cx,
+            );
             return;
         };
 
         match validate_directory_path(&candidate) {
             Ok(valid_dir) => {
-                self.cancel_inline_editor(FocusPolicy::KeepCurrent, window, cx);
+                self.cancel_inline_editor(
+                    InlineEditorKind::AddressBar,
+                    FocusPolicy::KeepCurrent,
+                    window,
+                    cx,
+                );
                 self.navigate_active(valid_dir, window, cx);
                 self.focus_file_table(window, cx);
                 cx.notify();
