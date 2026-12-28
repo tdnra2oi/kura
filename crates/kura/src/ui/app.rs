@@ -303,8 +303,10 @@ impl KuraApp {
     }
 
     pub(super) fn refresh_drives(&mut self, cx: &mut Context<Self>) {
-        let changed = self.sync_drives_from_lister(cx);
-        if changed && self.sidebar.is_visible(SidebarSection::Folders) {
+        if !self.sync_drives_from_lister(cx) {
+            return;
+        }
+        if self.sidebar.is_visible(SidebarSection::Folders) {
             self.sync_folder_tree_to_active_tab(cx);
         }
         cx.notify();

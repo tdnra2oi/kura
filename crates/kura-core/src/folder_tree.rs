@@ -46,20 +46,10 @@ pub struct FolderTree {
 impl FolderTree {
     /// Builds a folder tree with normalized, deduplicated root nodes without touching disk.
     pub fn new(roots: Vec<PathBuf>) -> Self {
-        let mut unique_roots: Vec<FolderNode> = Vec::new();
-        for root in roots {
-            let normalized = normalize_path(&root);
-            if normalized.as_os_str().is_empty() {
-                continue;
-            }
-            if unique_roots
-                .iter()
-                .any(|existing| paths_equal(&existing.path, &normalized))
-            {
-                continue;
-            }
-            unique_roots.push(FolderNode::new_unloaded(normalized));
-        }
+        let unique_roots = normalize_unique_roots(roots)
+            .into_iter()
+            .map(FolderNode::new_unloaded)
+            .collect();
 
         Self {
             roots: unique_roots,
@@ -363,19 +353,7 @@ impl FolderTree {
     ///
     /// Returns `true` if the ordered list of root paths changed.
     pub fn sync_roots(&mut self, roots: Vec<PathBuf>) -> bool {
-        let mut normalized_roots: Vec<PathBuf> = Vec::new();
-        for root in roots {
-            let normalized = normalize_path(&root);
-            if normalized.as_os_str().is_empty() {
-                continue;
-            }
-            if !normalized_roots
-                .iter()
-                .any(|existing| paths_equal(existing, &normalized))
-            {
-                normalized_roots.push(normalized);
-            }
-        }
+        let normalized_roots = normalize_unique_roots(roots);
 
         let unchanged = self.roots.len() == normalized_roots.len()
             && self
@@ -415,6 +393,23 @@ impl FolderNode {
             children: Vec::new(),
         }
     }
+}
+
+fn normalize_unique_roots(roots: Vec<PathBuf>) -> Vec<PathBuf> {
+    let mut unique: Vec<PathBuf> = Vec::new();
+    for root in roots {
+        let normalized = normalize_path(&root);
+        if normalized.as_os_str().is_empty() {
+            continue;
+        }
+        if !unique
+            .iter()
+            .any(|existing| paths_equal(existing, &normalized))
+        {
+            unique.push(normalized);
+        }
+    }
+    unique
 }
 
 fn folder_node_label(normalized: &Path) -> String {
