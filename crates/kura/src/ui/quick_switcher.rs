@@ -645,7 +645,10 @@ mod tests {
     fn char_indices_to_byte_ranges_coalesces_adjacent_ascii_and_unicode_spans() {
         use super::char_indices_to_byte_ranges;
 
-        assert!(char_indices_to_byte_ranges("kura-core", &[]).is_empty());
+        assert_eq!(
+            char_indices_to_byte_ranges("kura-core", &[]),
+            Vec::<std::ops::Range<usize>>::new()
+        );
         assert_eq!(
             char_indices_to_byte_ranges("kura-core", &[0, 1, 5, 7]),
             vec![0..2, 5..6, 7..8]

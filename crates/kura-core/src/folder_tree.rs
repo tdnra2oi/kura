@@ -450,12 +450,12 @@ where
     if was_unloaded {
         load_node_children(node, false, reader);
     }
-    if !node.children.is_empty() {
-        node.expanded = true;
-        true
-    } else {
+    if node.children.is_empty() {
         node.expanded = false;
         was_unloaded
+    } else {
+        node.expanded = true;
+        true
     }
 }
 
@@ -547,8 +547,7 @@ mod tests {
             calls.push(normalized.clone());
             map.iter()
                 .find(|(k, _)| paths_equal(k, &normalized))
-                .map(|(_, v)| v.clone())
-                .unwrap_or_else(|| Ok(Vec::new()))
+                .map_or_else(|| Ok(Vec::new()), |(_, v)| v.clone())
         }
     }
 
@@ -828,7 +827,7 @@ mod tests {
         // while `strict_ancestor_paths(&c)` still lists all strict ancestors (needed across refresh).
         assert!(tree.apply_loaded_children(&a, Ok(vec![b.clone()]), true));
         assert!(tree.apply_loaded_children(&b, Ok(vec![c.clone()]), false));
-        assert!(tree.paths_to_load_for_reveal(&c).is_empty());
+        assert_eq!(tree.paths_to_load_for_reveal(&c), Vec::<PathBuf>::new());
         assert_eq!(tree.strict_ancestor_paths(&c), vec![root, a, b.clone()]);
 
         // Externally added sibling under loaded `b` still marks `b` for reload.
@@ -836,9 +835,9 @@ mod tests {
         assert_eq!(tree.paths_to_load_for_reveal(&newly_created), vec![b]);
 
         // Unrooted path needs no loads.
-        assert!(
-            tree.paths_to_load_for_reveal(Path::new("other/dir"))
-                .is_empty()
+        assert_eq!(
+            tree.paths_to_load_for_reveal(Path::new("other/dir")),
+            Vec::<PathBuf>::new()
         );
     }
 }

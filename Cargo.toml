@@ -21,7 +21,37 @@ tracing-appender = "0.2"
 tempfile = "3"
 winresource = "0.1"
 
+[workspace.lints.rust]
+# Use `deny` rather than `forbid` so future Windows API FFI modules can opt in locally with a documented `#[expect]`.
+unsafe_code = "deny"
+
 [workspace.lints.clippy]
+# Broad pedantic suite; specific high-noise or GPUI-friction lints are allowed below.
+pedantic = { level = "warn", priority = -1 }
+
+# Existing structural & safety lints
 mod_module_files = "warn"
 wildcard_imports = "warn"
 let_underscore_must_use = "warn"
+
+# Basic reliability & debug-code hygiene lints (tests allow unwrap/expect via clippy.toml)
+unwrap_used = "warn"
+expect_used = "warn"
+dbg_macro = "warn"
+todo = "warn"
+unimplemented = "warn"
+print_stdout = "warn"
+print_stderr = "warn"
+allow_attributes = "warn"
+allow_attributes_without_reason = "warn"
+
+# Pedantic exclusions tailored for an internal GPUI desktop application workspace
+must_use_candidate = "allow" # Internal app helpers/getters do not benefit from ubiquitous #[must_use] noise
+return_self_not_must_use = "allow" # Companion to must_use_candidate for fluent builder methods
+similar_names = "allow" # Fires frequently on idiomatic domain/UI pairs (tab_id/tab_ix, ws_id/ws_name, row/rows)
+too_many_lines = "allow" # Declarative GPUI render trees and headless UI tests naturally exceed 100 lines
+missing_errors_doc = "allow" # Internal workspace crates document behavior concisely without mandatory # Errors boilerplate
+cast_possible_truncation = "allow" # Bounded/clamped numeric conversions in scoring and UI geometry
+cast_possible_wrap = "allow" # Bounded/clamped numeric conversions in scoring and index arithmetic
+cast_precision_loss = "allow" # Intentional float conversions for UI pixel/scroll math and file size formatting
+struct_excessive_bools = "allow" # Independent serde-backed UI visibility/toggle flags (e.g. SidebarVisibility)

@@ -41,7 +41,7 @@ pub fn normalize_path(path: &Path) -> PathBuf {
                 Some(Component::RootDir) => {
                     // Clamp `..` at root (e.g., `/../a` -> `/a`, `C:\..\a` -> `C:\a`).
                 }
-                Some(Component::Prefix(_)) | Some(Component::ParentDir) | None => {
+                Some(Component::Prefix(_) | Component::ParentDir) | None => {
                     stack.push(Component::ParentDir);
                 }
                 Some(Component::CurDir) => unreachable!("CurDir is never pushed onto stack"),
@@ -102,7 +102,7 @@ pub fn path_breadcrumbs(path: &Path) -> Vec<(String, PathBuf)> {
                     if !label.ends_with('\\') && !label.ends_with('/') {
                         label.push(std::path::MAIN_SEPARATOR);
                     }
-                    *root_path = current.clone();
+                    root_path.clone_from(&current);
                 } else {
                     let label = component.as_os_str().to_string_lossy().into_owned();
                     segments.push((label, current.clone()));
@@ -431,10 +431,10 @@ mod tests {
         use std::ffi::OsString;
         use std::os::windows::ffi::OsStringExt;
 
-        let wide_a1 = PathBuf::from(OsString::from_wide(&[b'a' as u16, 0xD800]));
-        let wide_a1_dup = PathBuf::from(OsString::from_wide(&[b'a' as u16, 0xD800]));
-        let wide_a2 = PathBuf::from(OsString::from_wide(&[b'a' as u16, 0xD801]));
-        let wide_upper_a1 = PathBuf::from(OsString::from_wide(&[b'A' as u16, 0xD800]));
+        let wide_a1 = PathBuf::from(OsString::from_wide(&[u16::from(b'a'), 0xD800]));
+        let wide_a1_dup = PathBuf::from(OsString::from_wide(&[u16::from(b'a'), 0xD800]));
+        let wide_a2 = PathBuf::from(OsString::from_wide(&[u16::from(b'a'), 0xD801]));
+        let wide_upper_a1 = PathBuf::from(OsString::from_wide(&[u16::from(b'A'), 0xD800]));
 
         assert!(paths_equal(&wide_a1, &wide_a1_dup));
         assert!(!paths_equal(&wide_a1, &wide_a2));
@@ -485,7 +485,7 @@ mod tests {
                 ("a".to_string(), PathBuf::from("..").join("..").join("a")),
             ]
         );
-        assert!(path_breadcrumbs(Path::new("")).is_empty());
+        assert_eq!(path_breadcrumbs(Path::new("")), Vec::new());
 
         #[cfg(windows)]
         {
@@ -702,7 +702,7 @@ mod tests {
                 "docs"
             );
 
-            let non_utf8_leaf = OsString::from_wide(&[b'a' as u16, 0xD800]);
+            let non_utf8_leaf = OsString::from_wide(&[u16::from(b'a'), 0xD800]);
             let non_utf8_path = PathBuf::from("projects").join(non_utf8_leaf);
             assert_eq!(display_name_for_path(&non_utf8_path), "a\u{FFFD}");
         }

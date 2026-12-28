@@ -388,10 +388,10 @@ fn find_best_fuzzy(
             score += 20;
         }
 
+        let mut prev = start;
         let mut search_from = start + 1;
         let mut matched_all = true;
         for &target_ch in &needle[1..] {
-            let prev = *positions.last().expect("non-empty positions");
             let found_pos = match fuzzy_mode {
                 FuzzyMode::AnyChar => haystack[search_from..]
                     .iter()
@@ -423,6 +423,7 @@ fn find_best_fuzzy(
                     score -= gap * 3;
                 }
                 positions.push(pos);
+                prev = pos;
                 search_from = pos + 1;
             } else {
                 matched_all = false;
@@ -603,7 +604,7 @@ mod tests {
         let by_path = search_candidates(&candidates, "crates");
         assert_eq!(by_path.len(), 1);
         assert_eq!(candidates[by_path[0].candidate_index].title, "kura-core");
-        assert!(!by_path[0].path_match_indices.is_empty());
+        assert_ne!(by_path[0].path_match_indices, Vec::<usize>::new());
 
         // Unicode / Japanese folder name.
         let jp = search_candidates(&candidates, "議事録");
@@ -619,7 +620,10 @@ mod tests {
         );
 
         // Non-matching query returns empty.
-        assert!(search_candidates(&candidates, "nonexistent_xyz").is_empty());
+        assert_eq!(
+            search_candidates(&candidates, "nonexistent_xyz"),
+            Vec::new()
+        );
     }
 
     #[test]
@@ -694,6 +698,6 @@ mod tests {
         assert_eq!(boundary.len(), 2);
         assert_eq!(candidates[boundary[0].candidate_index].title, "Desktop");
         assert_eq!(candidates[boundary[1].candidate_index].title, "Documents");
-        assert!(!boundary[0].path_match_indices.is_empty());
+        assert_ne!(boundary[0].path_match_indices, Vec::<usize>::new());
     }
 }

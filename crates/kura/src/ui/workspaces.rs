@@ -79,7 +79,7 @@ impl KuraApp {
 
         apply_sidebar_section_height(div().id("sidebar-workspaces-section"), max_height_ratio)
             .test_support()
-            .child(self.render_section_header(
+            .child(Self::render_section_header(
                 SectionHeaderConfig {
                     bar_id: "sidebar-workspaces-header",
                     heading_id: "sidebar-workspaces-heading",
@@ -300,7 +300,7 @@ mod tests {
     use kura_core::session::{PersistedTab, PersistedWorkspace, SessionData};
     use kura_core::sidebar::{SidebarSection, SidebarState, SidebarVisibility};
     use std::fs;
-    use std::path::Path;
+    use std::path::{Path, PathBuf};
 
     fn persisted_tab(path: &Path) -> PersistedTab {
         PersistedTab {
@@ -472,7 +472,7 @@ mod tests {
                 app.read(cx).workspaces().active_workspace().name(),
                 "Workspace 2"
             );
-            assert!(app.read(cx).workspaces().bookmarks().is_empty());
+            assert_eq!(app.read(cx).workspaces().bookmarks(), &[] as &[PathBuf]);
             assert_eq!(app.read(cx).workspaces().tab_count(), 1);
             assert!(paths_equal(
                 &app.read(cx)
@@ -503,7 +503,7 @@ mod tests {
                 .clone();
             assert_eq!(last_saved.workspaces.len(), 2);
             assert_eq!(last_saved.workspaces[1].name, "経理・書類");
-            assert!(last_saved.workspaces[1].bookmarks.is_empty());
+            assert_eq!(last_saved.workspaces[1].bookmarks, Vec::<PathBuf>::new());
             assert!(opened_files.borrow().is_empty());
         });
     }
@@ -762,7 +762,7 @@ mod tests {
             window.render_frame(cx);
             // Open dir_b in Docs workspace and bookmark it
             app1.update(cx, |app, cx| {
-                app.open_or_focus_path(dir_b.path().to_path_buf(), window, cx);
+                app.open_or_focus_path(dir_b.path(), window, cx);
                 app.toggle_active_bookmark(cx);
             });
             window.render_frame(cx);

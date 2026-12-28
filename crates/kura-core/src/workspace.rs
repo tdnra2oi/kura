@@ -44,8 +44,8 @@ impl Workspace {
     }
 
     /// Adds `path` to bookmarks if not already present, returning `true` when inserted.
-    pub fn add_bookmark(&mut self, path: PathBuf) -> bool {
-        let normalized = normalize_path(&path);
+    pub fn add_bookmark(&mut self, path: &Path) -> bool {
+        let normalized = normalize_path(path);
         if self.is_bookmarked(&normalized) {
             return false;
         }
@@ -65,8 +65,8 @@ impl Workspace {
     }
 
     /// Toggles bookmark status for `path`, returning `true` if now bookmarked or `false` if removed.
-    pub fn toggle_bookmark(&mut self, path: PathBuf) -> bool {
-        let normalized = normalize_path(&path);
+    pub fn toggle_bookmark(&mut self, path: &Path) -> bool {
+        let normalized = normalize_path(path);
         if self.remove_bookmark(&normalized) {
             false
         } else {
@@ -80,7 +80,7 @@ impl Workspace {
     /// Returns `Some(true)` if added, `Some(false)` if removed, or `None` if there is no active tab.
     pub fn toggle_active_bookmark(&mut self) -> Option<bool> {
         let current_path = self.active_tab()?.current_path.clone();
-        Some(self.toggle_bookmark(current_path))
+        Some(self.toggle_bookmark(&current_path))
     }
 
     /// Returns all open tabs in display order.
@@ -169,8 +169,8 @@ impl Workspace {
     }
 
     /// Navigates the active tab to `path`, pushing the previous path onto `back_stack`.
-    pub fn navigate_active(&mut self, path: PathBuf) -> bool {
-        let normalized = normalize_path(&path);
+    pub fn navigate_active(&mut self, path: &Path) -> bool {
+        let normalized = normalize_path(path);
         let Some(tab) = self.active_tab_mut() else {
             return false;
         };
@@ -225,7 +225,7 @@ impl Workspace {
         let Some(parent) = self.active_parent_path() else {
             return false;
         };
-        self.navigate_active(parent)
+        self.navigate_active(&parent)
     }
 
     fn from_persisted(
@@ -310,8 +310,8 @@ impl Workspace {
         }
     }
 
-    fn open_or_focus_path_with_id(&mut self, path: PathBuf, next_tab_id: &mut u64) -> TabId {
-        let normalized = normalize_path(&path);
+    fn open_or_focus_path_with_id(&mut self, path: &Path, next_tab_id: &mut u64) -> TabId {
+        let normalized = normalize_path(path);
         if let Some(existing) = self
             .tabs
             .iter()
@@ -321,12 +321,12 @@ impl Workspace {
             self.active_tab_id = id;
             return id;
         }
-        self.open_new_tab_with_id(normalized, next_tab_id)
+        self.open_new_tab_with_id(&normalized, next_tab_id)
     }
 
-    fn open_new_tab_with_id(&mut self, path: PathBuf, next_tab_id: &mut u64) -> TabId {
+    fn open_new_tab_with_id(&mut self, path: &Path, next_tab_id: &mut u64) -> TabId {
         let id = allocate_tab_id(next_tab_id);
-        let current_path = normalize_path(&path);
+        let current_path = normalize_path(path);
         let tab = Tab {
             id,
             title: display_name_for_path(&current_path),
@@ -472,17 +472,15 @@ impl WorkspaceManager {
     /// Creates a new workspace with empty bookmarks and a single initial tab, then activates it.
     ///
     /// When `name` is `None` or blank, generates the smallest unused `"Workspace N"` name (`N >= 2`).
-    pub fn create_workspace(&mut self, name: Option<String>, initial_path: PathBuf) -> WorkspaceId {
+    pub fn create_workspace(&mut self, name: Option<&str>, initial_path: &Path) -> WorkspaceId {
         let resolved_name = name
-            .as_deref()
             .map(str::trim)
             .filter(|s| !s.is_empty())
-            .map(ToOwned::to_owned)
-            .unwrap_or_else(|| self.next_default_workspace_name());
+            .map_or_else(|| self.next_default_workspace_name(), ToOwned::to_owned);
 
         let ws_id = allocate_workspace_id(&mut self.next_workspace_id);
         let tab_id = allocate_tab_id(&mut self.next_tab_id);
-        let current_path = normalize_path(&initial_path);
+        let current_path = normalize_path(initial_path);
 
         let workspace = Workspace {
             id: ws_id,
@@ -506,7 +504,7 @@ impl WorkspaceManager {
     /// Renames `id` to the trimmed `name`.
     ///
     /// Rejects blank names, unknown IDs, and unchanged names.
-    pub fn rename_workspace(&mut self, id: WorkspaceId, name: String) -> bool {
+    pub fn rename_workspace(&mut self, id: WorkspaceId, name: &str) -> bool {
         let trimmed = name.trim();
         if trimmed.is_empty() {
             return false;
@@ -558,7 +556,7 @@ impl WorkspaceManager {
     }
 
     /// Adds `path` to the active workspace's bookmarks if not already present.
-    pub fn add_bookmark(&mut self, path: PathBuf) -> bool {
+    pub fn add_bookmark(&mut self, path: &Path) -> bool {
         self.active_workspace_mut().add_bookmark(path)
     }
 
@@ -568,7 +566,7 @@ impl WorkspaceManager {
     }
 
     /// Toggles bookmark status for `path` in the active workspace.
-    pub fn toggle_bookmark(&mut self, path: PathBuf) -> bool {
+    pub fn toggle_bookmark(&mut self, path: &Path) -> bool {
         self.active_workspace_mut().toggle_bookmark(path)
     }
 
@@ -598,7 +596,7 @@ impl WorkspaceManager {
     }
 
     /// Focuses an existing tab matching `path` in the active workspace, or opens a new tab.
-    pub fn open_or_focus_path(&mut self, path: PathBuf) -> TabId {
+    pub fn open_or_focus_path(&mut self, path: &Path) -> TabId {
         let active_id = self.active_workspace_id;
         let next_tab_id = &mut self.next_tab_id;
         let ws = active_workspace_mut_in(&mut self.workspaces, active_id);
@@ -606,7 +604,7 @@ impl WorkspaceManager {
     }
 
     /// Opens a new tab pointing at `path` in the active workspace and focuses it.
-    pub fn open_new_tab(&mut self, path: PathBuf) -> TabId {
+    pub fn open_new_tab(&mut self, path: &Path) -> TabId {
         let active_id = self.active_workspace_id;
         let next_tab_id = &mut self.next_tab_id;
         let ws = active_workspace_mut_in(&mut self.workspaces, active_id);
@@ -634,7 +632,7 @@ impl WorkspaceManager {
     }
 
     /// Navigates the active tab in the active workspace to `path`.
-    pub fn navigate_active(&mut self, path: PathBuf) -> bool {
+    pub fn navigate_active(&mut self, path: &Path) -> bool {
         self.active_workspace_mut().navigate_active(path)
     }
 
@@ -756,12 +754,12 @@ mod tests {
         let mut ws = WorkspaceManager::from_session(sample_session());
         assert_eq!(ws.tab_count(), 2);
 
-        let focused = ws.open_or_focus_path(PathBuf::from("temp"));
+        let focused = ws.open_or_focus_path(Path::new("temp"));
         assert_eq!(ws.tab_count(), 2);
         assert_eq!(ws.active_tab_id(), focused);
         assert_eq!(ws.active_tab().unwrap().title, "Temp");
 
-        let created = ws.open_or_focus_path(PathBuf::from("archive"));
+        let created = ws.open_or_focus_path(Path::new("archive"));
         assert_eq!(ws.tab_count(), 3);
         assert_eq!(ws.active_tab_id(), created);
         assert_eq!(ws.tabs()[0].current_path, PathBuf::from("projects"));
@@ -788,12 +786,12 @@ mod tests {
         let mut ws = WorkspaceManager::from_session(sample_session());
         assert!(ws.is_active_bookmarked());
 
-        assert!(!ws.add_bookmark(PathBuf::from("projects/.")));
+        assert!(!ws.add_bookmark(Path::new("projects/.")));
         assert_eq!(ws.bookmarks().len(), 2);
 
         #[cfg(windows)]
         {
-            assert!(!ws.add_bookmark(PathBuf::from("PROJECTS")));
+            assert!(!ws.add_bookmark(Path::new("PROJECTS")));
             assert_eq!(ws.bookmarks().len(), 2);
         }
 
@@ -819,7 +817,7 @@ mod tests {
         assert_eq!(ws.active_tab_id(), active_id_before);
         assert_eq!(ws.tab_count(), 2);
 
-        assert!(ws.add_bookmark(PathBuf::from("notes")));
+        assert!(ws.add_bookmark(Path::new("notes")));
         assert_eq!(
             ws.bookmarks(),
             &[PathBuf::from("archive"), PathBuf::from("notes")]
@@ -850,8 +848,8 @@ mod tests {
     #[test]
     fn navigation_history_back_and_forward_works() {
         let mut ws = WorkspaceManager::from_session(sample_session());
-        assert!(ws.navigate_active(PathBuf::from("projects/kura")));
-        assert!(ws.navigate_active(PathBuf::from("projects/kura/src")));
+        assert!(ws.navigate_active(Path::new("projects/kura")));
+        assert!(ws.navigate_active(Path::new("projects/kura/src")));
         assert!(!ws.is_active_bookmarked());
 
         assert!(ws.go_back());
@@ -941,23 +939,23 @@ mod tests {
     fn open_new_tab_open_or_focus_and_bookmarks_store_normalized_paths() {
         let mut ws = WorkspaceManager::from_session(sample_session());
 
-        let created = ws.open_new_tab(PathBuf::from("projects/./kura/../docs/"));
+        let created = ws.open_new_tab(Path::new("projects/./kura/../docs/"));
         let expected_docs = PathBuf::from("projects").join("docs");
         assert_eq!(ws.active_tab_id(), created);
         assert_eq!(ws.active_tab().unwrap().current_path, expected_docs);
         assert_eq!(ws.active_tab().unwrap().title, "docs");
 
         let tab_count_before = ws.tab_count();
-        let focused = ws.open_or_focus_path(PathBuf::from("projects/docs/sub/.."));
+        let focused = ws.open_or_focus_path(Path::new("projects/docs/sub/.."));
         assert_eq!(focused, created);
         assert_eq!(ws.tab_count(), tab_count_before);
 
-        assert!(ws.add_bookmark(PathBuf::from("workspace/sub/..")));
+        assert!(ws.add_bookmark(Path::new("workspace/sub/..")));
         assert_eq!(ws.bookmarks().last(), Some(&PathBuf::from("workspace")));
 
-        assert!(ws.toggle_bookmark(PathBuf::from("notes/./sub/..")));
+        assert!(ws.toggle_bookmark(Path::new("notes/./sub/..")));
         assert_eq!(ws.bookmarks().last(), Some(&PathBuf::from("notes")));
-        assert!(!ws.toggle_bookmark(PathBuf::from("notes/sub/..")));
+        assert!(!ws.toggle_bookmark(Path::new("notes/sub/..")));
         assert!(!ws.is_bookmarked(Path::new("notes")));
     }
 
@@ -973,7 +971,7 @@ mod tests {
         ));
 
         let expected_kura = PathBuf::from("projects").join("kura");
-        assert!(ws.navigate_active(PathBuf::from("projects/./kura/src/..")));
+        assert!(ws.navigate_active(Path::new("projects/./kura/src/..")));
         assert_eq!(ws.active_tab().unwrap().current_path, expected_kura);
         assert_eq!(ws.active_tab().unwrap().title, "kura");
         assert_eq!(
@@ -981,7 +979,7 @@ mod tests {
             vec![PathBuf::from("projects")]
         );
 
-        assert!(!ws.navigate_active(PathBuf::from("projects/kura/.")));
+        assert!(!ws.navigate_active(Path::new("projects/kura/.")));
         assert_eq!(ws.active_tab().unwrap().back_stack.len(), 1);
 
         assert!(ws.go_back());
@@ -1033,7 +1031,7 @@ mod tests {
         );
 
         for terminal in ["a/..", ".", "..", "../..", ""] {
-            ws.open_new_tab(PathBuf::from(terminal));
+            ws.open_new_tab(Path::new(terminal));
             let expected = normalize_path(Path::new(terminal));
             assert!(
                 !ws.can_go_up(),
@@ -1043,7 +1041,7 @@ mod tests {
             assert_eq!(ws.active_tab().unwrap().current_path, expected);
         }
 
-        ws.open_new_tab(PathBuf::from("../../a"));
+        ws.open_new_tab(Path::new("../../a"));
         assert!(ws.can_go_up());
         assert!(ws.go_up());
         assert_eq!(
@@ -1055,12 +1053,12 @@ mod tests {
 
         #[cfg(windows)]
         {
-            ws.open_new_tab(PathBuf::from(r"C:\projects\.."));
+            ws.open_new_tab(Path::new(r"C:\projects\.."));
             assert_eq!(ws.active_tab().unwrap().current_path, PathBuf::from(r"C:\"));
             assert!(!ws.can_go_up());
             assert!(!ws.go_up());
 
-            ws.open_new_tab(PathBuf::from(r"C:\projects\kura\.."));
+            ws.open_new_tab(Path::new(r"C:\projects\kura\.."));
             assert_eq!(
                 ws.active_tab().unwrap().current_path,
                 PathBuf::from(r"C:\projects")
@@ -1070,7 +1068,7 @@ mod tests {
             assert_eq!(ws.active_tab().unwrap().current_path, PathBuf::from(r"C:\"));
             assert!(!ws.can_go_up());
 
-            ws.open_new_tab(PathBuf::from(r"\\server\share\docs"));
+            ws.open_new_tab(Path::new(r"\\server\share\docs"));
             assert!(ws.can_go_up());
             assert!(ws.go_up());
             assert_eq!(
@@ -1080,7 +1078,7 @@ mod tests {
             assert!(!ws.can_go_up());
             assert!(!ws.go_up());
 
-            ws.open_new_tab(PathBuf::from(r"\\server\share\docs\.."));
+            ws.open_new_tab(Path::new(r"\\server\share\docs\.."));
             assert_eq!(
                 ws.active_tab().unwrap().current_path,
                 PathBuf::from(r"\\server\share\")
@@ -1088,14 +1086,14 @@ mod tests {
             assert!(!ws.can_go_up());
             assert!(!ws.go_up());
 
-            ws.open_new_tab(PathBuf::from(r"C:..\a"));
+            ws.open_new_tab(Path::new(r"C:..\a"));
             assert!(ws.can_go_up());
             assert!(ws.go_up());
             assert_eq!(ws.active_tab().unwrap().current_path, PathBuf::from("C:.."));
             assert!(!ws.can_go_up());
             assert!(!ws.go_up());
 
-            ws.open_new_tab(PathBuf::from(r"C:a\.."));
+            ws.open_new_tab(Path::new(r"C:a\.."));
             assert_eq!(ws.active_tab().unwrap().current_path, PathBuf::from("C:"));
             assert!(!ws.can_go_up());
             assert!(!ws.go_up());
@@ -1103,12 +1101,12 @@ mod tests {
 
         #[cfg(not(windows))]
         {
-            ws.open_new_tab(PathBuf::from("/projects/.."));
+            ws.open_new_tab(Path::new("/projects/.."));
             assert_eq!(ws.active_tab().unwrap().current_path, PathBuf::from("/"));
             assert!(!ws.can_go_up());
             assert!(!ws.go_up());
 
-            ws.open_new_tab(PathBuf::from("/projects/kura/.."));
+            ws.open_new_tab(Path::new("/projects/kura/.."));
             assert!(ws.can_go_up());
             assert!(ws.go_up());
             assert_eq!(ws.active_tab().unwrap().current_path, PathBuf::from("/"));
@@ -1121,27 +1119,27 @@ mod tests {
         let mut mgr = WorkspaceManager::from_session(sample_session());
         assert_eq!(mgr.workspace_count(), 1);
 
-        let ws2_id = mgr.create_workspace(None, PathBuf::from("finance/./invoices/"));
+        let ws2_id = mgr.create_workspace(None, Path::new("finance/./invoices/"));
         assert_eq!(mgr.workspace_count(), 2);
         assert_eq!(mgr.active_workspace_id(), ws2_id);
         let ws2 = mgr.active_workspace();
         assert_eq!(ws2.name(), "Workspace 2");
-        assert!(ws2.bookmarks().is_empty());
+        assert_eq!(ws2.bookmarks(), &[] as &[PathBuf]);
         assert_eq!(ws2.tab_count(), 1);
         assert_eq!(
             ws2.active_tab().unwrap().current_path,
             PathBuf::from("finance").join("invoices")
         );
 
-        let ws3_id = mgr.create_workspace(Some("  Workspace 3  ".into()), PathBuf::from("notes"));
+        let ws3_id = mgr.create_workspace(Some("  Workspace 3  "), Path::new("notes"));
         assert_eq!(mgr.workspace(ws3_id).unwrap().name(), "Workspace 3");
 
         // Auto-numbering skips existing "Workspace 2" and "Workspace 3"
-        let ws4_id = mgr.create_workspace(None, PathBuf::from("personal"));
+        let ws4_id = mgr.create_workspace(None, Path::new("personal"));
         assert_eq!(mgr.workspace(ws4_id).unwrap().name(), "Workspace 4");
 
         // Blank explicit name falls back to auto-numbering
-        let ws5_id = mgr.create_workspace(Some("   ".into()), PathBuf::from("sandbox"));
+        let ws5_id = mgr.create_workspace(Some("   "), Path::new("sandbox"));
         assert_eq!(mgr.workspace(ws5_id).unwrap().name(), "Workspace 5");
     }
 
@@ -1149,14 +1147,14 @@ mod tests {
     fn switching_workspaces_isolates_bookmarks_tabs_history_and_assigns_unique_tab_ids() {
         let mut mgr = WorkspaceManager::from_session(sample_session());
         let ws1_id = mgr.active_workspace_id();
-        assert!(mgr.navigate_active(PathBuf::from("projects/kura")));
-        assert!(mgr.navigate_active(PathBuf::from("projects/kura/src")));
+        assert!(mgr.navigate_active(Path::new("projects/kura")));
+        assert!(mgr.navigate_active(Path::new("projects/kura/src")));
         assert!(mgr.go_back());
         let ws1_tab_ids: Vec<TabId> = mgr.tabs().iter().map(|t| t.id).collect();
 
-        let ws2_id = mgr.create_workspace(Some("経理・書類".into()), PathBuf::from("invoices"));
-        assert!(mgr.add_bookmark(PathBuf::from("contracts")));
-        let ws2_extra_tab = mgr.open_new_tab(PathBuf::from("receipts"));
+        let ws2_id = mgr.create_workspace(Some("経理・書類"), Path::new("invoices"));
+        assert!(mgr.add_bookmark(Path::new("contracts")));
+        let ws2_extra_tab = mgr.open_new_tab(Path::new("receipts"));
         let ws2_tab_ids: Vec<TabId> = mgr.tabs().iter().map(|t| t.id).collect();
 
         // Tab IDs are globally unique across workspaces
@@ -1210,22 +1208,22 @@ mod tests {
         let mut mgr = WorkspaceManager::from_session(sample_session());
         let ws1_id = mgr.active_workspace_id();
 
-        assert!(!mgr.rename_workspace(ws1_id, String::new()));
-        assert!(!mgr.rename_workspace(ws1_id, "   ".to_string()));
-        assert!(!mgr.rename_workspace(ws1_id, DEFAULT_WORKSPACE_NAME.to_string()));
-        assert!(!mgr.rename_workspace(WorkspaceId(999), "Valid".to_string()));
+        assert!(!mgr.rename_workspace(ws1_id, ""));
+        assert!(!mgr.rename_workspace(ws1_id, "   "));
+        assert!(!mgr.rename_workspace(ws1_id, DEFAULT_WORKSPACE_NAME));
+        assert!(!mgr.rename_workspace(WorkspaceId(999), "Valid"));
 
-        assert!(mgr.rename_workspace(ws1_id, "  案件A（開発）  ".to_string()));
+        assert!(mgr.rename_workspace(ws1_id, "  案件A（開発）  "));
         assert_eq!(mgr.active_workspace().name(), "案件A（開発）");
-        assert!(!mgr.rename_workspace(ws1_id, "案件A（開発）".to_string()));
+        assert!(!mgr.rename_workspace(ws1_id, "案件A（開発）"));
     }
 
     #[test]
     fn delete_workspace_handles_inactive_active_and_protects_last_remaining() {
         let mut mgr = WorkspaceManager::from_session(sample_session());
         let ws1_id = mgr.active_workspace_id();
-        let ws2_id = mgr.create_workspace(Some("Two".into()), PathBuf::from("two"));
-        let ws3_id = mgr.create_workspace(Some("Three".into()), PathBuf::from("three"));
+        let ws2_id = mgr.create_workspace(Some("Two"), Path::new("two"));
+        let ws3_id = mgr.create_workspace(Some("Three"), Path::new("three"));
 
         assert!(!mgr.delete_workspace(WorkspaceId(999)));
 
@@ -1260,8 +1258,8 @@ mod tests {
         assert!(!mgr.select_prev_tab());
         assert_eq!(mgr.active_tab_id(), only_id);
 
-        let second_id = mgr.open_new_tab(PathBuf::from("second"));
-        let third_id = mgr.open_new_tab(PathBuf::from("third"));
+        let second_id = mgr.open_new_tab(Path::new("second"));
+        let third_id = mgr.open_new_tab(Path::new("third"));
         assert_eq!(mgr.active_tab_id(), third_id);
 
         // Next wraps from last -> first -> second -> third
@@ -1287,9 +1285,9 @@ mod tests {
         let ws1_id = mgr.active_workspace_id();
         let ws1_initial_tab = mgr.active_tab_id();
 
-        let ws2_id = mgr.create_workspace(Some("Second".into()), PathBuf::from("alpha"));
+        let ws2_id = mgr.create_workspace(Some("Second"), Path::new("alpha"));
         let ws2_first = mgr.active_tab_id();
-        let ws2_second = mgr.open_new_tab(PathBuf::from("beta"));
+        let ws2_second = mgr.open_new_tab(Path::new("beta"));
         assert_eq!(mgr.active_tab_id(), ws2_second);
 
         assert!(mgr.select_prev_tab());

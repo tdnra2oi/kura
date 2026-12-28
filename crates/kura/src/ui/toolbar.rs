@@ -329,8 +329,7 @@ impl KuraApp {
         let base_dir = self
             .workspaces()
             .active_tab()
-            .map(|tab| tab.current_path.clone())
-            .unwrap_or_default();
+            .map_or_else(PathBuf::new, |tab| tab.current_path.clone());
 
         let Some(candidate) = parse_address_input(&raw, &base_dir) else {
             self.cancel_inline_editor(
@@ -350,7 +349,7 @@ impl KuraApp {
                     window,
                     cx,
                 );
-                self.navigate_active(valid_dir, window, cx);
+                self.navigate_active(&valid_dir, window, cx);
                 self.focus_file_table(window, cx);
                 cx.notify();
             }
@@ -523,7 +522,7 @@ fn build_breadcrumb_row(
                                     move |_ev, window, cx| {
                                         if let Some(app) = app_weak.upgrade() {
                                             app.update(cx, |app, cx| {
-                                                app.navigate_active(path.clone(), window, cx);
+                                                app.navigate_active(&path, window, cx);
                                             });
                                         }
                                     },
@@ -576,7 +575,7 @@ fn build_breadcrumb_row(
                 cx.stop_propagation();
                 if let Some(app) = app_weak.upgrade() {
                     app.update(cx, |app, cx| {
-                        app.navigate_active(path.clone(), window, cx);
+                        app.navigate_active(&path, window, cx);
                     });
                 }
             });
@@ -662,6 +661,7 @@ mod tests {
     };
     use kura_core::sidebar::SidebarState;
     use std::fs;
+    use std::path::PathBuf;
 
     #[test]
     fn compute_collapsed_count_handles_empty_single_fit_overflow_and_narrow_widths() {
@@ -746,7 +746,7 @@ mod tests {
 
             let app_ref = app.read(cx);
             assert!(!app_ref.workspaces().is_active_bookmarked());
-            assert!(app_ref.workspaces().bookmarks().is_empty());
+            assert_eq!(app_ref.workspaces().bookmarks(), &[] as &[PathBuf]);
             assert_eq!(app_ref.workspaces().tab_count(), 2);
             assert_eq!(app_ref.workspaces().active_tab_id(), initial_tab_id);
             assert!(paths_equal(
@@ -760,10 +760,9 @@ mod tests {
             assert!(window.find_by_label("Bookmark").visible());
             assert!(window.find("bookmarks-empty").visible());
             assert_eq!(saved_sessions.borrow().len(), 2);
-            assert!(
-                saved_sessions.borrow()[1].workspaces[0]
-                    .bookmarks
-                    .is_empty()
+            assert_eq!(
+                saved_sessions.borrow()[1].workspaces[0].bookmarks,
+                Vec::<PathBuf>::new()
             );
             assert!(opened_files.borrow().is_empty());
         });
@@ -1006,13 +1005,13 @@ mod tests {
                     .current_path,
                 root.path()
             ));
-            assert!(
-                !app.read(cx)
+            assert_ne!(
+                app.read(cx)
                     .workspaces()
                     .active_tab()
                     .expect("active tab")
-                    .forward_stack
-                    .is_empty()
+                    .forward_stack,
+                Vec::<PathBuf>::new()
             );
 
             // Branching into sub_b (row 1) must clear forward stack.
@@ -1611,7 +1610,7 @@ mod tests {
             // 2. Navigate to deep path so overflow button appears; clicking overflow or crumb
             // must NOT enter edit mode.
             app.update(cx, |app, cx| {
-                app.navigate_active(deep.clone(), window, cx);
+                app.navigate_active(&deep, window, cx);
             });
             window.render_frame(cx);
             assert!(window.find("crumb-overflow").visible());

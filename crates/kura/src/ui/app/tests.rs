@@ -324,8 +324,11 @@ fn async_load_hides_indicator_during_grace_period_shows_after_delay_and_renders_
     });
 
     // Just before the 120ms threshold: still hidden.
-    vcx.background_executor
-        .advance_clock(LOADING_INDICATOR_DELAY - Duration::from_millis(1));
+    vcx.background_executor.advance_clock(
+        LOADING_INDICATOR_DELAY
+            .checked_sub(Duration::from_millis(1))
+            .expect("loading indicator delay >= 1ms"),
+    );
     flush_async(&mut vcx);
     vcx.update(|window, _cx| {
         assert!(window.try_find("file-list-loading").is_none());
@@ -410,7 +413,7 @@ fn stale_async_directory_responses_do_not_overwrite_newer_folder_or_tab(cx: &mut
     // Navigate Tab A into `sub_a` (Request 2) while Request 1 is still pending.
     let tab_b_id = vcx.update(|window, cx| {
         app.update(cx, |app, cx| {
-            app.navigate_active(sub_a.clone(), window, cx);
+            app.navigate_active(&sub_a, window, cx);
         });
         app.read(cx).workspaces().tabs()[1].id
     });

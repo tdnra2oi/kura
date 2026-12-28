@@ -409,7 +409,7 @@ impl TableDelegate for FileTableDelegate {
                                 }
                                 if let Some(app) = app.as_ref().and_then(WeakEntity::upgrade) {
                                     app.update(cx, |app, cx| {
-                                        app.open_or_focus_path(entry_path.clone(), window, cx);
+                                        app.open_or_focus_path(&entry_path, window, cx);
                                     });
                                 }
                             })

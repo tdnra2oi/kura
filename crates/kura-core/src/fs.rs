@@ -51,22 +51,21 @@ pub fn read_directory(path: &Path) -> Result<Vec<FileEntry>, String> {
 
     let mut entries = Vec::new();
     for item in read_dir {
-        let entry = match item {
-            Ok(entry) => entry,
-            Err(_) => continue,
+        let Ok(entry) = item else {
+            continue;
         };
 
         let entry_path = entry.path();
         let name = entry.file_name().to_string_lossy().into_owned();
         let metadata = fs::metadata(&entry_path).ok();
-        let is_dir = metadata
-            .as_ref()
-            .map(|m| m.is_dir())
-            .unwrap_or_else(|| entry.file_type().map(|t| t.is_dir()).unwrap_or(false));
+        let is_dir = metadata.as_ref().map_or_else(
+            || entry.file_type().is_ok_and(|t| t.is_dir()),
+            std::fs::Metadata::is_dir,
+        );
         let size = if is_dir {
             0
         } else {
-            metadata.as_ref().map(|m| m.len()).unwrap_or(0)
+            metadata.as_ref().map_or(0, std::fs::Metadata::len)
         };
         let modified = metadata.and_then(|m| m.modified().ok());
 
@@ -91,17 +90,14 @@ pub fn read_subdirectories(path: &Path) -> Result<Vec<PathBuf>, String> {
 
     let mut dirs = Vec::new();
     for item in read_dir {
-        let entry = match item {
-            Ok(entry) => entry,
-            Err(_) => continue,
+        let Ok(entry) = item else {
+            continue;
         };
         let entry_path = entry.path();
         let is_dir = match entry.file_type() {
             Ok(file_type) if file_type.is_dir() => true,
             Ok(file_type) if file_type.is_file() => false,
-            _ => fs::metadata(&entry_path)
-                .map(|m| m.is_dir())
-                .unwrap_or(false),
+            _ => fs::metadata(&entry_path).is_ok_and(|m| m.is_dir()),
         };
         if is_dir {
             dirs.push(normalize_path(&entry_path));
@@ -117,7 +113,7 @@ pub fn available_drives() -> Vec<PathBuf> {
     #[cfg(windows)]
     {
         ('A'..='Z')
-            .map(|letter| PathBuf::from(format!("{}:\\", letter)))
+            .map(|letter| PathBuf::from(format!("{letter}:\\")))
             .filter(|drive| drive.exists())
             .collect()
     }

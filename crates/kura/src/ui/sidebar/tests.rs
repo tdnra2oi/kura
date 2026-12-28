@@ -107,7 +107,7 @@ fn bookmark_remove_updates_only_bookmarks_and_does_not_close_or_open_tabs(cx: &m
         window.render_frame(cx);
 
         let app_ref = app.read(cx);
-        assert!(app_ref.workspaces().bookmarks().is_empty());
+        assert_eq!(app_ref.workspaces().bookmarks(), &[] as &[PathBuf]);
         assert_eq!(app_ref.workspaces().tab_count(), 1);
         assert!(paths_equal(
             &app_ref
@@ -120,10 +120,9 @@ fn bookmark_remove_updates_only_bookmarks_and_does_not_close_or_open_tabs(cx: &m
         assert!(window.find("bookmarks-empty").visible());
         assert!(window.try_find(("bookmark-item", 0usize)).is_none());
         assert_eq!(saved_sessions.borrow().len(), 2);
-        assert!(
-            saved_sessions.borrow()[1].workspaces[0]
-                .bookmarks
-                .is_empty()
+        assert_eq!(
+            saved_sessions.borrow()[1].workspaces[0].bookmarks,
+            Vec::<PathBuf>::new()
         );
         assert!(opened_files.borrow().is_empty());
     });
@@ -680,8 +679,7 @@ fn sidebar_sections_scroll_independently_and_keep_layout_stable(cx: &mut TestApp
             .clone();
         assert!(
             paths_equal(&active_after_tree, &root.path().join("dir_24")),
-            "expected clicking last folder row to navigate to dir_24, got {:?}",
-            active_after_tree
+            "expected clicking last folder row to navigate to dir_24, got {active_after_tree:?}"
         );
         assert!(opened_files.borrow().is_empty());
     });

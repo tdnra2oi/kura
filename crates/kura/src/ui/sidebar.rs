@@ -76,7 +76,7 @@ impl KuraApp {
                 .bookmarks()
                 .iter()
                 .enumerate()
-                .map(|(ix, path)| self.render_sidebar_bookmark(ix, path, cx))
+                .map(|(ix, path)| Self::render_sidebar_bookmark(ix, path, cx))
                 .collect()
         } else {
             Vec::new()
@@ -92,7 +92,7 @@ impl KuraApp {
                     chip_button(("drive-chip", ix), cx)
                         .test_support()
                         .on_click(cx.listener(move |this, _ev, window, cx| {
-                            this.open_or_focus_path(target.clone(), window, cx);
+                            this.open_or_focus_path(&target, window, cx);
                         }))
                         .child(ui_icon(IconName::HardDrive, Size::XSmall))
                         .child(label)
@@ -158,7 +158,7 @@ impl KuraApp {
                                 limits.bookmarks,
                             )
                             .test_support()
-                            .child(self.render_section_header(
+                            .child(Self::render_section_header(
                                 SectionHeaderConfig {
                                     bar_id: "sidebar-bookmarks-header",
                                     heading_id: "sidebar-bookmarks-heading",
@@ -190,7 +190,7 @@ impl KuraApp {
                                 .overflow_hidden()
                                 .flex()
                                 .flex_col()
-                                .child(self.render_section_header(
+                                .child(Self::render_section_header(
                                     SectionHeaderConfig {
                                         bar_id: "sidebar-folders-header",
                                         heading_id: "sidebar-folders-heading",
@@ -224,7 +224,7 @@ impl KuraApp {
                         .flex_shrink_0()
                         .flex()
                         .flex_col()
-                        .child(self.render_section_header(
+                        .child(Self::render_section_header(
                             SectionHeaderConfig {
                                 bar_id: "sidebar-drives-header",
                                 heading_id: "sidebar-drives-heading",
@@ -251,7 +251,6 @@ impl KuraApp {
     }
 
     pub(super) fn render_section_header(
-        &self,
         config: SectionHeaderConfig,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -268,7 +267,7 @@ impl KuraApp {
             .h(px(SECTION_HEADER_HEIGHT))
             .px_3()
             .bg(header_bg)
-            .when(config.show_top_border, |d| d.border_t_1())
+            .when(config.show_top_border, gpui_kit::Styled::border_t_1)
             .border_b_1()
             .border_color(border_color)
             .flex()
@@ -293,8 +292,8 @@ impl KuraApp {
                     .flex()
                     .items_center()
                     .gap_1()
-                    .when_some(config.extra_action, |d, action| d.child(action))
-                    .child(self.render_section_minimize_button(
+                    .when_some(config.extra_action, gpui_kit::ParentElement::child)
+                    .child(Self::render_section_minimize_button(
                         config.minimize_id,
                         config.minimize_aria_label,
                         config.section,
@@ -305,7 +304,6 @@ impl KuraApp {
     }
 
     fn render_section_minimize_button(
-        &self,
         id: &'static str,
         aria_label: &'static str,
         section: SidebarSection,
@@ -321,12 +319,7 @@ impl KuraApp {
             .into_any_element()
     }
 
-    fn render_sidebar_bookmark(
-        &self,
-        ix: usize,
-        path: &Path,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
+    fn render_sidebar_bookmark(ix: usize, path: &Path, cx: &mut Context<Self>) -> AnyElement {
         let target = path.to_path_buf();
         let remove_target = target.clone();
         let title_text = display_name_for_path(path);
@@ -352,7 +345,7 @@ impl KuraApp {
             .justify_between()
             .gap_1()
             .on_click(cx.listener(move |this, _ev, window, cx| {
-                this.open_or_focus_path(target.clone(), window, cx);
+                this.open_or_focus_path(&target, window, cx);
             }))
             .child(
                 div()
@@ -460,19 +453,15 @@ fn sidebar_height_limits(
             workspaces: Some(0.25),
             bookmarks: Some(0.30),
         },
-        (true, false, true) => SidebarHeightLimits {
+        // Cap Workspaces at 35% when Folders is visible without Bookmarks, or when Folders is
+        // minimized so an overflowing Bookmarks list cannot squish Workspaces.
+        (true, false, true) | (true, true, false) => SidebarHeightLimits {
             workspaces: Some(0.35),
             bookmarks: None,
         },
         (false, true, true) => SidebarHeightLimits {
             workspaces: None,
             bookmarks: Some(0.40),
-        },
-        // When Folders is minimized, cap Workspaces at 35% so an overflowing Bookmarks list cannot
-        // squish it, while letting Bookmarks absorb all remaining height without dead space.
-        (true, true, false) => SidebarHeightLimits {
-            workspaces: Some(0.35),
-            bookmarks: None,
         },
         _ => SidebarHeightLimits {
             workspaces: None,
