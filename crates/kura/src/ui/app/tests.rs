@@ -1,6 +1,9 @@
 use super::KuraApp;
 use crate::ui::dir_loader::test_utils::ManualGate;
-use crate::ui::dir_loader::{DirectoryReader, LOADING_INDICATOR_DELAY};
+use crate::ui::dir_loader::{DirectoryReader, LOADING_INDICATOR_DELAY, default_directory_reader};
+use crate::ui::dir_watcher::{
+    WATCH_DEBOUNCE_DELAY, WATCH_MAX_DEBOUNCE_WAIT, WatchBackend, WatcherFactory,
+};
 use crate::ui::file_list::DirectoryLoadStatus;
 use crate::ui::test_helpers::{
     flush_async, open_test_app_with_reader, temp_fixture_dir, workspace_from_paths,
@@ -10,6 +13,7 @@ use gpui_kit::component::{Theme, ThemeMode};
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{AppContext as _, Entity, TestAppContext, VisualTestContext, px, size};
 use kura_core::model::FileEntry;
+use kura_core::path::paths_equal;
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::fs;
@@ -604,4 +608,475 @@ fn refresh_in_place_keeps_existing_rows_visible_and_shows_refreshing_after_delay
             Some("after.txt")
         );
     });
+}
+
+#[derive(Default)]
+struct FakeWatchState {
+    current: Option<PathBuf>,
+    watched: Vec<PathBuf>,
+    unwatched: Vec<PathBuf>,
+}
+
+#[derive(Clone)]
+struct FakeWatchHandle {
+    state: Rc<RefCell<FakeWatchState>>,
+    tx: Rc<RefCell<Option<async_channel::Sender<()>>>>,
+}
+
+impl FakeWatchHandle {
+    fn new() -> (Self, WatcherFactory) {
+        let state = Rc::new(RefCell::new(FakeWatchState::default()));
+        let tx = Rc::new(RefCell::new(None));
+        let handle = Self {
+            state: Rc::clone(&state),
+            tx: Rc::clone(&tx),
+        };
+        let factory: WatcherFactory = Box::new(move |sender| {
+            *tx.borrow_mut() = Some(sender);
+            Ok(Box::new(FakeWatchBackend { state }))
+        });
+        (handle, factory)
+    }
+
+    fn trigger(&self) {
+        if let Some(sender) = self.tx.borrow().as_ref() {
+            assert!(!matches!(
+                sender.try_send(()),
+                Err(async_channel::TrySendError::Closed(()))
+            ));
+        }
+    }
+
+    fn current_watched(&self) -> Option<PathBuf> {
+        self.state.borrow().current.clone()
+    }
+
+    fn watched_history(&self) -> Vec<PathBuf> {
+        self.state.borrow().watched.clone()
+    }
+
+    fn unwatched_history(&self) -> Vec<PathBuf> {
+        self.state.borrow().unwatched.clone()
+    }
+}
+
+struct FakeWatchBackend {
+    state: Rc<RefCell<FakeWatchState>>,
+}
+
+impl WatchBackend for FakeWatchBackend {
+    fn watch(&mut self, path: &Path) -> Result<(), String> {
+        let mut state = self.state.borrow_mut();
+        state.current = Some(path.to_path_buf());
+        state.watched.push(path.to_path_buf());
+        Ok(())
+    }
+
+    fn unwatch(&mut self, path: &Path) -> Result<(), String> {
+        let mut state = self.state.borrow_mut();
+        state.unwatched.push(path.to_path_buf());
+        if state
+            .current
+            .as_deref()
+            .is_some_and(|cur| paths_equal(cur, path))
+        {
+            state.current = None;
+        }
+        Ok(())
+    }
+}
+
+fn fake_dir(dir: &Path, name: &str) -> FileEntry {
+    FileEntry {
+        name: name.to_string(),
+        path: dir.join(name),
+        is_dir: true,
+        size: 0,
+        modified: None,
+    }
+}
+
+fn open_test_app_with_watcher(
+    cx: &mut TestAppContext,
+    paths: &[&Path],
+    drives: Vec<PathBuf>,
+    directory_reader: DirectoryReader,
+    watcher_factory: WatcherFactory,
+) -> (Entity<KuraApp>, VisualTestContext) {
+    cx.update(gpui_kit::init);
+    let workspaces = workspace_from_paths(&[], paths);
+    let app_slot: Rc<RefCell<Option<Entity<KuraApp>>>> = Rc::new(RefCell::new(None));
+    let app_slot_for_closure = Rc::clone(&app_slot);
+
+    let window = cx.open_window(size(px(1180.0), px(760.0)), move |window, cx| {
+        let view = cx.new(|cx| {
+            KuraApp::new_for_test_with_watcher(
+                workspaces,
+                drives,
+                directory_reader,
+                watcher_factory,
+                window,
+                cx,
+            )
+        });
+        *app_slot_for_closure.borrow_mut() = Some(view.clone());
+        Root::new(view, window, cx)
+    });
+    let view = app_slot.borrow_mut().take().expect("missing KuraApp view");
+    let mut visual_cx = VisualTestContext::from_window(window.into(), cx);
+    visual_cx.update(gpui_kit::test::TestWindowExt::render_frame);
+    (view, visual_cx)
+}
+
+#[gpui_kit::test]
+fn auto_reload_updates_entries_after_debounce_and_preserves_selection_filter_and_focus(
+    cx: &mut TestAppContext,
+) {
+    let dir = temp_fixture_dir("watch_auto_reload");
+    let (reader, pending) = manual_directory_reader();
+    let (watcher, factory) = FakeWatchHandle::new();
+    let (app, mut vcx) = open_test_app_with_watcher(cx, &[dir.path()], Vec::new(), reader, factory);
+
+    assert!(
+        watcher
+            .current_watched()
+            .as_deref()
+            .is_some_and(|p| paths_equal(p, dir.path()))
+    );
+
+    let (_p1, gate1) = pop_pending_read(&pending);
+    gate1.resolve(Ok(vec![
+        fake_file(dir.path(), "alpha.txt"),
+        fake_file(dir.path(), "beta.txt"),
+    ]));
+    flush_async(&mut vcx);
+
+    // Open the filter bar with `"txt"`, select `beta.txt`, and keep focus in the filter input.
+    vcx.update(|window, cx| {
+        window.press("ctrl-f", cx);
+        window.render_frame(cx);
+        window.input("txt", cx);
+    });
+    flush_async(&mut vcx);
+    vcx.update(|_window, cx| {
+        app.update(cx, |app, cx| {
+            app.file_table
+                .update(cx, |table, cx| table.set_selected_row(1, cx));
+        });
+    });
+    flush_async(&mut vcx);
+
+    // Trigger a filesystem change event and verify nothing reloads before the debounce window elapses.
+    watcher.trigger();
+    flush_async(&mut vcx);
+    vcx.background_executor
+        .advance_clock(WATCH_DEBOUNCE_DELAY.saturating_sub(Duration::from_millis(1)));
+    flush_async(&mut vcx);
+    assert!(pending.lock().expect("pending lock").is_empty());
+
+    // Advancing the final millisecond fires the debounced auto-reload.
+    vcx.background_executor
+        .advance_clock(Duration::from_millis(1));
+    flush_async(&mut vcx);
+
+    let (_p2, gate2) = pop_pending_read(&pending);
+    gate2.resolve(Ok(vec![
+        fake_file(dir.path(), "alpha.txt"),
+        fake_file(dir.path(), "beta.txt"),
+        fake_file(dir.path(), "gamma.txt"),
+        fake_file(dir.path(), "ignored.md"),
+    ]));
+    flush_async(&mut vcx);
+
+    vcx.update(|window, cx| {
+        let app_ref = app.read(cx);
+        let table = app_ref.file_table.read(cx);
+        assert_eq!(table.delegate().total_entries_len(), 4);
+        assert_eq!(table.delegate().entries_len(), 3);
+        assert_eq!(table.delegate().filter_query(), "txt");
+        assert_eq!(table.selected_row(), Some(1));
+        assert_eq!(
+            table.delegate().entry(1).map(|e| e.name.as_str()),
+            Some("beta.txt")
+        );
+        assert!(app_ref.inputs.is_file_filter_focused(window, cx));
+    });
+}
+
+#[gpui_kit::test]
+fn auto_reload_coalesces_burst_events_into_single_reload(cx: &mut TestAppContext) {
+    let dir = temp_fixture_dir("watch_burst_coalesce");
+    let (reader, pending) = manual_directory_reader();
+    let (watcher, factory) = FakeWatchHandle::new();
+    let (_app, mut vcx) =
+        open_test_app_with_watcher(cx, &[dir.path()], Vec::new(), reader, factory);
+
+    let (_p1, gate1) = pop_pending_read(&pending);
+    gate1.resolve(Ok(vec![fake_file(dir.path(), "one.txt")]));
+    flush_async(&mut vcx);
+
+    // Emit 3 events spaced 100ms apart (< 200ms debounce delay).
+    for _ in 0..3 {
+        watcher.trigger();
+        flush_async(&mut vcx);
+        vcx.background_executor
+            .advance_clock(Duration::from_millis(100));
+        flush_async(&mut vcx);
+        assert!(pending.lock().expect("pending lock").is_empty());
+    }
+
+    // After another 100ms (total 200ms since last event), exactly one reload fires.
+    vcx.background_executor
+        .advance_clock(Duration::from_millis(100));
+    flush_async(&mut vcx);
+    assert_eq!(pending.lock().expect("pending lock").len(), 1);
+}
+
+#[gpui_kit::test]
+fn auto_reload_fires_at_max_wait_under_continuous_events(cx: &mut TestAppContext) {
+    let dir = temp_fixture_dir("watch_max_wait");
+    let (reader, pending) = manual_directory_reader();
+    let (watcher, factory) = FakeWatchHandle::new();
+    let (_app, mut vcx) =
+        open_test_app_with_watcher(cx, &[dir.path()], Vec::new(), reader, factory);
+
+    let (_p1, gate1) = pop_pending_read(&pending);
+    gate1.resolve(Ok(vec![fake_file(dir.path(), "stream.log")]));
+    flush_async(&mut vcx);
+
+    // Continuously emit events every 100ms so the trailing 200ms debounce keeps resetting.
+    let step = Duration::from_millis(100);
+    let steps = (WATCH_MAX_DEBOUNCE_WAIT.as_millis() / step.as_millis()) as usize;
+    for i in 0..steps {
+        watcher.trigger();
+        flush_async(&mut vcx);
+        vcx.background_executor.advance_clock(step);
+        flush_async(&mut vcx);
+        if i + 1 < steps {
+            assert!(
+                pending.lock().expect("pending lock").is_empty(),
+                "unexpected early reload at step {i}"
+            );
+        }
+    }
+
+    assert_eq!(pending.lock().expect("pending lock").len(), 1);
+}
+
+#[gpui_kit::test]
+fn switching_tabs_and_navigating_unwatches_old_dir_and_cancels_pending_debounce(
+    cx: &mut TestAppContext,
+) {
+    let dir_a = temp_fixture_dir("watch_switch_a");
+    let dir_b = temp_fixture_dir("watch_switch_b");
+    let dir_c = dir_b.path().join("child");
+    fs::create_dir(&dir_c).expect("failed to create child dir");
+
+    let (reader, pending) = manual_directory_reader();
+    let (watcher, factory) = FakeWatchHandle::new();
+    let (app, mut vcx) = open_test_app_with_watcher(
+        cx,
+        &[dir_a.path(), dir_b.path()],
+        Vec::new(),
+        reader,
+        factory,
+    );
+
+    let (_p1, gate1) = pop_pending_read(&pending);
+    gate1.resolve(Ok(vec![fake_file(dir_a.path(), "a.txt")]));
+    flush_async(&mut vcx);
+
+    // Start a debounce on dir_a, then switch to tab 2 (dir_b) before debounce expires.
+    watcher.trigger();
+    flush_async(&mut vcx);
+    vcx.background_executor
+        .advance_clock(Duration::from_millis(100));
+    flush_async(&mut vcx);
+
+    vcx.update(|window, cx| {
+        app.update(cx, |app, cx| {
+            let tab_b = app.workspaces().tabs()[1].id;
+            app.select_tab(tab_b, window, cx);
+        });
+    });
+    flush_async(&mut vcx);
+
+    let (p2, gate2) = pop_pending_read(&pending);
+    assert!(paths_equal(&p2, dir_b.path()));
+    gate2.resolve(Ok(vec![fake_dir(dir_b.path(), "child")]));
+    flush_async(&mut vcx);
+
+    assert!(
+        watcher
+            .current_watched()
+            .as_deref()
+            .is_some_and(|p| paths_equal(p, dir_b.path()))
+    );
+    assert!(
+        watcher
+            .unwatched_history()
+            .iter()
+            .any(|p| paths_equal(p, dir_a.path()))
+    );
+
+    // Advancing past max-wait must NOT fire the cancelled dir_a debounce.
+    vcx.background_executor
+        .advance_clock(WATCH_MAX_DEBOUNCE_WAIT);
+    flush_async(&mut vcx);
+    assert!(pending.lock().expect("pending lock").is_empty());
+
+    // Navigating into `child` unwatches dir_b and watches dir_c.
+    vcx.update(|window, cx| {
+        app.update(cx, |app, cx| {
+            app.navigate_active(&dir_c, window, cx);
+        });
+    });
+    flush_async(&mut vcx);
+    let (p3, gate3) = pop_pending_read(&pending);
+    assert!(paths_equal(&p3, &dir_c));
+    gate3.resolve(Ok(Vec::new()));
+    flush_async(&mut vcx);
+
+    assert!(
+        watcher
+            .current_watched()
+            .as_deref()
+            .is_some_and(|p| paths_equal(p, &dir_c))
+    );
+    assert!(
+        watcher
+            .unwatched_history()
+            .iter()
+            .any(|p| paths_equal(p, dir_b.path()))
+    );
+    assert_eq!(watcher.watched_history().len(), 3);
+}
+
+#[gpui_kit::test]
+fn watch_event_during_in_flight_load_defers_single_follow_up_reload(cx: &mut TestAppContext) {
+    let dir = temp_fixture_dir("watch_in_flight");
+    let (reader, pending) = manual_directory_reader();
+    let (watcher, factory) = FakeWatchHandle::new();
+    let (_app, mut vcx) =
+        open_test_app_with_watcher(cx, &[dir.path()], Vec::new(), reader, factory);
+
+    // Initial load is still in flight; trigger multiple watch events while waiting.
+    let (_p1, gate1) = pop_pending_read(&pending);
+    watcher.trigger();
+    flush_async(&mut vcx);
+    watcher.trigger();
+    flush_async(&mut vcx);
+    vcx.background_executor
+        .advance_clock(WATCH_MAX_DEBOUNCE_WAIT);
+    flush_async(&mut vcx);
+
+    // In-flight read must not be cancelled or duplicated while running.
+    assert!(pending.lock().expect("pending lock").is_empty());
+
+    // Once the first read resolves, a single debounced follow-up reload is scheduled.
+    gate1.resolve(Ok(vec![fake_file(dir.path(), "v1.txt")]));
+    flush_async(&mut vcx);
+    assert!(pending.lock().expect("pending lock").is_empty());
+
+    vcx.background_executor.advance_clock(WATCH_DEBOUNCE_DELAY);
+    flush_async(&mut vcx);
+    assert_eq!(pending.lock().expect("pending lock").len(), 1);
+}
+
+#[gpui_kit::test]
+fn auto_reload_syncs_loaded_folder_tree_children(cx: &mut TestAppContext) {
+    let root = temp_fixture_dir("watch_tree_sync");
+    let existing_sub = root.path().join("alpha_dir");
+    fs::create_dir(&existing_sub).expect("failed to create initial subdir");
+
+    let (reader, pending) = manual_directory_reader();
+    let (watcher, factory) = FakeWatchHandle::new();
+    let (app, mut vcx) = open_test_app_with_watcher(
+        cx,
+        &[root.path()],
+        vec![root.path().to_path_buf()],
+        reader,
+        factory,
+    );
+
+    let (_p1, gate1) = pop_pending_read(&pending);
+    gate1.resolve(Ok(vec![fake_dir(root.path(), "alpha_dir")]));
+    flush_async(&mut vcx);
+
+    // Expand the root node in Folders so it is loaded and visible.
+    vcx.update(|window, cx| {
+        window.click(("folder-tree-toggle", 0usize), cx);
+    });
+    flush_async(&mut vcx);
+    vcx.update(|_window, cx| {
+        let nodes = app.read(cx).folder_tree.read(cx).visible_nodes();
+        assert_eq!(nodes.len(), 2);
+        assert!(paths_equal(&nodes[1].path, &existing_sub));
+    });
+
+    // Simulate an external directory creation reported via auto-reload.
+    let new_sub = root.path().join("beta_dir");
+    watcher.trigger();
+    flush_async(&mut vcx);
+    vcx.background_executor.advance_clock(WATCH_DEBOUNCE_DELAY);
+    flush_async(&mut vcx);
+
+    let (_p2, gate2) = pop_pending_read(&pending);
+    gate2.resolve(Ok(vec![
+        fake_dir(root.path(), "alpha_dir"),
+        fake_dir(root.path(), "beta_dir"),
+    ]));
+    flush_async(&mut vcx);
+
+    vcx.update(|_window, cx| {
+        let nodes = app.read(cx).folder_tree.read(cx).visible_nodes();
+        assert_eq!(nodes.len(), 3);
+        assert!(paths_equal(&nodes[1].path, &existing_sub));
+        assert!(paths_equal(&nodes[2].path, &new_sub));
+    });
+}
+
+#[gpui_kit::test]
+fn auto_reload_unwatches_directory_when_removed_externally(cx: &mut TestAppContext) {
+    let parent = temp_fixture_dir("watch_removed_parent");
+    let target = parent.path().join("ephemeral");
+    fs::create_dir(&target).expect("failed to create ephemeral dir");
+
+    let (watcher, factory) = FakeWatchHandle::new();
+    let (app, mut vcx) = open_test_app_with_watcher(
+        cx,
+        &[target.as_path()],
+        Vec::new(),
+        default_directory_reader(),
+        factory,
+    );
+    flush_async(&mut vcx);
+
+    assert!(
+        watcher
+            .current_watched()
+            .as_deref()
+            .is_some_and(|p| paths_equal(p, &target))
+    );
+
+    // Delete the watched directory externally and trigger an auto-reload.
+    fs::remove_dir_all(&target).expect("failed to remove target dir");
+    watcher.trigger();
+    flush_async(&mut vcx);
+    vcx.background_executor.advance_clock(WATCH_DEBOUNCE_DELAY);
+    flush_async(&mut vcx);
+
+    vcx.update(|_window, cx| {
+        assert!(matches!(
+            app.read(cx).file_table.read(cx).delegate().load_status(),
+            DirectoryLoadStatus::Error(_)
+        ));
+    });
+    assert!(watcher.current_watched().is_none());
+    assert!(
+        watcher
+            .unwatched_history()
+            .iter()
+            .any(|p| paths_equal(p, &target))
+    );
 }

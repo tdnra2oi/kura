@@ -4051,10 +4051,12 @@ dependencies = [
 name = "kura"
 version = "0.1.0"
 dependencies = [
+ "async-channel",
  "dirs 7.0.0",
  "gpui-kit",
  "jiff 1.1.1",
  "kura-core",
+ "notify",
  "open",
  "tempfile",
  "tracing",

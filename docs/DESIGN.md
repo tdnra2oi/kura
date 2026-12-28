@@ -62,6 +62,7 @@ flowchart LR
     subgraph UI["UI 層 (crates/kura/src/ui/ · GPUI 依存)"]
         App["ui/app.rs (KuraApp: 状態・コマンド集約・イベント購読・非同期読込制御・ルート描画・ステータスバー)"]
         DirLoader["ui/dir_loader.rs (DirectoryLoader: 非同期ディレクトリ読込・世代管理・遅延表示タイマー)"]
+        DirWatcher["ui/dir_watcher.rs (DirectoryWatcher: notify 監視・世代管理・デバウンス制御)"]
 
         subgraph UIViews["UI ビュー群"]
             IconRail["ui/icon_rail.rs (左端アイコンレール・個別／一括開閉)"]
@@ -86,6 +87,7 @@ flowchart LR
         end
 
         App --> DirLoader
+        App --> DirWatcher
         App --> UIViews
         UIViews --> UIShared
     end
@@ -130,6 +132,7 @@ flowchart LR
     App --> FsCore
     App --> OSApp
     DirLoader --> FsCore
+    DirWatcher --> FS
     FolderTreeUI --> FolderTreeCore
     FolderTreeUI --> FsCore
     FileList --> FormatCore
@@ -152,8 +155,9 @@ flowchart LR
 | `src/main.rs` | ログ初期化の保持・`gpui-kit` の初期化（`KuraAssets` 登録・`gpui_kit::init`・OS 外観同期）と `Root` ラッパー付きメインウィンドウの生成 |
 | `src/logging.rs` | `tracing` subscriber 初期化（日次ファイル出力＋デバッグ時コンソール併用）、`WorkerGuard` 管理、`std::panic::set_hook` による未捕捉パニック記録 |
 | `src/ui.rs` | `crate::ui` モジュール定義 |
-| `src/ui/app.rs` | `KuraApp` の状態管理（`WorkspaceManager`・`TransientInputs`・`SidebarState`・`SidebarScrollHandles`・`tab_bar_scroll`・`folder_tree`・`DirectoryLoader`）・OS 外観変更の追従・`TableEvent` / `FolderTreeEvent` 購読とファイル起動・セッション永続化連携・ステータスバー描画・ルート `Render` 実装（横タブバー → ツールバー → フィルタバー → ファイル一覧 → エラーバナー → ステータスバー） |
+| `src/ui/app.rs` | `KuraApp` の状態管理（`WorkspaceManager`・`TransientInputs`・`SidebarState`・`SidebarScrollHandles`・`tab_bar_scroll`・`folder_tree`・`DirectoryLoader`・`DirectoryWatcher`）・OS 外観変更の追従・`TableEvent` / `FolderTreeEvent` 購読とファイル起動・セッション永続化連携・ステータスバー描画・ルート `Render` 実装（横タブバー → ツールバー → フィルタバー → ファイル一覧 → エラーバナー → ステータスバー） |
 | `src/ui/dir_loader.rs` | `DirectoryLoader`（GPUI `BackgroundExecutor` 上での非同期ディレクトリ読込・リクエスト世代管理・`Task` ドロップキャンセル・120ms 遅延ローディング表示タイマー） |
+| `src/ui/dir_watcher.rs` | `DirectoryWatcher`（`notify` によるアクティブディレクトリ非再帰監視・`async-channel` 通知集約・末尾 200ms / 最大待機 1000ms デバウンス・切替時の即時 `unwatch` とキャンセル） |
 | `src/ui/icons.rs` | `gpui_kit::assets::Assets` と `icon_assets!`（`Box` / `FolderTree` / `Pencil` / `SquareStack`）を合成する `KuraAssets` およびサイズ付き `Icon` ヘルパー `ui_icon` |
 | `src/ui/icon_rail.rs` | ウィンドウ左端の縦アイコンレール（各セクションの個別トグル・一括最小化／復元）の描画・入力処理 |
 | `src/ui/workspaces.rs` | `Workspaces` セクション（切替・`+ New`・削除・行ダブルクリック／編集ボタン）および一時編集状態 `WorkspaceNameEditor`（`gpui-kit` `Input` によるインライン名前変更）の描画・入力処理 |
@@ -213,6 +217,8 @@ flowchart LR
 | クレート | 使用元 | 役割 | 採用理由 |
 | :--- | :--- | :--- | :--- |
 | `gpui-kit` | `kura` | GPUI 基盤（ウィンドウ管理・GPU 描画・イベント処理）および `gpui-component` UI コンポーネント群（`DataTable`・`ActiveTheme` 等） | WebView を使わず Rust ネイティブで軽量・高フレームレートな UI と Windows 日本語 IME 入力・共通コンポーネント基盤を実現するため |
+| `notify` | `kura` | ファイルシステム変更監視 | Windows の `ReadDirectoryChangesW` を通じてアクティブディレクトリの外部変更を低負荷に検知し、一覧を自動リロードするため |
+| `async-channel` | `kura` | 監視スレッドから GPUI UI タスクへの有界通知チャネル | 容量 1 の bounded チャネルで大量の OS 変更イベントを非ブロッキングに畳み込み、GPUI の非同期タスクへ安全に橋渡しするため |
 | `open` | `kura` | ファイルの既定アプリ起動 | 選択したファイルを OS の関連付けアプリでそのまま開くため |
 | `serde` / `serde_json` | `kura-core` | セッションデータの JSON 変換 | `session.json` の読み書きを型安全かつ簡潔に実装するため |
 | `dirs` | `kura-core` | OS 標準フォルダ・設定保存先の取得 | Windows の `%APPDATA%` や標準ユーザーフォルダを安全に取得するため |

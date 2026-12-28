@@ -1,6 +1,9 @@
 use super::dir_loader::{
     DirectoryLoader, DirectoryReader, LOADING_INDICATOR_DELAY, default_directory_reader,
 };
+#[cfg(test)]
+use super::dir_watcher::noop_watcher_factory;
+use super::dir_watcher::{DirectoryWatcher, WatcherFactory, default_watcher_factory};
 use super::file_list::{
     DirectoryLoadStatus, FileTableDelegate, TabFileViewState, TabViewStateStore,
     apply_file_table_view_state, capture_file_table_view_state,
@@ -31,6 +34,7 @@ type FileOpener = Box<dyn Fn(&Path) -> std::io::Result<()>>;
 
 struct AppDependencies {
     directory_reader: DirectoryReader,
+    watcher_factory: WatcherFactory,
     session_saver: SessionSaver,
     file_opener: FileOpener,
 }
@@ -43,6 +47,14 @@ enum FileListReloadMode {
     RestoreTab,
     /// Capture live view state before reloading and restore it by path/offset (manual Refresh).
     RefreshInPlace,
+    /// Watcher-triggered background reload: preserves live view state, filter, focus, and tab-bar scroll.
+    AutoRefresh,
+}
+
+impl FileListReloadMode {
+    fn is_in_place(self) -> bool {
+        matches!(self, Self::RefreshInPlace | Self::AutoRefresh)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -85,6 +97,7 @@ pub struct KuraApp {
     pub(super) folder_tree: Entity<FolderTreePanel>,
     pub(super) drives: Vec<PathBuf>,
     dir_loader: DirectoryLoader,
+    dir_watcher: DirectoryWatcher,
     error_banner: Option<AppError>,
     focus_handle: FocusHandle,
     session_saver: SessionSaver,
@@ -107,6 +120,7 @@ impl KuraApp {
             drives,
             AppDependencies {
                 directory_reader: default_directory_reader(),
+                watcher_factory: default_watcher_factory(),
                 session_saver: Box::new(save_session),
                 file_opener: Box::new(|path| open::that(path)),
             },
@@ -139,6 +153,7 @@ impl KuraApp {
             Vec::new(),
             AppDependencies {
                 directory_reader: default_directory_reader(),
+                watcher_factory: noop_watcher_factory(),
                 session_saver,
                 file_opener,
             },
@@ -164,6 +179,7 @@ impl KuraApp {
             drives,
             AppDependencies {
                 directory_reader: default_directory_reader(),
+                watcher_factory: noop_watcher_factory(),
                 session_saver,
                 file_opener,
             },
@@ -185,6 +201,31 @@ impl KuraApp {
             Vec::new(),
             AppDependencies {
                 directory_reader,
+                watcher_factory: noop_watcher_factory(),
+                session_saver: Box::new(|_| Ok(())),
+                file_opener: Box::new(|_| Ok(())),
+            },
+            window,
+            cx,
+        )
+    }
+
+    #[cfg(test)]
+    pub(super) fn new_for_test_with_watcher(
+        workspaces: WorkspaceManager,
+        drives: Vec<PathBuf>,
+        directory_reader: DirectoryReader,
+        watcher_factory: WatcherFactory,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        Self::init_with(
+            workspaces,
+            SidebarState::default(),
+            drives,
+            AppDependencies {
+                directory_reader,
+                watcher_factory,
                 session_saver: Box::new(|_| Ok(())),
                 file_opener: Box::new(|_| Ok(())),
             },
@@ -228,8 +269,14 @@ impl KuraApp {
         self.run_navigation_command(window, cx, WorkspaceManager::go_up);
     }
 
-    pub(super) fn refresh_active_directory(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.reload_active_file_table(FileListReloadMode::RefreshInPlace, window, cx);
+    pub(super) fn refresh_active_directory(
+        &mut self,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.dir_watcher.cancel_pending_reload();
+        self.sync_directory_watcher();
+        self.reload_active_file_table_inner(FileListReloadMode::RefreshInPlace, None, cx);
         if self.sidebar.is_visible(SidebarSection::Folders) {
             let active_path = self
                 .workspaces
@@ -239,6 +286,29 @@ impl KuraApp {
                 tree.refresh(active_path.as_deref(), cx);
             });
         }
+        cx.notify();
+    }
+
+    pub(super) fn on_directory_watch_event(&mut self, cx: &mut Context<Self>) {
+        if !self.dir_watcher.is_watching() {
+            return;
+        }
+        if self.dir_loader.is_loading() {
+            self.dir_watcher.mark_reload_pending();
+        } else {
+            self.dir_watcher.schedule_debounced_reload(cx);
+        }
+    }
+
+    pub(super) fn fire_debounced_auto_reload(&mut self, generation: u64, cx: &mut Context<Self>) {
+        if !self.dir_watcher.consume_debounce_fire(generation) {
+            return;
+        }
+        if self.dir_loader.is_loading() {
+            self.dir_watcher.mark_reload_pending();
+            return;
+        }
+        self.reload_active_file_table_inner(FileListReloadMode::AutoRefresh, None, cx);
         cx.notify();
     }
 
@@ -682,16 +752,26 @@ impl KuraApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.reload_active_file_table(mode, window, cx);
+        self.dir_watcher.cancel_pending_reload();
+        self.sync_directory_watcher();
+        self.reload_active_file_table_inner(mode, Some(window), cx);
         if self.sidebar.is_visible(SidebarSection::Folders) {
             self.sync_folder_tree_to_active_tab(cx);
         }
     }
 
-    fn reload_active_file_table(
+    fn sync_directory_watcher(&mut self) {
+        let active_path = self
+            .workspaces
+            .active_tab()
+            .map(|tab| tab.current_path.clone());
+        self.dir_watcher.watch_path(active_path.as_deref());
+    }
+
+    fn reload_active_file_table_inner(
         &mut self,
         mode: FileListReloadMode,
-        window: &mut Window,
+        window: Option<&mut Window>,
         cx: &mut Context<Self>,
     ) {
         let Some((tab_id, target_path)) = self
@@ -701,7 +781,10 @@ impl KuraApp {
         else {
             tracing::warn!("Attempted to reload directory with no active tab");
             self.dir_loader.cancel();
-            if mode != FileListReloadMode::RefreshInPlace {
+            self.dir_watcher.clear_watch();
+            if !mode.is_in_place()
+                && let Some(window) = window
+            {
                 self.sync_file_filter_for_reload("", window, cx);
             }
             self.file_table.update(cx, |table, cx| {
@@ -709,14 +792,16 @@ impl KuraApp {
                 table.delegate_mut().set_error("No active tab".to_string());
                 apply_file_table_view_state(table, None, cx);
             });
-            self.scroll_active_tab_into_view();
+            if mode != FileListReloadMode::AutoRefresh {
+                self.scroll_active_tab_into_view();
+            }
             return;
         };
 
         let target_state = match mode {
             FileListReloadMode::Reset => None,
             FileListReloadMode::RestoreTab => self.tab_view_states.get(tab_id).cloned(),
-            FileListReloadMode::RefreshInPlace => {
+            FileListReloadMode::RefreshInPlace | FileListReloadMode::AutoRefresh => {
                 if self.file_table.read(cx).delegate().has_settled_entries() {
                     Some(capture_file_table_view_state(self.file_table.read(cx)))
                 } else {
@@ -730,7 +815,7 @@ impl KuraApp {
             FileListReloadMode::RestoreTab => target_state
                 .as_ref()
                 .map_or_else(String::new, |state| state.filter_query.clone()),
-            FileListReloadMode::RefreshInPlace => self
+            FileListReloadMode::RefreshInPlace | FileListReloadMode::AutoRefresh => self
                 .file_table
                 .read(cx)
                 .delegate()
@@ -738,11 +823,13 @@ impl KuraApp {
                 .to_string(),
         };
 
-        if mode != FileListReloadMode::RefreshInPlace {
+        if !mode.is_in_place()
+            && let Some(window) = window
+        {
             self.sync_file_filter_for_reload(&next_filter_query, window, cx);
         }
 
-        let keep_existing = mode == FileListReloadMode::RefreshInPlace;
+        let keep_existing = mode.is_in_place();
         self.file_table.update(cx, |table, cx| {
             table.delegate_mut().set_filter_query(next_filter_query);
             table.delegate_mut().begin_loading(keep_existing);
@@ -752,7 +839,9 @@ impl KuraApp {
                 apply_file_table_view_state(table, None, cx);
             }
         });
-        self.scroll_active_tab_into_view();
+        if mode != FileListReloadMode::AutoRefresh {
+            self.scroll_active_tab_into_view();
+        }
 
         let generation = self.dir_loader.begin_load();
         let read_fut = self
@@ -797,10 +886,25 @@ impl KuraApp {
                             entry_count = entries.len(),
                             "Loaded directory"
                         );
+                        if mode == FileListReloadMode::AutoRefresh
+                            && app.sidebar.is_visible(SidebarSection::Folders)
+                        {
+                            let subdirs: Vec<PathBuf> = entries
+                                .iter()
+                                .filter(|entry| entry.is_dir)
+                                .map(|entry| entry.path.clone())
+                                .collect();
+                            app.folder_tree.update(cx, |tree, cx| {
+                                tree.sync_loaded_children(&target_path, subdirs, cx);
+                            });
+                        }
                         app.file_table.update(cx, |table, cx| {
                             table.delegate_mut().set_loaded(entries);
                             apply_file_table_view_state(table, target_state.as_ref(), cx);
                         });
+                        if app.dir_watcher.take_reload_pending() {
+                            app.dir_watcher.schedule_debounced_reload(cx);
+                        }
                     }
                     Err(err) => {
                         tracing::warn!(
@@ -812,6 +916,9 @@ impl KuraApp {
                             table.delegate_mut().set_error(err);
                             apply_file_table_view_state(table, None, cx);
                         });
+                        // Release the OS watch without performing sync FS checks on the UI thread;
+                        // manual refresh or subsequent navigation re-establishes watching.
+                        app.dir_watcher.clear_watch();
                     }
                 }
                 cx.notify();
@@ -874,6 +981,7 @@ impl KuraApp {
             folder_tree,
             drives,
             dir_loader: DirectoryLoader::new(deps.directory_reader),
+            dir_watcher: DirectoryWatcher::new(deps.watcher_factory, cx),
             error_banner: None,
             focus_handle: cx.focus_handle().tab_stop(false),
             session_saver: deps.session_saver,

@@ -327,6 +327,36 @@ impl FolderTree {
             refresh_node(root, reader);
         }
     }
+
+    /// Synchronizes an already-loaded node's direct children with a freshly read subdirectory
+    /// listing without touching unloaded nodes or discarding descendant expansion state.
+    ///
+    /// Returns `true` if the node's child list or expansion state changed.
+    pub fn sync_loaded_children(&mut self, path: &Path, children: Vec<PathBuf>) -> bool {
+        let normalized = normalize_path(path);
+        let Some(node) = find_node_mut(&mut self.roots, &normalized) else {
+            return false;
+        };
+        if node.load_state != LoadState::Loaded {
+            return false;
+        }
+
+        let prev_paths: Vec<PathBuf> = node.children.iter().map(|c| c.path.clone()).collect();
+        let prev_expanded = node.expanded;
+
+        apply_children_result(node, true, Ok(children));
+        if node.children.is_empty() {
+            node.expanded = false;
+        }
+
+        let children_unchanged = node.children.len() == prev_paths.len()
+            && node
+                .children
+                .iter()
+                .zip(prev_paths.iter())
+                .all(|(child, prev)| paths_equal(&child.path, prev));
+        !(children_unchanged && node.expanded == prev_expanded)
+    }
 }
 
 impl FolderNode {
@@ -839,5 +869,40 @@ mod tests {
             tree.paths_to_load_for_reveal(Path::new("other/dir")),
             Vec::<PathBuf>::new()
         );
+    }
+
+    #[test]
+    fn sync_loaded_children_updates_loaded_node_and_preserves_descendants() {
+        let root = PathBuf::from("root");
+        let a = root.join("a");
+        let a_child = a.join("nested");
+        let b = root.join("b");
+        let c = root.join("c");
+
+        let mut tree = FolderTree::new(vec![root.clone()]);
+
+        // Unloaded nodes are left untouched so lazy loading is never bypassed.
+        assert!(!tree.sync_loaded_children(&root, vec![a.clone()]));
+        assert_eq!(tree.is_node_loaded(&root), Some(false));
+
+        // Load and expand `root` and `root/a`.
+        assert!(tree.apply_loaded_children(&root, Ok(vec![a.clone(), b.clone()]), true));
+        assert!(tree.apply_loaded_children(&a, Ok(vec![a_child.clone()]), true));
+        assert_eq!(tree.is_node_expanded(&a), Some(true));
+
+        // Identical child list reports no change.
+        assert!(!tree.sync_loaded_children(&root, vec![b.clone(), a.clone()]));
+
+        // Adding `c` and removing `b` reports a change while preserving `a`'s expanded subtree.
+        assert!(tree.sync_loaded_children(&root, vec![a.clone(), c.clone()]));
+        assert_eq!(tree.is_node_expanded(&a), Some(true));
+        let visible_paths: Vec<PathBuf> =
+            tree.visible_nodes().into_iter().map(|n| n.path).collect();
+        assert_eq!(visible_paths, vec![root.clone(), a, a_child, c]);
+
+        // Clearing all children collapses the node and reports a change.
+        assert!(tree.sync_loaded_children(&root, Vec::new()));
+        assert_eq!(tree.is_node_expanded(&root), Some(false));
+        assert!(!tree.sync_loaded_children(&root, Vec::new()));
     }
 }

@@ -1,5 +1,6 @@
 pub mod app;
 mod dir_loader;
+mod dir_watcher;
 mod file_list;
 mod filter_bar;
 mod folder_tree;

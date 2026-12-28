@@ -71,6 +71,11 @@ impl DirectoryLoader {
         self.generation == generation
     }
 
+    /// Returns `true` while an asynchronous directory read is in flight.
+    pub(super) fn is_loading(&self) -> bool {
+        self.active_load_task.is_some()
+    }
+
     /// Marks `generation` complete and drops its timer/task handles when it is still current.
     ///
     /// Returns `false` if a newer load superseded `generation`.
