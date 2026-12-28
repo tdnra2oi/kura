@@ -611,8 +611,7 @@ fn long_folder_name_keeps_open_tab_within_name_column_and_narrow_window_scrolls(
             .x;
         assert!(
             max_scroll_x > px(0.0),
-            "expected horizontal overflow in narrow window, got max_offset.x = {:?}",
-            max_scroll_x
+            "expected horizontal overflow in narrow window, got max_offset.x = {max_scroll_x:?}"
         );
     });
 }
@@ -942,7 +941,7 @@ fn folder_navigation_resets_scroll_position_including_empty_and_error(cx: &mut T
         assert!(file_table_horizontal_offset_x(&app, cx) < px(0.0));
 
         app.update(cx, |app, cx| {
-            app.navigate_active(sub_dir.clone(), window, cx)
+            app.navigate_active(&sub_dir, window, cx);
         });
     });
     flush_async(&mut vcx);
@@ -985,7 +984,7 @@ fn folder_navigation_resets_scroll_position_including_empty_and_error(cx: &mut T
         scroll_file_table(&app, px(-600.0), px(-200.0), window, cx);
         assert!(file_table_vertical_offset_y(&app, cx) < px(0.0));
         app.update(cx, |app, cx| {
-            app.navigate_active(empty_dir.clone(), window, cx)
+            app.navigate_active(&empty_dir, window, cx);
         });
     });
     flush_async(&mut vcx);
@@ -1002,7 +1001,7 @@ fn folder_navigation_resets_scroll_position_including_empty_and_error(cx: &mut T
         scroll_file_table(&app, px(-600.0), px(-200.0), window, cx);
         assert!(file_table_vertical_offset_y(&app, cx) < px(0.0));
         app.update(cx, |app, cx| {
-            app.navigate_active(missing_dir.clone(), window, cx)
+            app.navigate_active(&missing_dir, window, cx);
         });
     });
     flush_async(&mut vcx);
@@ -1070,7 +1069,7 @@ fn tab_and_workspace_switches_restore_saved_scroll_while_new_views_start_at_top(
         assert_eq!(file_table_vertical_offset_y(&app, cx), scrolled_y);
 
         app.update(cx, |app, cx| {
-            app.open_or_focus_path(dir_a.path().to_path_buf(), window, cx);
+            app.open_or_focus_path(dir_a.path(), window, cx);
         });
         window.render_frame(cx);
         assert_eq!(file_table_vertical_offset_y(&app, cx), scrolled_y);
@@ -1307,7 +1306,7 @@ fn tab_switches_preserve_and_restore_selection_and_both_scroll_axes(cx: &mut Tes
 
         // Return to Tab B via open_or_focus_path -> restores row 32 (`b_32.txt`) and both scroll axes.
         app.update(cx, |app, cx| {
-            app.open_or_focus_path(dir_b.path().to_path_buf(), window, cx);
+            app.open_or_focus_path(dir_b.path(), window, cx);
         });
     });
     flush_async(&mut vcx);
@@ -1448,7 +1447,7 @@ fn in_tab_navigation_resets_view_state_without_resurrecting_stale_snapshot(
         assert!(app.read(cx).tab_view_states.contains(tab_a_id));
 
         // Navigate into sub_a -> resets selection & scroll and clears Tab A's stale snapshot.
-        app.update(cx, |app, cx| app.navigate_active(sub_a.clone(), window, cx));
+        app.update(cx, |app, cx| app.navigate_active(&sub_a, window, cx));
     });
     flush_async(&mut vcx);
     vcx.update(|window, cx| {

@@ -167,29 +167,26 @@ impl From<RawSessionData> for SessionData {
                 if raw.tabs.is_empty() {
                     (Vec::new(), 0)
                 } else {
-                    let bookmarks = match raw.bookmarks {
-                        Some(bookmarks) => {
-                            tracing::info!("Migrated single-workspace session to workspaces");
-                            deduplicate_paths(bookmarks)
-                        }
-                        None => {
-                            let migrated = deduplicate_paths(raw.tabs.iter().filter_map(|tab| {
-                                if tab.pinned {
-                                    Some(
-                                        tab.home_path
-                                            .clone()
-                                            .unwrap_or_else(|| tab.current_path.clone()),
-                                    )
-                                } else {
-                                    None
-                                }
-                            }));
-                            tracing::info!(
-                                migrated_bookmarks = migrated.len(),
-                                "Migrated legacy pinned-tab session to default workspace"
-                            );
-                            migrated
-                        }
+                    let bookmarks = if let Some(bookmarks) = raw.bookmarks {
+                        tracing::info!("Migrated single-workspace session to workspaces");
+                        deduplicate_paths(bookmarks)
+                    } else {
+                        let migrated = deduplicate_paths(raw.tabs.iter().filter_map(|tab| {
+                            if tab.pinned {
+                                Some(
+                                    tab.home_path
+                                        .clone()
+                                        .unwrap_or_else(|| tab.current_path.clone()),
+                                )
+                            } else {
+                                None
+                            }
+                        }));
+                        tracing::info!(
+                            migrated_bookmarks = migrated.len(),
+                            "Migrated legacy pinned-tab session to default workspace"
+                        );
+                        migrated
                     };
                     let tabs: Vec<PersistedTab> = raw
                         .tabs
@@ -286,9 +283,10 @@ fn resolve_session_file_path(override_path: Option<&str>, config_dir: Option<Pat
         return PathBuf::from(custom);
     }
 
-    config_dir
-        .map(|dir| dir.join("kura").join("session.json"))
-        .unwrap_or_else(|| PathBuf::from(".kura_session.json"))
+    config_dir.map_or_else(
+        || PathBuf::from(".kura_session.json"),
+        |dir| dir.join("kura").join("session.json"),
+    )
 }
 
 fn load_session_from(path: &Path) -> SessionData {
@@ -424,7 +422,7 @@ mod tests {
         assert_eq!(session.active_workspace_index, 0);
         let ws = &session.workspaces[0];
         assert_eq!(ws.name, DEFAULT_WORKSPACE_NAME);
-        assert!(!ws.bookmarks.is_empty());
+        assert_ne!(ws.bookmarks, Vec::<PathBuf>::new());
         assert_eq!(ws.tabs.len(), 1);
         assert_eq!(ws.active_index, 0);
         assert!(paths_equal(&ws.tabs[0].current_path, &ws.bookmarks[0]));
@@ -531,7 +529,7 @@ mod tests {
         save_session_to(&session_path, &expected).expect("save_session_to should succeed");
         let loaded = load_session_from(&session_path);
         assert_eq!(loaded, expected);
-        assert!(loaded.workspaces[0].bookmarks.is_empty());
+        assert_eq!(loaded.workspaces[0].bookmarks, Vec::<PathBuf>::new());
     }
 
     #[test]
@@ -785,7 +783,7 @@ mod tests {
         fs::write(&session_path, legacy_json).expect("failed to write legacy json");
 
         let loaded = load_session_from(&session_path);
-        assert!(loaded.workspaces[0].bookmarks.is_empty());
+        assert_eq!(loaded.workspaces[0].bookmarks, Vec::<PathBuf>::new());
         assert_eq!(loaded.workspaces[0].tabs.len(), 1);
     }
 
@@ -825,13 +823,13 @@ mod tests {
         let invalid_path = temp.path().join("invalid.json");
         fs::write(&invalid_path, "{ invalid json").expect("write invalid json");
         let from_invalid = load_session_from(&invalid_path);
-        assert!(!from_invalid.workspaces.is_empty());
-        assert!(!from_invalid.workspaces[0].tabs.is_empty());
+        assert_ne!(from_invalid.workspaces, Vec::new());
+        assert_ne!(from_invalid.workspaces[0].tabs, Vec::new());
 
         let missing_path = temp.path().join("does_not_exist.json");
         let from_missing = load_session_from(&missing_path);
-        assert!(!from_missing.workspaces.is_empty());
-        assert!(!from_missing.workspaces[0].tabs.is_empty());
+        assert_ne!(from_missing.workspaces, Vec::new());
+        assert_ne!(from_missing.workspaces[0].tabs, Vec::new());
 
         let empty_ws_path = temp.path().join("empty_ws.json");
         fs::write(
@@ -840,15 +838,15 @@ mod tests {
         )
         .expect("write empty workspaces json");
         let from_empty_ws = load_session_from(&empty_ws_path);
-        assert!(!from_empty_ws.workspaces.is_empty());
-        assert!(!from_empty_ws.workspaces[0].tabs.is_empty());
+        assert_ne!(from_empty_ws.workspaces, Vec::new());
+        assert_ne!(from_empty_ws.workspaces[0].tabs, Vec::new());
 
         let empty_tabs_path = temp.path().join("empty_tabs.json");
         fs::write(&empty_tabs_path, r#"{"tabs":[],"active_index":0}"#)
             .expect("write empty tabs json");
         let from_empty_tabs = load_session_from(&empty_tabs_path);
-        assert!(!from_empty_tabs.workspaces.is_empty());
-        assert!(!from_empty_tabs.workspaces[0].tabs.is_empty());
+        assert_ne!(from_empty_tabs.workspaces, Vec::new());
+        assert_ne!(from_empty_tabs.workspaces[0].tabs, Vec::new());
     }
 
     #[test]
@@ -971,7 +969,10 @@ mod tests {
 
             // Restore writable permission before assertions so TempDir cleanup always succeeds.
             let mut writable = fs::metadata(&ro_path).expect("metadata").permissions();
-            #[expect(clippy::permissions_set_readonly_false)]
+            #[expect(
+                clippy::permissions_set_readonly_false,
+                reason = "restore writable permission on TempDir fixture so Windows cleanup succeeds"
+            )]
             writable.set_readonly(false);
             fs::set_permissions(&ro_path, writable).expect("clear readonly");
 

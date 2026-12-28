@@ -58,14 +58,14 @@ struct AppError {
 }
 
 impl AppError {
-    fn session_save(err: String) -> Self {
+    fn session_save(err: &str) -> Self {
         Self {
             kind: AppErrorKind::SessionSave,
             message: format!("Failed to save session: {err}"),
         }
     }
 
-    fn file_open(name: &str, err: std::io::Error) -> Self {
+    fn file_open(name: &str, err: &std::io::Error) -> Self {
         Self {
             kind: AppErrorKind::FileOpen,
             message: format!("Failed to open \"{name}\": {err}"),
@@ -203,13 +203,13 @@ impl KuraApp {
         self.error_banner.as_ref().map(|err| err.message.as_str())
     }
 
-    pub(super) fn rename_workspace_value(&mut self, id: WorkspaceId, next_name: String) -> bool {
+    pub(super) fn rename_workspace_value(&mut self, id: WorkspaceId, next_name: &str) -> bool {
         self.workspaces.rename_workspace(id, next_name)
     }
 
     pub(super) fn navigate_active(
         &mut self,
-        path: PathBuf,
+        path: &Path,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -244,7 +244,7 @@ impl KuraApp {
 
     pub(super) fn open_or_focus_path(
         &mut self,
-        path: PathBuf,
+        path: &Path,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -280,10 +280,9 @@ impl KuraApp {
         let current_path = self
             .workspaces
             .active_tab()
-            .map(|t| t.current_path.clone())
-            .unwrap_or_else(default_initial_path);
+            .map_or_else(default_initial_path, |t| t.current_path.clone());
         self.save_tab_view_state(prev_active, cx);
-        self.workspaces.open_new_tab(current_path);
+        self.workspaces.open_new_tab(&current_path);
         self.persist_and_reload(FileListReloadMode::RestoreTab, window, cx);
         self.restore_focus_after_view_change(dismissed, filter_was_focused, true, window, cx);
     }
@@ -368,7 +367,7 @@ impl KuraApp {
                 .and_then(|row_ix| table.delegate().entry(row_ix).cloned())
         };
         if let Some(entry) = entry {
-            self.activate_entry(entry, window, cx);
+            self.activate_entry(&entry, window, cx);
         }
     }
 
@@ -468,7 +467,9 @@ impl KuraApp {
         let prev_tab = self.workspaces.active_tab_id();
         let target_ws = target.workspace_id();
 
-        let ws_changed = if target_ws != prev_ws {
+        let ws_changed = if target_ws == prev_ws {
+            false
+        } else {
             self.save_tab_view_state(prev_tab, cx);
             if !self.workspaces.select_workspace(target_ws) {
                 self.focus_file_table(window, cx);
@@ -485,8 +486,6 @@ impl KuraApp {
                 self.sidebar_scroll.scroll_workspace_into_view(ix);
             }
             true
-        } else {
-            false
         };
 
         let target_tab = match target {
@@ -494,7 +493,7 @@ impl KuraApp {
                 self.workspaces.select_tab(tab_id);
                 self.workspaces.active_tab_id()
             }
-            QuickSwitcherTarget::Bookmark { path, .. } => self.workspaces.open_or_focus_path(path),
+            QuickSwitcherTarget::Bookmark { path, .. } => self.workspaces.open_or_focus_path(&path),
         };
 
         let tab_changed = target_tab != prev_tab;
@@ -516,10 +515,9 @@ impl KuraApp {
         let initial_path = self
             .workspaces
             .active_tab()
-            .map(|t| t.current_path.clone())
-            .unwrap_or_else(default_initial_path);
+            .map_or_else(default_initial_path, |t| t.current_path.clone());
         self.save_tab_view_state(prev_active_tab, cx);
-        let id = self.workspaces.create_workspace(None, initial_path);
+        let id = self.workspaces.create_workspace(None, &initial_path);
         self.persist_and_reload(FileListReloadMode::RestoreTab, window, cx);
         self.start_workspace_rename(id, window, cx);
         self.sidebar_scroll.reset_bookmarks();
@@ -539,8 +537,7 @@ impl KuraApp {
         let removed_tab_ids: Vec<TabId> = self
             .workspaces
             .workspace(id)
-            .map(|ws| ws.tabs().iter().map(|tab| tab.id).collect())
-            .unwrap_or_default();
+            .map_or_else(Vec::new, |ws| ws.tabs().iter().map(|tab| tab.id).collect());
         let prev_active_ws = self.workspaces.active_workspace_id();
         let deleted = self.workspaces.delete_workspace(id);
         let active_changed = deleted && self.workspaces.active_workspace_id() != prev_active_ws;
@@ -645,7 +642,7 @@ impl KuraApp {
             }
             Err(err) => {
                 tracing::error!(error = %err, "Failed to save session");
-                self.error_banner = Some(AppError::session_save(err));
+                self.error_banner = Some(AppError::session_save(&err));
             }
         }
     }
@@ -732,8 +729,7 @@ impl KuraApp {
             FileListReloadMode::Reset => String::new(),
             FileListReloadMode::RestoreTab => target_state
                 .as_ref()
-                .map(|state| state.filter_query.clone())
-                .unwrap_or_default(),
+                .map_or_else(String::new, |state| state.filter_query.clone()),
             FileListReloadMode::RefreshInPlace => self
                 .file_table
                 .read(cx)
@@ -750,10 +746,10 @@ impl KuraApp {
         self.file_table.update(cx, |table, cx| {
             table.delegate_mut().set_filter_query(next_filter_query);
             table.delegate_mut().begin_loading(keep_existing);
-            if !keep_existing {
-                apply_file_table_view_state(table, None, cx);
-            } else {
+            if keep_existing {
                 cx.notify();
+            } else {
+                apply_file_table_view_state(table, None, cx);
             }
         });
         self.scroll_active_tab_into_view();
@@ -916,7 +912,7 @@ impl KuraApp {
         cx: &mut Context<Self>,
     ) {
         let FolderTreeEvent::Navigate(path) = event;
-        self.navigate_active(path.clone(), window, cx);
+        self.navigate_active(path, window, cx);
     }
 
     fn on_file_table_event(
@@ -929,14 +925,14 @@ impl KuraApp {
         if let TableEvent::DoubleClickedRow(row_ix) = *event {
             let entry = table.read(cx).delegate().entry(row_ix).cloned();
             if let Some(entry) = entry {
-                self.activate_entry(entry, window, cx);
+                self.activate_entry(&entry, window, cx);
             }
         }
     }
 
-    fn activate_entry(&mut self, entry: FileEntry, window: &mut Window, cx: &mut Context<Self>) {
+    fn activate_entry(&mut self, entry: &FileEntry, window: &mut Window, cx: &mut Context<Self>) {
         if entry.is_dir {
-            self.navigate_active(entry.path, window, cx);
+            self.navigate_active(&entry.path, window, cx);
         } else {
             match (self.file_opener)(&entry.path) {
                 Ok(()) => {
@@ -958,7 +954,7 @@ impl KuraApp {
                         error = %err,
                         "Failed to open file with default application"
                     );
-                    self.error_banner = Some(AppError::file_open(&entry.name, err));
+                    self.error_banner = Some(AppError::file_open(&entry.name, &err));
                     cx.notify();
                 }
             }
@@ -1038,8 +1034,7 @@ impl KuraApp {
         let active_path = self
             .workspaces
             .active_tab()
-            .map(|t| t.current_path.display().to_string())
-            .unwrap_or_default();
+            .map_or_else(String::new, |t| t.current_path.display().to_string());
         let (visible_count, total_count, is_filtered, load_status) = {
             let table = self.file_table.read(cx);
             let delegate = table.delegate();

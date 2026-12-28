@@ -226,7 +226,7 @@ impl FolderTreePanel {
         self.pending_expand_tasks.insert(normalized, task);
     }
 
-    fn select_folder(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+    fn select_folder(path: PathBuf, cx: &mut Context<Self>) {
         cx.emit(FolderTreeEvent::Navigate(path));
     }
 
@@ -329,16 +329,15 @@ impl Render for FolderTreePanel {
     }
 }
 
-fn preloaded_lookup<'a>(
-    preloaded: &'a [(PathBuf, Result<Vec<PathBuf>, String>)],
-) -> impl FnMut(&Path) -> Result<Vec<PathBuf>, String> + 'a {
+fn preloaded_lookup(
+    preloaded: &[(PathBuf, Result<Vec<PathBuf>, String>)],
+) -> impl FnMut(&Path) -> Result<Vec<PathBuf>, String> + '_ {
     move |path: &Path| {
         let normalized = normalize_path(path);
         preloaded
             .iter()
             .find(|(p, _)| paths_equal(p, &normalized))
-            .map(|(_, res)| res.clone())
-            .unwrap_or_else(|| Ok(Vec::new()))
+            .map_or_else(|| Ok(Vec::new()), |(_, res)| res.clone())
     }
 }
 
@@ -478,8 +477,8 @@ fn render_folder_row(
         .on_click(move |_ev, _win, cx| {
             cx.stop_propagation();
             if let Some(panel) = panel_weak.upgrade() {
-                panel.update(cx, |panel, cx| {
-                    panel.select_folder(row_path.clone(), cx);
+                panel.update(cx, |_panel, cx| {
+                    FolderTreePanel::select_folder(row_path.clone(), cx);
                 });
             }
         })
@@ -604,7 +603,7 @@ mod tests {
             );
             let active = app.read(cx).workspaces().active_tab().expect("active tab");
             assert!(paths_equal(&active.current_path, root.path()));
-            assert!(active.back_stack.is_empty());
+            assert_eq!(active.back_stack, Vec::<PathBuf>::new());
             assert!(saved_sessions.borrow().is_empty());
             assert!(opened_files.borrow().is_empty());
 
@@ -964,6 +963,8 @@ mod tests {
     fn async_reveal_generation_ignores_stale_ancestor_response_after_tab_switch(
         cx: &mut TestAppContext,
     ) {
+        type PendingSubdir = (PathBuf, ManualGate<Result<Vec<PathBuf>, String>>);
+
         let root = temp_fixture_dir("ft_async_gen");
         let old_dir = root.path().join("old_dir");
         let new_dir = root.path().join("new_dir");
@@ -976,7 +977,6 @@ mod tests {
             vec![root.path().to_path_buf()],
         );
 
-        type PendingSubdir = (PathBuf, ManualGate<Result<Vec<PathBuf>, String>>);
         let pending: Arc<Mutex<VecDeque<PendingSubdir>>> = Arc::new(Mutex::new(VecDeque::new()));
         let pending_for_reader = Arc::clone(&pending);
         let reader: SubdirReader = Arc::new(move |path, _executor| {
@@ -1085,6 +1085,8 @@ mod tests {
 
     #[gpui_kit::test]
     fn reveal_active_path_cancels_in_flight_refresh_task(cx: &mut TestAppContext) {
+        type PendingSubdir = (PathBuf, ManualGate<Result<Vec<PathBuf>, String>>);
+
         let root = temp_fixture_dir("ft_reveal_cancels_refresh");
         let old_dir = root.path().join("old_dir");
         let new_dir = root.path().join("new_dir");
@@ -1097,7 +1099,6 @@ mod tests {
             vec![root.path().to_path_buf()],
         );
 
-        type PendingSubdir = (PathBuf, ManualGate<Result<Vec<PathBuf>, String>>);
         let pending: Arc<Mutex<VecDeque<PendingSubdir>>> = Arc::new(Mutex::new(VecDeque::new()));
         let pending_for_reader = Arc::clone(&pending);
         let reader: SubdirReader = Arc::new(move |path, _executor| {

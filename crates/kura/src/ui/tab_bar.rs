@@ -30,7 +30,7 @@ impl KuraApp {
             .iter()
             .enumerate()
             .map(|(ix, tab)| {
-                self.render_tab_item(ix, tab_count, tab, tab.id == active_id, can_close, cx)
+                Self::render_tab_item(ix, tab_count, tab, tab.id == active_id, can_close, cx)
             })
             .collect();
 
@@ -163,7 +163,6 @@ impl KuraApp {
     }
 
     fn render_tab_item(
-        &self,
         ix: usize,
         total: usize,
         tab: &Tab,

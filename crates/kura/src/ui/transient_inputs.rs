@@ -218,7 +218,7 @@ impl KuraApp {
         let Some(InlineEditor::WorkspaceName(editor)) = self.inputs.take_inline_editor() else {
             return;
         };
-        if self.rename_workspace_value(editor.workspace_id(), editor.value(cx)) {
+        if self.rename_workspace_value(editor.workspace_id(), &editor.value(cx)) {
             self.persist_and_notify(cx);
         } else {
             cx.notify();
@@ -252,7 +252,7 @@ impl KuraApp {
             editor.is_focused(window, cx) || switcher_dismissed.is_some_and(|s| s.was_focused);
         let persisted_change = match editor {
             InlineEditor::WorkspaceName(ws_editor) => {
-                self.rename_workspace_value(ws_editor.workspace_id(), ws_editor.value(cx))
+                self.rename_workspace_value(ws_editor.workspace_id(), &ws_editor.value(cx))
             }
             InlineEditor::AddressBar(_) => false,
         };
@@ -303,7 +303,7 @@ impl KuraApp {
             return;
         };
         let was_focused = editor.is_focused(window, cx);
-        let _ = self.rename_workspace_value(editor.workspace_id(), editor.value(cx));
+        let _ = self.rename_workspace_value(editor.workspace_id(), &editor.value(cx));
         if was_focused {
             self.focus_file_table(window, cx);
         }

@@ -16,7 +16,7 @@ pub fn format_size(bytes: u64) -> String {
     } else if b >= KB {
         format!("{:.1} KB", b / KB)
     } else {
-        format!("{} B", bytes)
+        format!("{bytes} B")
     }
 }
 
@@ -24,13 +24,14 @@ pub fn format_size(bytes: u64) -> String {
 ///
 /// Returns `"-"` when `time` is `None` or outside `jiff::Timestamp`'s representable range.
 pub fn format_modified(time: Option<SystemTime>) -> String {
-    time.and_then(|t| Timestamp::try_from(t).ok())
-        .map(|ts| {
+    time.and_then(|t| Timestamp::try_from(t).ok()).map_or_else(
+        || "-".to_string(),
+        |ts| {
             ts.to_zoned_datetime(TimeZone::system())
                 .strftime("%Y-%m-%d %H:%M")
                 .to_string()
-        })
-        .unwrap_or_else(|| "-".to_string())
+        },
+    )
 }
 
 #[cfg(test)]
@@ -80,7 +81,7 @@ mod tests {
     #[test]
     fn format_modified_returns_dash_for_out_of_range_system_time() {
         let out_of_range = SystemTime::UNIX_EPOCH
-            .checked_add(Duration::from_secs(300_000_000_000))
+            .checked_add(Duration::from_mins(5_000_000_000))
             .expect("year ~11476 should fit in platform SystemTime");
         assert_eq!(format_modified(Some(out_of_range)), "-");
     }

@@ -26,7 +26,21 @@ const TIMESTAMP_FORMAT: &str = "%Y-%m-%dT%H:%M:%S%.3f%:z";
 
 /// Keeps the non-blocking log writer thread alive and flushes buffered logs on drop.
 pub(crate) struct LoggingGuard {
-    _file_guard: Option<WorkerGuard>,
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "held for Drop side effect to flush non-blocking log writer"
+        )
+    )]
+    file_guard: Option<WorkerGuard>,
+}
+
+impl LoggingGuard {
+    #[cfg(test)]
+    fn has_file_guard(&self) -> bool {
+        self.file_guard.is_some()
+    }
 }
 
 /// Initializes global `tracing` logging (daily rotating file + debug stderr) and a panic hook.
@@ -139,9 +153,7 @@ where
 
     BuiltLogging {
         subscriber,
-        guard: LoggingGuard {
-            _file_guard: file_guard,
-        },
+        guard: LoggingGuard { file_guard },
         warnings: InitWarnings {
             filter_warning,
             file_error,
@@ -177,8 +189,7 @@ fn build_env_filter(raw_filter: Option<&str>) -> (EnvFilter, Option<String>) {
 }
 
 fn create_file_appender(log_dir: &Path) -> Result<(NonBlocking, WorkerGuard), String> {
-    fs::create_dir_all(log_dir)
-        .map_err(|err| format!("Failed to create log directory: {}", err))?;
+    fs::create_dir_all(log_dir).map_err(|err| format!("Failed to create log directory: {err}"))?;
 
     let appender = RollingFileAppender::builder()
         .rotation(Rotation::DAILY)
@@ -186,7 +197,7 @@ fn create_file_appender(log_dir: &Path) -> Result<(NonBlocking, WorkerGuard), St
         .filename_suffix(LOG_FILE_SUFFIX)
         .max_log_files(MAX_LOG_FILES)
         .build(log_dir)
-        .map_err(|err| format!("Failed to initialize rolling file appender: {}", err))?;
+        .map_err(|err| format!("Failed to initialize rolling file appender: {err}"))?;
 
     Ok(tracing_appender::non_blocking(appender))
 }
@@ -330,7 +341,7 @@ mod tests {
 
         assert!(warnings.filter_warning.is_none());
         assert!(warnings.file_error.is_none());
-        assert!(guard._file_guard.is_some());
+        assert!(guard.has_file_guard());
 
         tracing::subscriber::with_default(subscriber, || {
             warnings.emit();
@@ -437,7 +448,7 @@ mod tests {
             warnings.file_error.as_deref(),
             Some("Local app data directory is unavailable")
         );
-        assert!(guard._file_guard.is_none());
+        assert!(!guard.has_file_guard());
 
         tracing::subscriber::with_default(subscriber, || {
             warnings.emit();
@@ -468,7 +479,7 @@ mod tests {
 
         assert!(warnings.filter_warning.is_none());
         assert!(warnings.file_error.is_some());
-        assert!(guard._file_guard.is_none());
+        assert!(!guard.has_file_guard());
 
         tracing::subscriber::with_default(subscriber, || {
             warnings.emit();

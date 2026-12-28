@@ -1,7 +1,6 @@
 use super::app::KuraApp;
 use super::dir_loader::DirectoryReader;
 use gpui_kit::base::Root;
-use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{
     AppContext as _, Entity, Pixels, Size, TestAppContext, VisualTestContext, px, size,
 };
@@ -49,7 +48,7 @@ pub(super) fn workspace_from_paths(bookmarks: &[&Path], tabs: &[&Path]) -> Works
 /// Flushes all ready background/foreground async tasks and renders one frame.
 pub(super) fn flush_async(vcx: &mut VisualTestContext) {
     vcx.run_until_parked();
-    vcx.update(|window, cx| window.render_frame(cx));
+    vcx.update(gpui_kit::test::TestWindowExt::render_frame);
 }
 
 pub(super) fn open_test_app_with_reader(
@@ -70,7 +69,7 @@ pub(super) fn open_test_app_with_reader(
     });
     let view = app_slot.borrow_mut().take().expect("missing KuraApp view");
     let mut visual_cx = VisualTestContext::from_window(window.into(), cx);
-    visual_cx.update(|window, cx| window.render_frame(cx));
+    visual_cx.update(gpui_kit::test::TestWindowExt::render_frame);
     (view, visual_cx)
 }
 

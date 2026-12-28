@@ -78,6 +78,9 @@ mod tests {
         assert_eq!(filter_entry_indices(&entries, ""), vec![0, 1, 2, 3]);
         assert_eq!(filter_entry_indices(&entries, "ALPHA"), vec![0, 2]);
         assert_eq!(filter_entry_indices(&entries, ".rs"), vec![3]);
-        assert!(filter_entry_indices(&entries, "nonexistent").is_empty());
+        assert_eq!(
+            filter_entry_indices(&entries, "nonexistent"),
+            Vec::<usize>::new()
+        );
     }
 }
