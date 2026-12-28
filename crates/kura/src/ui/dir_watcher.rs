@@ -130,10 +130,10 @@ impl DirectoryWatcher {
         self.debounce_task = None;
         self.max_wait_task = None;
         self.reload_pending_after_load = false;
-        while self.receiver.try_recv().is_ok() {}
 
         let Some(backend) = self.backend.as_mut() else {
             self.watched_path = None;
+            while self.receiver.try_recv().is_ok() {}
             return;
         };
 
@@ -146,6 +146,10 @@ impl DirectoryWatcher {
                 "Failed to unwatch previous directory"
             );
         }
+
+        // Drain after unwatching so events emitted by the previous directory just before
+        // `unwatch` completed cannot trigger a spurious reload on the new path.
+        while self.receiver.try_recv().is_ok() {}
 
         if let Some(target) = next_path {
             match backend.watch(&target) {

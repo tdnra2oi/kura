@@ -916,11 +916,9 @@ impl KuraApp {
                             table.delegate_mut().set_error(err);
                             apply_file_table_view_state(table, None, cx);
                         });
-                        if !target_path.is_dir() {
-                            app.dir_watcher.clear_watch();
-                        } else if app.dir_watcher.take_reload_pending() {
-                            app.dir_watcher.schedule_debounced_reload(cx);
-                        }
+                        // Release the OS watch without performing sync FS checks on the UI thread;
+                        // manual refresh or subsequent navigation re-establishes watching.
+                        app.dir_watcher.clear_watch();
                     }
                 }
                 cx.notify();
