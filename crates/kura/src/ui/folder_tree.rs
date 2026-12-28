@@ -171,6 +171,19 @@ impl FolderTreePanel {
         self.sync_task = Some(task);
     }
 
+    /// Synchronizes an already-loaded folder node's direct children from a freshly read active
+    /// directory listing without performing extra disk I/O.
+    pub(super) fn sync_loaded_children(
+        &mut self,
+        path: &Path,
+        children: Vec<PathBuf>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.model.sync_loaded_children(path, children) {
+            self.sync_tree_state(false, cx);
+        }
+    }
+
     #[cfg(test)]
     pub(super) fn visible_nodes(&self) -> &[VisibleFolderNode] {
         self.visible_nodes.as_slice()
