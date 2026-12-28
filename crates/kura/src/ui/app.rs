@@ -23,6 +23,7 @@ use gpui_kit::{
 };
 use kura_core::fs::available_drives;
 use kura_core::model::{FileEntry, TabId, WorkspaceId};
+use kura_core::path::paths_equal;
 use kura_core::quick_switcher::QuickSwitcherTarget;
 use kura_core::session::{SessionData, default_initial_path, load_session, save_session};
 use kura_core::sidebar::{SidebarSection, SidebarState};
@@ -31,10 +32,17 @@ use std::path::{Path, PathBuf};
 
 type SessionSaver = Box<dyn Fn(&SessionData) -> Result<(), String>>;
 type FileOpener = Box<dyn Fn(&Path) -> std::io::Result<()>>;
+pub(super) type DriveLister = Box<dyn Fn() -> Vec<PathBuf>>;
+
+#[cfg(test)]
+fn static_drive_lister(drives: Vec<PathBuf>) -> DriveLister {
+    Box::new(move || drives.clone())
+}
 
 struct AppDependencies {
     directory_reader: DirectoryReader,
     watcher_factory: WatcherFactory,
+    drive_lister: DriveLister,
     session_saver: SessionSaver,
     file_opener: FileOpener,
 }
@@ -98,6 +106,7 @@ pub struct KuraApp {
     pub(super) drives: Vec<PathBuf>,
     dir_loader: DirectoryLoader,
     dir_watcher: DirectoryWatcher,
+    drive_lister: DriveLister,
     error_banner: Option<AppError>,
     focus_handle: FocusHandle,
     session_saver: SessionSaver,
@@ -113,14 +122,13 @@ impl KuraApp {
         let session = load_session();
         let sidebar = session.sidebar.clone();
         let workspaces = WorkspaceManager::from_session(session);
-        let drives = available_drives();
         Self::init_with(
             workspaces,
             sidebar,
-            drives,
             AppDependencies {
                 directory_reader: default_directory_reader(),
                 watcher_factory: default_watcher_factory(),
+                drive_lister: Box::new(available_drives),
                 session_saver: Box::new(save_session),
                 file_opener: Box::new(|path| open::that(path)),
             },
@@ -150,10 +158,10 @@ impl KuraApp {
         Self::init_with(
             workspaces,
             SidebarState::default(),
-            Vec::new(),
             AppDependencies {
                 directory_reader: default_directory_reader(),
                 watcher_factory: noop_watcher_factory(),
+                drive_lister: static_drive_lister(Vec::new()),
                 session_saver,
                 file_opener,
             },
@@ -176,12 +184,37 @@ impl KuraApp {
         Self::init_with(
             workspaces,
             sidebar,
-            drives,
             AppDependencies {
                 directory_reader: default_directory_reader(),
                 watcher_factory: noop_watcher_factory(),
+                drive_lister: static_drive_lister(drives),
                 session_saver,
                 file_opener,
+            },
+            window,
+            cx,
+        )
+    }
+
+    #[cfg(test)]
+    pub(super) fn new_for_test_with_drive_lister(
+        session: SessionData,
+        drive_lister: DriveLister,
+        directory_reader: DirectoryReader,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let sidebar = session.sidebar.clone();
+        let workspaces = WorkspaceManager::from_session(session);
+        Self::init_with(
+            workspaces,
+            sidebar,
+            AppDependencies {
+                directory_reader,
+                watcher_factory: noop_watcher_factory(),
+                drive_lister,
+                session_saver: Box::new(|_| Ok(())),
+                file_opener: Box::new(|_| Ok(())),
             },
             window,
             cx,
@@ -198,10 +231,10 @@ impl KuraApp {
         Self::init_with(
             workspaces,
             SidebarState::default(),
-            Vec::new(),
             AppDependencies {
                 directory_reader,
                 watcher_factory: noop_watcher_factory(),
+                drive_lister: static_drive_lister(Vec::new()),
                 session_saver: Box::new(|_| Ok(())),
                 file_opener: Box::new(|_| Ok(())),
             },
@@ -222,10 +255,10 @@ impl KuraApp {
         Self::init_with(
             workspaces,
             SidebarState::default(),
-            drives,
             AppDependencies {
                 directory_reader,
                 watcher_factory,
+                drive_lister: static_drive_lister(drives),
                 session_saver: Box::new(|_| Ok(())),
                 file_opener: Box::new(|_| Ok(())),
             },
@@ -269,6 +302,14 @@ impl KuraApp {
         self.run_navigation_command(window, cx, WorkspaceManager::go_up);
     }
 
+    pub(super) fn refresh_drives(&mut self, cx: &mut Context<Self>) {
+        let changed = self.sync_drives_from_lister(cx);
+        if changed && self.sidebar.is_visible(SidebarSection::Folders) {
+            self.sync_folder_tree_to_active_tab(cx);
+        }
+        cx.notify();
+    }
+
     pub(super) fn refresh_active_directory(
         &mut self,
         _window: &mut Window,
@@ -276,6 +317,7 @@ impl KuraApp {
     ) {
         self.dir_watcher.cancel_pending_reload();
         self.sync_directory_watcher();
+        self.sync_drives_from_lister(cx);
         self.reload_active_file_table_inner(FileListReloadMode::RefreshInPlace, None, cx);
         if self.sidebar.is_visible(SidebarSection::Folders) {
             let active_path = self
@@ -462,11 +504,20 @@ impl KuraApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let was_drives_visible = self.sidebar.is_visible(SidebarSection::Drives);
+        let was_folders_visible = self.sidebar.is_visible(SidebarSection::Folders);
         self.sidebar.toggle_section(section);
         if !self.sidebar.is_visible(SidebarSection::Workspaces) {
             self.commit_workspace_editor_if_hidden(window, cx);
         }
-        if section == SidebarSection::Folders && self.sidebar.is_visible(SidebarSection::Folders) {
+        let drives_revealed =
+            !was_drives_visible && self.sidebar.is_visible(SidebarSection::Drives);
+        let folders_revealed =
+            !was_folders_visible && self.sidebar.is_visible(SidebarSection::Folders);
+        if drives_revealed || folders_revealed {
+            self.sync_drives_from_lister(cx);
+        }
+        if folders_revealed {
             self.sync_folder_tree_to_active_tab(cx);
         }
         self.persist_and_notify(cx);
@@ -491,11 +542,20 @@ impl KuraApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let was_drives_visible = self.sidebar.is_visible(SidebarSection::Drives);
+        let was_folders_visible = self.sidebar.is_visible(SidebarSection::Folders);
         self.sidebar.toggle_all();
         if !self.sidebar.is_visible(SidebarSection::Workspaces) {
             self.commit_workspace_editor_if_hidden(window, cx);
         }
-        if self.sidebar.is_visible(SidebarSection::Folders) {
+        let drives_revealed =
+            !was_drives_visible && self.sidebar.is_visible(SidebarSection::Drives);
+        let folders_revealed =
+            !was_folders_visible && self.sidebar.is_visible(SidebarSection::Folders);
+        if drives_revealed || folders_revealed {
+            self.sync_drives_from_lister(cx);
+        }
+        if folders_revealed {
             self.sync_folder_tree_to_active_tab(cx);
         }
         self.persist_and_notify(cx);
@@ -939,7 +999,6 @@ impl KuraApp {
     fn init_with(
         workspaces: WorkspaceManager,
         sidebar: SidebarState,
-        drives: Vec<PathBuf>,
         deps: AppDependencies,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -965,6 +1024,7 @@ impl KuraApp {
         let file_table_subscription =
             cx.subscribe_in(&file_table, window, Self::on_file_table_event);
 
+        let drives = (deps.drive_lister)();
         let tree_roots = drives.clone();
         let folder_tree = cx.new(|cx| FolderTreePanel::new(tree_roots, cx));
         let folder_tree_subscription =
@@ -982,6 +1042,7 @@ impl KuraApp {
             drives,
             dir_loader: DirectoryLoader::new(deps.directory_reader),
             dir_watcher: DirectoryWatcher::new(deps.watcher_factory, cx),
+            drive_lister: deps.drive_lister,
             error_banner: None,
             focus_handle: cx.focus_handle().tab_stop(false),
             session_saver: deps.session_saver,
@@ -1000,6 +1061,21 @@ impl KuraApp {
         app.reload_active_directory(FileListReloadMode::Reset, window, cx);
         app.focus_file_table(window, cx);
         app
+    }
+
+    fn sync_drives_from_lister(&mut self, cx: &mut Context<Self>) -> bool {
+        let next_drives = (self.drive_lister)();
+        let drives_changed = self.drives.len() != next_drives.len()
+            || self
+                .drives
+                .iter()
+                .zip(next_drives.iter())
+                .any(|(prev, next)| !paths_equal(prev, next));
+        self.drives.clone_from(&next_drives);
+        let tree_changed = self
+            .folder_tree
+            .update(cx, |tree, cx| tree.sync_roots(next_drives, cx));
+        drives_changed || tree_changed
     }
 
     fn sync_folder_tree_to_active_tab(&mut self, cx: &mut Context<Self>) {

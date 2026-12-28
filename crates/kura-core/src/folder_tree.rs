@@ -357,6 +357,51 @@ impl FolderTree {
                 .all(|(child, prev)| paths_equal(&child.path, prev));
         !(children_unchanged && node.expanded == prev_expanded)
     }
+
+    /// Synchronizes the tree's root nodes with `roots` (normalized and deduplicated),
+    /// preserving loaded/expanded subtrees for unchanged roots without touching disk.
+    ///
+    /// Returns `true` if the ordered list of root paths changed.
+    pub fn sync_roots(&mut self, roots: Vec<PathBuf>) -> bool {
+        let mut normalized_roots: Vec<PathBuf> = Vec::new();
+        for root in roots {
+            let normalized = normalize_path(&root);
+            if normalized.as_os_str().is_empty() {
+                continue;
+            }
+            if !normalized_roots
+                .iter()
+                .any(|existing| paths_equal(existing, &normalized))
+            {
+                normalized_roots.push(normalized);
+            }
+        }
+
+        let unchanged = self.roots.len() == normalized_roots.len()
+            && self
+                .roots
+                .iter()
+                .zip(normalized_roots.iter())
+                .all(|(existing, next)| paths_equal(&existing.path, next));
+        if unchanged {
+            return false;
+        }
+
+        let mut existing = std::mem::take(&mut self.roots);
+        let mut next_roots = Vec::with_capacity(normalized_roots.len());
+        for path in normalized_roots {
+            if let Some(pos) = existing
+                .iter()
+                .position(|node| paths_equal(&node.path, &path))
+            {
+                next_roots.push(existing.swap_remove(pos));
+            } else {
+                next_roots.push(FolderNode::new_unloaded(path));
+            }
+        }
+        self.roots = next_roots;
+        true
+    }
 }
 
 impl FolderNode {
@@ -904,5 +949,39 @@ mod tests {
         assert!(tree.sync_loaded_children(&root, Vec::new()));
         assert_eq!(tree.is_node_expanded(&root), Some(false));
         assert!(!tree.sync_loaded_children(&root, Vec::new()));
+    }
+
+    #[test]
+    fn sync_roots_adds_and_removes_drives_while_preserving_existing_expanded_subtrees() {
+        let drive_c = PathBuf::from("drives/c");
+        let drive_d = PathBuf::from("drives/d");
+        let drive_e = PathBuf::from("drives/e");
+        let c_projects = drive_c.join("projects");
+        let d_media = drive_d.join("media");
+
+        let mut tree = FolderTree::new(vec![drive_c.clone(), drive_d.clone()]);
+        assert!(tree.apply_loaded_children(&drive_c, Ok(vec![c_projects.clone()]), true));
+        assert!(tree.apply_loaded_children(&drive_d, Ok(vec![d_media]), true));
+
+        // Identical root set (including unnormalized duplicates and empty paths) is a no-op.
+        assert!(!tree.sync_roots(vec![
+            PathBuf::from("drives/./c/"),
+            PathBuf::from(""),
+            drive_c.clone(),
+            drive_d.clone(),
+        ]));
+        assert_eq!(tree.is_node_expanded(&drive_c), Some(true));
+        assert_eq!(tree.is_node_expanded(&drive_d), Some(true));
+
+        // Attach `drive_e` and detach `drive_d` -> `drive_c` keeps its expanded subtree,
+        // `drive_d` disappears, and `drive_e` starts unloaded.
+        assert!(tree.sync_roots(vec![drive_c.clone(), drive_e.clone()]));
+        assert_eq!(tree.is_node_expanded(&drive_c), Some(true));
+        assert_eq!(tree.is_node_loaded(&drive_d), None);
+        assert_eq!(tree.is_node_loaded(&drive_e), Some(false));
+
+        let visible_paths: Vec<PathBuf> =
+            tree.visible_nodes().into_iter().map(|n| n.path).collect();
+        assert_eq!(visible_paths, vec![drive_c, c_projects, drive_e]);
     }
 }

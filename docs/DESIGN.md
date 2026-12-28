@@ -226,4 +226,5 @@ flowchart LR
 | `tracing` | `kura` / `kura-core` | 構造化ログ出力ファサード | コア層を GPUI 非依存に保ったまま統一的にイベントを記録するため |
 | `tracing-subscriber` | `kura` | ログフィルタ・フォーマット・`log` ブリッジ | `EnvFilter`（`RUST_LOG`）制御と GPUI 等の `log` 出力集約を行うため |
 | `tracing-appender` | `kura` | 日次ローテーション・非同期ファイル出力 | `windows_subsystem = "windows"` のリリース版でも保持世代上限付きで安定してログを永続化するため |
+| `windows-sys` | `kura-core`（Windows 専用） | Win32 API（`GetLogicalDrives`）呼び出し | `Path::exists()` による同期 SMB プローブを避け、切断済みネットワークドライブ存在下でも UI スレッドを固めずに論理ドライブ一覧を取得するため |
 | `winresource` | `kura`（Windows build-dependency） | Windows アイコンリソース・バージョン情報埋め込み | `kura.exe` に複数サイズの `.ico`（GPUI が参照するリソース ID `1`）と製品メタデータを組み込むため |
