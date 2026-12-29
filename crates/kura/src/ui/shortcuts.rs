@@ -1,6 +1,7 @@
 use super::app::KuraApp;
 use super::quick_switcher::QUICK_SWITCHER_KEY_CONTEXT;
 use gpui_kit::{App, Context, Focusable as _, Global, KeyBinding, Window, actions};
+use kura_core::external_app::ExternalApp;
 
 /// Key context attached to Kura's root view for application-wide shortcuts.
 pub(crate) const APP_KEY_CONTEXT: &str = "KuraApp";
@@ -19,6 +20,9 @@ actions!(
         CutSelectedEntry,
         PasteEntries,
         DeleteSelectedEntry,
+        OpenInZed,
+        OpenInTerminal,
+        OpenInExplorer,
         FocusAddressBar,
         OpenFileFilter,
         ClearFileFilter,
@@ -80,6 +84,9 @@ pub(crate) fn init(cx: &mut App) {
         KeyBinding::new("alt-up", NavigateUp, Some(NAV_KEY_CONTEXT)),
         KeyBinding::new("alt-left", NavigateBack, Some(NAV_KEY_CONTEXT)),
         KeyBinding::new("alt-right", NavigateForward, Some(NAV_KEY_CONTEXT)),
+        KeyBinding::new("alt-shift-z", OpenInZed, Some(NAV_KEY_CONTEXT)),
+        KeyBinding::new("alt-shift-t", OpenInTerminal, Some(NAV_KEY_CONTEXT)),
+        KeyBinding::new("alt-shift-e", OpenInExplorer, Some(NAV_KEY_CONTEXT)),
         KeyBinding::new("ctrl-l", FocusAddressBar, Some(APP_KEY_CONTEXT)),
         KeyBinding::new("ctrl-f", OpenFileFilter, Some(APP_KEY_CONTEXT)),
         KeyBinding::new("ctrl-k", ToggleQuickSwitcher, Some(APP_KEY_CONTEXT)),
@@ -180,6 +187,33 @@ impl KuraApp {
         cx: &mut Context<Self>,
     ) {
         self.delete_selected_entry(window, cx);
+    }
+
+    pub(super) fn on_action_open_in_zed(
+        &mut self,
+        _: &OpenInZed,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_active_target_in_external_app(ExternalApp::Zed, cx);
+    }
+
+    pub(super) fn on_action_open_in_terminal(
+        &mut self,
+        _: &OpenInTerminal,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_active_target_in_external_app(ExternalApp::Terminal, cx);
+    }
+
+    pub(super) fn on_action_open_in_explorer(
+        &mut self,
+        _: &OpenInExplorer,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_active_target_in_external_app(ExternalApp::Explorer, cx);
     }
 
     pub(super) fn on_action_focus_address_bar(

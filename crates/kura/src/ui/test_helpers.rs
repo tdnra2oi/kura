@@ -1,12 +1,14 @@
 use super::app::{DriveLister, KuraApp};
 use super::dir_loader::DirectoryReader;
 use super::drive_watcher::DriveWatcherFactory;
+use super::external_apps::ExternalAppLauncher;
 use super::file_ops::FileTrasher;
 use gpui_kit::base::Root;
 use gpui_kit::{
     AppContext as _, Entity, Pixels, Size, TestAppContext, VisualTestContext, px, size,
 };
 use kura_core::clipboard::FileClipboard;
+use kura_core::external_app::{ExternalApp, ExternalAppError, ExternalAppTarget};
 use kura_core::path::display_name_for_path;
 use kura_core::session::{DEFAULT_WORKSPACE_NAME, PersistedTab, PersistedWorkspace, SessionData};
 use kura_core::sidebar::SidebarState;
@@ -19,6 +21,7 @@ use tempfile::TempDir;
 
 pub(super) type SavedSessions = Rc<RefCell<Vec<SessionData>>>;
 pub(super) type OpenedFiles = Rc<RefCell<Vec<PathBuf>>>;
+pub(super) type LaunchedExternalApps = Rc<RefCell<Vec<(ExternalApp, ExternalAppTarget)>>>;
 
 /// Creates an isolated temporary fixture directory whose basename includes `name`.
 pub(super) fn temp_fixture_dir(name: &str) -> TempDir {
@@ -313,4 +316,54 @@ pub(super) fn open_test_app_with_file_ops(
     let mut visual_cx = VisualTestContext::from_window(window.into(), cx);
     flush_async(&mut visual_cx);
     (view, visual_cx)
+}
+
+pub(super) fn open_test_app_with_external_apps(
+    cx: &mut TestAppContext,
+    paths: &[&Path],
+    launcher: impl Fn(ExternalApp, &ExternalAppTarget) -> Result<(), ExternalAppError> + 'static,
+) -> (
+    Entity<KuraApp>,
+    OpenedFiles,
+    LaunchedExternalApps,
+    VisualTestContext,
+) {
+    cx.update(gpui_kit::init);
+    let opened_files: OpenedFiles = Rc::new(RefCell::new(Vec::new()));
+    let opened_files_for_closure = Rc::clone(&opened_files);
+    let launched: LaunchedExternalApps = Rc::new(RefCell::new(Vec::new()));
+    let launched_for_closure = Rc::clone(&launched);
+    let workspaces = workspace_from_paths(&[], paths);
+    let app_slot: Rc<RefCell<Option<Entity<KuraApp>>>> = Rc::new(RefCell::new(None));
+    let app_slot_for_closure = Rc::clone(&app_slot);
+
+    let wrapped_launcher: ExternalAppLauncher = Box::new(move |app, target| {
+        launched_for_closure
+            .borrow_mut()
+            .push((app, target.clone()));
+        launcher(app, target)
+    });
+
+    let window = cx.open_window(size(px(1180.0), px(760.0)), move |window, cx| {
+        let view = cx.new(|cx| {
+            KuraApp::new_for_test_with_external_apps(
+                workspaces,
+                Box::new(move |path| {
+                    opened_files_for_closure
+                        .borrow_mut()
+                        .push(path.to_path_buf());
+                    Ok(())
+                }),
+                wrapped_launcher,
+                window,
+                cx,
+            )
+        });
+        *app_slot_for_closure.borrow_mut() = Some(view.clone());
+        Root::new(view, window, cx)
+    });
+    let view = app_slot.borrow_mut().take().expect("missing KuraApp view");
+    let mut visual_cx = VisualTestContext::from_window(window.into(), cx);
+    flush_async(&mut visual_cx);
+    (view, opened_files, launched, visual_cx)
 }

@@ -7,6 +7,7 @@ use super::dir_watcher::{DirectoryWatcher, WatcherFactory, default_watcher_facto
 #[cfg(test)]
 use super::drive_watcher::noop_drive_watcher_factory;
 use super::drive_watcher::{DriveWatcher, DriveWatcherFactory, default_drive_watcher_factory};
+use super::external_apps::{ExternalAppLauncher, default_external_app_launcher};
 use super::file_list::{
     DirectoryLoadStatus, FileTableDelegate, TabFileViewState, TabViewStateStore,
     apply_file_table_view_state, capture_file_table_view_state, select_and_scroll_to_path,
@@ -30,6 +31,7 @@ use gpui_kit::{
 use kura_core::clipboard::FileClipboard;
 #[cfg(test)]
 use kura_core::clipboard::InMemoryClipboard;
+use kura_core::external_app::{ExternalApp, ExternalAppError, ExternalAppTarget};
 #[cfg(test)]
 use kura_core::fs::TrashOutcome;
 use kura_core::fs::available_drives;
@@ -61,6 +63,11 @@ fn noop_file_trasher() -> FileTrasher {
     Arc::new(|_| Ok(TrashOutcome::Trashed))
 }
 
+#[cfg(test)]
+fn noop_external_app_launcher() -> ExternalAppLauncher {
+    Box::new(|_, _| Ok(()))
+}
+
 struct AppDependencies {
     directory_reader: DirectoryReader,
     watcher_factory: WatcherFactory,
@@ -68,6 +75,7 @@ struct AppDependencies {
     drive_lister: DriveLister,
     session_saver: SessionSaver,
     file_opener: FileOpener,
+    external_app_launcher: ExternalAppLauncher,
     file_clipboard: Arc<dyn FileClipboard>,
     file_trasher: FileTrasher,
 }
@@ -100,6 +108,7 @@ enum AppErrorKind {
     SessionSave,
     FileOpen,
     FileOp,
+    ExternalApp,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -129,6 +138,13 @@ impl AppError {
             message,
         }
     }
+
+    fn external_app(err: &ExternalAppError) -> Self {
+        Self {
+            kind: AppErrorKind::ExternalApp,
+            message: err.to_string(),
+        }
+    }
 }
 
 /// Root GPUI view for Kura's single-window tabbed file explorer.
@@ -152,6 +168,7 @@ pub struct KuraApp {
     focus_handle: FocusHandle,
     session_saver: SessionSaver,
     file_opener: FileOpener,
+    external_app_launcher: ExternalAppLauncher,
     _appearance_subscription: Subscription,
     _file_table_subscription: Subscription,
     _folder_tree_subscription: Subscription,
@@ -173,6 +190,7 @@ impl KuraApp {
                 drive_lister: Box::new(available_drives),
                 session_saver: Box::new(save_session),
                 file_opener: Box::new(|path| open::that(path)),
+                external_app_launcher: default_external_app_launcher(),
                 file_clipboard: default_file_clipboard(),
                 file_trasher: default_file_trasher(),
             },
@@ -189,6 +207,33 @@ impl KuraApp {
         cx: &mut Context<Self>,
     ) -> Self {
         Self::new_for_test_with_saver(workspaces, Box::new(|_| Ok(())), file_opener, window, cx)
+    }
+
+    #[cfg(test)]
+    pub(super) fn new_for_test_with_external_apps(
+        workspaces: WorkspaceManager,
+        file_opener: FileOpener,
+        external_app_launcher: ExternalAppLauncher,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        Self::init_with(
+            workspaces,
+            SidebarState::default(),
+            AppDependencies {
+                directory_reader: default_directory_reader(),
+                watcher_factory: noop_watcher_factory(),
+                drive_watcher_factory: noop_drive_watcher_factory(),
+                drive_lister: static_drive_lister(Vec::new()),
+                session_saver: Box::new(|_| Ok(())),
+                file_opener,
+                external_app_launcher,
+                file_clipboard: test_file_clipboard(),
+                file_trasher: noop_file_trasher(),
+            },
+            window,
+            cx,
+        )
     }
 
     #[cfg(test)]
@@ -209,6 +254,7 @@ impl KuraApp {
                 drive_lister: static_drive_lister(Vec::new()),
                 session_saver: Box::new(|_| Ok(())),
                 file_opener: Box::new(|_| Ok(())),
+                external_app_launcher: noop_external_app_launcher(),
                 file_clipboard,
                 file_trasher,
             },
@@ -235,6 +281,7 @@ impl KuraApp {
                 drive_lister: static_drive_lister(Vec::new()),
                 session_saver,
                 file_opener,
+                external_app_launcher: noop_external_app_launcher(),
                 file_clipboard: test_file_clipboard(),
                 file_trasher: noop_file_trasher(),
             },
@@ -264,6 +311,7 @@ impl KuraApp {
                 drive_lister: static_drive_lister(drives),
                 session_saver,
                 file_opener,
+                external_app_launcher: noop_external_app_launcher(),
                 file_clipboard: test_file_clipboard(),
                 file_trasher: noop_file_trasher(),
             },
@@ -292,6 +340,7 @@ impl KuraApp {
                 drive_lister,
                 session_saver: Box::new(|_| Ok(())),
                 file_opener: Box::new(|_| Ok(())),
+                external_app_launcher: noop_external_app_launcher(),
                 file_clipboard: test_file_clipboard(),
                 file_trasher: noop_file_trasher(),
             },
@@ -321,6 +370,7 @@ impl KuraApp {
                 drive_lister,
                 session_saver: Box::new(|_| Ok(())),
                 file_opener: Box::new(|_| Ok(())),
+                external_app_launcher: noop_external_app_launcher(),
                 file_clipboard: test_file_clipboard(),
                 file_trasher: noop_file_trasher(),
             },
@@ -346,6 +396,7 @@ impl KuraApp {
                 drive_lister: static_drive_lister(Vec::new()),
                 session_saver: Box::new(|_| Ok(())),
                 file_opener: Box::new(|_| Ok(())),
+                external_app_launcher: noop_external_app_launcher(),
                 file_clipboard: test_file_clipboard(),
                 file_trasher: noop_file_trasher(),
             },
@@ -373,6 +424,7 @@ impl KuraApp {
                 drive_lister: static_drive_lister(drives),
                 session_saver: Box::new(|_| Ok(())),
                 file_opener: Box::new(|_| Ok(())),
+                external_app_launcher: noop_external_app_launcher(),
                 file_clipboard: test_file_clipboard(),
                 file_trasher: noop_file_trasher(),
             },
@@ -1295,6 +1347,7 @@ impl KuraApp {
             focus_handle: cx.focus_handle().tab_stop(false),
             session_saver: deps.session_saver,
             file_opener: deps.file_opener,
+            external_app_launcher: deps.external_app_launcher,
             _appearance_subscription: appearance_subscription,
             _file_table_subscription: file_table_subscription,
             _folder_tree_subscription: folder_tree_subscription,
@@ -1362,7 +1415,12 @@ impl KuraApp {
         }
     }
 
-    fn activate_entry(&mut self, entry: &FileEntry, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn activate_entry(
+        &mut self,
+        entry: &FileEntry,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if entry.is_dir {
             self.navigate_active(&entry.path, window, cx);
         } else {
@@ -1390,6 +1448,34 @@ impl KuraApp {
                     cx.notify();
                 }
             }
+        }
+    }
+
+    pub(super) fn run_external_app_launcher(
+        &self,
+        app: ExternalApp,
+        target: &ExternalAppTarget,
+    ) -> Result<(), ExternalAppError> {
+        (self.external_app_launcher)(app, target)
+    }
+
+    pub(super) fn set_external_app_error(
+        &mut self,
+        err: &ExternalAppError,
+        cx: &mut Context<Self>,
+    ) {
+        self.error_banner = Some(AppError::external_app(err));
+        cx.notify();
+    }
+
+    pub(super) fn clear_external_app_error(&mut self, cx: &mut Context<Self>) {
+        if self
+            .error_banner
+            .as_ref()
+            .is_some_and(|err| err.kind == AppErrorKind::ExternalApp)
+        {
+            self.error_banner = None;
+            cx.notify();
         }
     }
 
@@ -1602,6 +1688,9 @@ impl Render for KuraApp {
             .on_action(cx.listener(Self::on_action_cut_selected))
             .on_action(cx.listener(Self::on_action_paste_entries))
             .on_action(cx.listener(Self::on_action_delete_selected))
+            .on_action(cx.listener(Self::on_action_open_in_zed))
+            .on_action(cx.listener(Self::on_action_open_in_terminal))
+            .on_action(cx.listener(Self::on_action_open_in_explorer))
             .on_action(cx.listener(Self::on_action_focus_address_bar))
             .on_action(cx.listener(Self::on_action_open_file_filter))
             .on_action(cx.listener(Self::on_action_clear_file_filter))

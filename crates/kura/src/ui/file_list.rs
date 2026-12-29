@@ -1,8 +1,10 @@
 use super::app::KuraApp;
+use super::external_apps::{append_external_app_menu_items, build_entry_context_menu};
 use super::icons::{IconName, ui_icon};
 use super::theme::{pill_action_button, surface_colors};
 use super::transient_inputs::{FocusPolicy, InlineEditorKind};
 use gpui_kit::component::input::{Escape, Input};
+use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenu};
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::table::{Column, DataTable, TableDelegate, TableState};
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, Size};
@@ -11,6 +13,7 @@ use gpui_kit::{
     App, Context, Div, FontWeight, IntoElement, MouseButton, Pixels, Point, SharedString, Stateful,
     TestSupportExt as _, WeakEntity, Window, div, px, rems,
 };
+use kura_core::external_app::ExternalAppTarget;
 use kura_core::filter::filter_entry_indices;
 use kura_core::format::{format_modified, format_size};
 use kura_core::model::{FileEntry, TabId};
@@ -553,6 +556,22 @@ impl TableDelegate for FileTableDelegate {
         Some(text.into())
     }
 
+    fn context_menu(
+        &mut self,
+        row_ix: usize,
+        menu: PopupMenu,
+        _window: &mut Window,
+        _cx: &mut Context<TableState<Self>>,
+    ) -> PopupMenu {
+        let Some(entry) = self.entry(row_ix) else {
+            return menu;
+        };
+        let Some(app) = self.app.clone() else {
+            return menu;
+        };
+        build_entry_context_menu(menu, entry, app)
+    }
+
     fn render_empty(
         &mut self,
         _window: &mut Window,
@@ -771,8 +790,16 @@ pub(super) fn reset_file_table_scroll(table: &mut TableState<FileTableDelegate>)
 }
 
 impl KuraApp {
-    pub(super) fn render_file_area(&self, cx: &App) -> impl IntoElement + use<> {
+    pub(super) fn render_file_area(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let active_dir = self
+            .workspaces()
+            .active_tab()
+            .map(|tab| tab.current_path.clone());
+        let app_weak = cx.weak_entity();
+
         div()
+            .id("file-list-area")
+            .test_support()
             .flex_1()
             .min_h_0()
             .overflow_hidden()
@@ -783,6 +810,17 @@ impl KuraApp {
                     .bordered(false)
                     .accessibility_label("Files"),
             )
+            .context_menu(move |menu, _window, _cx| {
+                if let Some(dir) = active_dir.as_ref() {
+                    append_external_app_menu_items(
+                        menu,
+                        ExternalAppTarget::directory(dir.clone()),
+                        app_weak.clone(),
+                    )
+                } else {
+                    menu
+                }
+            })
     }
 }
 
