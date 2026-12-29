@@ -142,7 +142,6 @@ flowchart LR
     Toolbar --> PathCore
     Toolbar --> FsCore
     FileOps --> FsCore
-    FileOps --> FilterCore
     Sidebar --> PathCore
     Session --> JSON
     FsCore --> FS
@@ -168,7 +167,7 @@ flowchart LR
 | `src/ui/folder_tree.rs` | `Folders` セクション専用 View `Entity<FolderTreePanel>`（`gpui_kit::base::Tree` + `TreeState` + `ScrollableElement::vertical_scrollbar` による仮想スクロール・展開矢印とフォルダ名クリックの分離・アクティブタブ自動追従） |
 | `src/ui/tab_bar.rs` | メイン領域最上部の横タブバー（`gpui_kit::base::{Tabs, Tab}` + `ScrollableMask::vertical_wheel` によるタブ切替・閉じる・`+ Tab`・均等縮小／横スクロール・アクティブタブ自動追従・`▾` 全タブ一覧メニュー）の描画・入力処理 |
 | `src/ui/toolbar.rs` | 履歴ナビゲーション・パンくず・`AddressBarEditor` によるアドレスバー直接パス入力（インラインエラー表示含む）・新規フォルダ／リネーム・フィルタバー切替・現在フォルダのブックマーク切替・更新ボタンの描画・入力処理（アクティブタブと同一サーフェスで接続） |
-| `src/ui/file_ops.rs` | `NewFolderEditor`（ツールバー直下の新規フォルダ作成バー）および `EntryRenameEditor`（ファイル一覧 `Name` セル内のインラインリネーム・エラー表示・フィルタ自動解除）の描画・入力処理 |
+| `src/ui/file_ops.rs` | `NewFolderEditor`（ツールバー直下の新規フォルダ作成バー）および `EntryRenameEditor`（ファイル一覧 `Name` セル内のインラインリネーム・エラー表示）の描画・入力処理 |
 | `src/ui/filter_bar.rs` | `FileFilterBar`（タブ単位でメモリ保持・復元するインラインファイル名絞り込みバー）の描画・入力イベント処理・クリア／解除操作 |
 | `src/ui/quick_switcher.rs` | `QuickSwitcher`（`Ctrl+K` で開閉するモーダル検索パレット・`uniform_list` 仮想スクロール・キーボード操作）の描画・入力イベント処理 |
 | `src/ui/file_list.rs` | `FileTableDelegate` 実装と `gpui-kit` `DataTable`（`TableState`）による 4 列ファイル一覧・インラインリネームセル・空／エラー表示・行内 `+Tab` アクションの描画 |

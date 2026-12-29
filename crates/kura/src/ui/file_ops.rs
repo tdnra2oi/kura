@@ -9,7 +9,6 @@ use gpui_kit::{
     App, Context, Entity, Focusable as _, IntoElement, MouseButton, Subscription,
     TestSupportExt as _, Window, div, px, rems,
 };
-use kura_core::filter::matches_filename_filter;
 use kura_core::fs::{create_directory, rename_entry};
 use std::path::{Path, PathBuf};
 
@@ -434,7 +433,6 @@ impl KuraApp {
                     window,
                     cx,
                 );
-                self.clear_filter_if_hidden(&created_path, window, cx);
                 self.reload_active_and_select_path(created_path, true, window, cx);
                 self.focus_file_table(window, cx);
             }
@@ -516,7 +514,6 @@ impl KuraApp {
                     window,
                     cx,
                 );
-                self.clear_filter_if_hidden(&renamed_path, window, cx);
                 self.reload_active_and_select_path(renamed_path, is_dir, window, cx);
                 self.focus_file_table(window, cx);
             }
@@ -529,24 +526,6 @@ impl KuraApp {
                     cx.notify();
                 }
             }
-        }
-    }
-
-    fn clear_filter_if_hidden(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
-        let filter_query = self
-            .file_table
-            .read(cx)
-            .delegate()
-            .filter_query()
-            .to_string();
-        if filter_query.is_empty() {
-            return;
-        }
-        let name = path
-            .file_name()
-            .map_or_default(std::ffi::OsStr::to_string_lossy);
-        if !matches_filename_filter(&name, &filter_query) {
-            self.close_file_filter(window, cx);
         }
     }
 }
@@ -883,7 +862,7 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn file_ops_isolate_backspace_clear_conflicting_filter_and_cancel_on_tab_switch(
+    fn file_ops_isolate_backspace_preserve_active_filter_and_cancel_on_tab_switch(
         cx: &mut TestAppContext,
     ) {
         let root = temp_fixture_dir("fops_iso");
@@ -938,7 +917,7 @@ mod tests {
             window.render_frame(cx);
             assert!(app.read(cx).file_table.read(cx).delegate().is_filtered());
 
-            // Create "zebra" which does NOT match "alpha" -> filter auto-clears so "zebra" is visible & selected.
+            // Create "zebra" which does NOT match "alpha" -> active filter stays intact.
             window.press("ctrl-shift-n", cx);
             window.render_frame(cx);
             window.input("zebra", cx);
@@ -948,14 +927,30 @@ mod tests {
 
         vcx.update(|window, cx| {
             window.render_frame(cx);
-            assert!(!app.read(cx).file_table.read(cx).delegate().is_filtered());
-            assert!(app.read(cx).inputs.file_filter().is_none());
+            assert!(dir_a.join("zebra").is_dir());
+            assert!(app.read(cx).file_table.read(cx).delegate().is_filtered());
+            assert!(app.read(cx).inputs.file_filter().is_some());
+            assert_eq!(app.read(cx).file_table.read(cx).delegate().entries_len(), 1);
+
+            // Create "alpha_dir" which DOES match "alpha" -> filter stays intact and new folder is selected.
+            window.press("ctrl-shift-n", cx);
+            window.render_frame(cx);
+            window.input("alpha_dir", cx);
+            window.press("enter", cx);
+        });
+        flush_async(&mut vcx);
+
+        vcx.update(|window, cx| {
+            window.render_frame(cx);
+            assert!(app.read(cx).file_table.read(cx).delegate().is_filtered());
+            assert!(app.read(cx).inputs.file_filter().is_some());
             let table = app.read(cx).file_table.read(cx);
+            assert_eq!(table.delegate().entries_len(), 2);
             let selected = table
                 .selected_row()
                 .and_then(|ix| table.delegate().entry(ix))
-                .expect("zebra selected");
-            assert_eq!(selected.name, "zebra");
+                .expect("alpha_dir selected");
+            assert_eq!(selected.name, "alpha_dir");
             assert!(opened_files.borrow().is_empty());
         });
     }
