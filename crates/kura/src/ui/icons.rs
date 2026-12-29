@@ -4,7 +4,10 @@ use std::borrow::Cow;
 
 pub(super) use gpui_kit::assets::IconName;
 
-gpui_kit::assets::icon_assets!(ExtraIcons, [Box, FolderTree, Pencil, SquareStack]);
+gpui_kit::assets::icon_assets!(
+    ExtraIcons,
+    [Box, FolderPlus, FolderTree, Pencil, SquareStack]
+);
 
 /// Composite asset source serving `gpui-kit`'s default component bundle plus
 /// the selected Lucide icons Kura uses outside the default set.
@@ -53,6 +56,7 @@ mod tests {
         IconName::File,
         IconName::Folder,
         IconName::FolderOpen,
+        IconName::FolderPlus,
         IconName::FolderTree,
         IconName::HardDrive,
         IconName::Loader,

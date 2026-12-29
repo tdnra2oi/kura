@@ -1,13 +1,15 @@
 use super::app::KuraApp;
 use super::icons::{IconName, ui_icon};
 use super::theme::{pill_action_button, surface_colors};
+use super::transient_inputs::{FocusPolicy, InlineEditorKind};
+use gpui_kit::component::input::{Escape, Input};
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::table::{Column, DataTable, TableDelegate, TableState};
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, Size};
 use gpui_kit::prelude::*;
 use gpui_kit::{
     App, Context, Div, FontWeight, IntoElement, MouseButton, Pixels, Point, SharedString, Stateful,
-    TestSupportExt as _, WeakEntity, Window, div, px,
+    TestSupportExt as _, WeakEntity, Window, div, px, rems,
 };
 use kura_core::filter::filter_entry_indices;
 use kura_core::format::{format_modified, format_size};
@@ -366,6 +368,76 @@ impl TableDelegate for FileTableDelegate {
                     .into_any_element()
             }
             FileColumn::Name => {
+                let active_rename =
+                    self.app
+                        .as_ref()
+                        .and_then(WeakEntity::upgrade)
+                        .and_then(|app| {
+                            let editor = app.read(cx).inputs.entry_rename_editor()?;
+                            paths_equal(editor.target_path(), &entry.path)
+                                .then(|| (editor.input().clone(), editor.has_error()))
+                        });
+
+                if let Some((rename_input, has_error)) = active_rename {
+                    let app_for_esc = self.app.clone();
+                    let app_for_out = self.app.clone();
+                    let border_color = if has_error { theme.red } else { theme.ring };
+                    let input_bg = theme.background;
+
+                    return div()
+                        .id("entry-rename-cell")
+                        .test_support()
+                        .w_full()
+                        .h(rems(1.5))
+                        .px_1p5()
+                        .rounded_sm()
+                        .bg(input_bg)
+                        .border_1()
+                        .border_color(border_color)
+                        .flex()
+                        .items_center()
+                        .on_mouse_down(MouseButton::Left, |_ev, _win, cx| {
+                            cx.stop_propagation();
+                        })
+                        .on_click(|_ev, _win, cx| {
+                            cx.stop_propagation();
+                        })
+                        .on_action(move |_: &Escape, window, cx| {
+                            cx.stop_propagation();
+                            if let Some(app) = app_for_esc.as_ref().and_then(WeakEntity::upgrade) {
+                                app.update(cx, |app, cx| {
+                                    app.cancel_inline_editor(
+                                        InlineEditorKind::EntryRename,
+                                        FocusPolicy::RestoreFileTable,
+                                        window,
+                                        cx,
+                                    );
+                                });
+                            }
+                        })
+                        .on_mouse_down_out(move |_ev, window, cx| {
+                            if let Some(app) = app_for_out.as_ref().and_then(WeakEntity::upgrade) {
+                                app.update(cx, |app, cx| {
+                                    app.cancel_inline_editor(
+                                        InlineEditorKind::EntryRename,
+                                        FocusPolicy::KeepCurrent,
+                                        window,
+                                        cx,
+                                    );
+                                });
+                            }
+                        })
+                        .child(
+                            Input::new(&rename_input)
+                                .id("entry-rename-input")
+                                .appearance(false)
+                                .small()
+                                .w_full()
+                                .aria_label("Rename item"),
+                        )
+                        .into_any_element();
+                }
+
                 let name = entry.name.clone();
                 let mut cell = div()
                     .w_full()
@@ -663,6 +735,22 @@ pub(super) fn apply_file_table_view_state(
         x: state.scroll_offset.x,
         y: px(0.0),
     });
+}
+
+/// Selects the row matching `path` and scrolls it into view.
+///
+/// Clears selection when `path` is not present in the current visible rows.
+pub(super) fn select_and_scroll_to_path(
+    table: &mut TableState<FileTableDelegate>,
+    path: &Path,
+    cx: &mut Context<TableState<FileTableDelegate>>,
+) {
+    if let Some(row_ix) = table.delegate().find_row_by_path(path) {
+        table.set_selected_row(row_ix, cx);
+        table.scroll_to_row(row_ix, cx);
+    } else {
+        table.clear_selection(cx);
+    }
 }
 
 pub(super) fn reset_file_table_scroll(table: &mut TableState<FileTableDelegate>) {

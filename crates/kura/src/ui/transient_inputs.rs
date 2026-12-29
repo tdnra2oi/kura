@@ -1,4 +1,5 @@
 use super::app::KuraApp;
+use super::file_ops::{EntryRenameEditor, NewFolderEditor};
 use super::filter_bar::FileFilterBar;
 use super::quick_switcher::QuickSwitcher;
 use super::toolbar::AddressBarEditor;
@@ -11,15 +12,19 @@ use kura_core::model::WorkspaceId;
 pub(super) enum InlineEditorKind {
     WorkspaceName,
     AddressBar,
+    NewFolder,
+    EntryRename,
 }
 
 /// Mutually exclusive inline editors that cannot be active simultaneously.
 ///
 /// [`FileFilterBar`] is intentionally stored alongside rather than inside this enum
-/// so opening the address bar or renaming a workspace preserves an active folder filter.
+/// so opening the address bar, creating a folder, or renaming preserves an active folder filter.
 enum InlineEditor {
     WorkspaceName(WorkspaceNameEditor),
     AddressBar(AddressBarEditor),
+    NewFolder(NewFolderEditor),
+    EntryRename(EntryRenameEditor),
 }
 
 impl InlineEditor {
@@ -27,6 +32,8 @@ impl InlineEditor {
         match self {
             Self::WorkspaceName(_) => InlineEditorKind::WorkspaceName,
             Self::AddressBar(_) => InlineEditorKind::AddressBar,
+            Self::NewFolder(_) => InlineEditorKind::NewFolder,
+            Self::EntryRename(_) => InlineEditorKind::EntryRename,
         }
     }
 
@@ -34,6 +41,8 @@ impl InlineEditor {
         match self {
             Self::WorkspaceName(editor) => editor.is_focused(window, cx),
             Self::AddressBar(editor) => editor.is_focused(window, cx),
+            Self::NewFolder(editor) => editor.is_focused(window, cx),
+            Self::EntryRename(editor) => editor.is_focused(window, cx),
         }
     }
 }
@@ -89,6 +98,34 @@ impl TransientInputs {
         }
     }
 
+    pub(super) fn new_folder_editor(&self) -> Option<&NewFolderEditor> {
+        match &self.inline_editor {
+            Some(InlineEditor::NewFolder(editor)) => Some(editor),
+            _ => None,
+        }
+    }
+
+    pub(super) fn new_folder_editor_mut(&mut self) -> Option<&mut NewFolderEditor> {
+        match &mut self.inline_editor {
+            Some(InlineEditor::NewFolder(editor)) => Some(editor),
+            _ => None,
+        }
+    }
+
+    pub(super) fn entry_rename_editor(&self) -> Option<&EntryRenameEditor> {
+        match &self.inline_editor {
+            Some(InlineEditor::EntryRename(editor)) => Some(editor),
+            _ => None,
+        }
+    }
+
+    pub(super) fn entry_rename_editor_mut(&mut self) -> Option<&mut EntryRenameEditor> {
+        match &mut self.inline_editor {
+            Some(InlineEditor::EntryRename(editor)) => Some(editor),
+            _ => None,
+        }
+    }
+
     pub(super) fn quick_switcher(&self) -> Option<&QuickSwitcher> {
         self.quick_switcher.as_ref()
     }
@@ -137,6 +174,22 @@ impl TransientInputs {
             "dismiss_inline_editor must be called before installing a new InlineEditor"
         );
         self.inline_editor = Some(InlineEditor::AddressBar(editor));
+    }
+
+    pub(super) fn set_new_folder_editor(&mut self, editor: NewFolderEditor) {
+        debug_assert!(
+            self.inline_editor.is_none(),
+            "dismiss_inline_editor must be called before installing a new InlineEditor"
+        );
+        self.inline_editor = Some(InlineEditor::NewFolder(editor));
+    }
+
+    pub(super) fn set_entry_rename_editor(&mut self, editor: EntryRenameEditor) {
+        debug_assert!(
+            self.inline_editor.is_none(),
+            "dismiss_inline_editor must be called before installing a new InlineEditor"
+        );
+        self.inline_editor = Some(InlineEditor::EntryRename(editor));
     }
 
     pub(super) fn set_file_filter(&mut self, filter: FileFilterBar) {
@@ -194,7 +247,10 @@ impl KuraApp {
         {
             return;
         }
-        if self.inputs.take_inline_editor().is_some() {
+        if let Some(editor) = self.inputs.take_inline_editor() {
+            if matches!(editor, InlineEditor::EntryRename(_)) {
+                self.file_table.update(cx, |_, cx| cx.notify());
+            }
             if focus == FocusPolicy::RestoreFileTable {
                 self.focus_file_table(window, cx);
             }
@@ -234,7 +290,7 @@ impl KuraApp {
     pub(super) fn dismiss_inline_editor_for_mutation(
         &mut self,
         window: &Window,
-        cx: &App,
+        cx: &mut Context<Self>,
     ) -> DismissedEditor {
         let switcher_dismissed = self.inputs.quick_switcher.take().map(|switcher| {
             let was_focused = switcher.is_focused(window, cx);
@@ -254,7 +310,11 @@ impl KuraApp {
             InlineEditor::WorkspaceName(ws_editor) => {
                 self.rename_workspace_value(ws_editor.workspace_id(), &ws_editor.value(cx))
             }
-            InlineEditor::AddressBar(_) => false,
+            InlineEditor::EntryRename(_) => {
+                self.file_table.update(cx, |_, cx| cx.notify());
+                false
+            }
+            InlineEditor::AddressBar(_) | InlineEditor::NewFolder(_) => false,
         };
         DismissedEditor {
             persisted_change,
@@ -266,12 +326,12 @@ impl KuraApp {
     /// Dismisses any active exclusive inline editor when deleting `deleted_id`.
     ///
     /// Discards the edit if `deleted_id` itself is being renamed; otherwise commits
-    /// another workspace's rename or cancels the address bar editor.
+    /// another workspace's rename or cancels the address bar / file-ops editor.
     pub(super) fn dismiss_inline_editor_for_deleted_workspace(
         &mut self,
         deleted_id: WorkspaceId,
         window: &Window,
-        cx: &App,
+        cx: &mut Context<Self>,
     ) -> DismissedEditor {
         if self
             .inputs

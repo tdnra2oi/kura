@@ -1,5 +1,5 @@
 use crate::model::FileEntry;
-use crate::path::normalize_path;
+use crate::path::{normalize_path, paths_equal};
 use std::fmt;
 use std::fs;
 use std::io;
@@ -26,6 +26,142 @@ impl fmt::Display for AddressTargetError {
 }
 
 impl std::error::Error for AddressTargetError {}
+
+/// Validation errors for user-entered file and folder names.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FileNameError {
+    Empty,
+    InvalidName,
+    ContainsPathSeparator,
+    InvalidCharacter(char),
+    TrailingDot,
+    ReservedName(String),
+}
+
+impl fmt::Display for FileNameError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Empty => write!(f, "Name cannot be empty."),
+            Self::InvalidName => write!(f, "Name cannot be '.' or '..'."),
+            Self::ContainsPathSeparator => write!(f, "Name cannot contain '/' or '\\'."),
+            Self::InvalidCharacter(ch) if ch.is_control() => {
+                write!(f, "Name cannot contain control characters.")
+            }
+            Self::InvalidCharacter(ch) => write!(f, "Name cannot contain '{ch}'."),
+            Self::TrailingDot => write!(f, "Name cannot end with a period."),
+            Self::ReservedName(name) => {
+                write!(f, "'{name}' is a reserved system name on Windows.")
+            }
+        }
+    }
+}
+
+impl std::error::Error for FileNameError {}
+
+/// Errors returned when creating or renaming filesystem entries.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FsOpError {
+    InvalidName(FileNameError),
+    AlreadyExists(String),
+    NotFound(PathBuf),
+    PermissionDenied(String),
+    Io(String),
+}
+
+impl fmt::Display for FsOpError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::InvalidName(err) => write!(f, "{err}"),
+            Self::AlreadyExists(name) => write!(f, "An item named \"{name}\" already exists."),
+            Self::NotFound(path) => write!(f, "Item not found: {}", path.display()),
+            Self::PermissionDenied(msg) => write!(f, "Permission denied: {msg}"),
+            Self::Io(msg) => write!(f, "Operation failed: {msg}"),
+        }
+    }
+}
+
+impl std::error::Error for FsOpError {}
+
+const WINDOWS_RESERVED_NAMES: &[&str] = &[
+    "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8",
+    "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
+];
+
+/// Validates a single file or folder name against cross-platform and Windows naming rules.
+///
+/// Trims leading and trailing whitespace before validating. Rejects empty strings, `.` / `..`,
+/// path separators, Windows-forbidden characters, ASCII control characters, trailing periods,
+/// and Windows reserved device names (e.g., `CON`, `NUL`, `COM1`, including forms like `con.txt`).
+pub fn validate_entry_name(raw: &str) -> Result<&str, FileNameError> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(FileNameError::Empty);
+    }
+    if trimmed == "." || trimmed == ".." {
+        return Err(FileNameError::InvalidName);
+    }
+    for ch in trimmed.chars() {
+        if ch == '/' || ch == '\\' {
+            return Err(FileNameError::ContainsPathSeparator);
+        }
+        if ch.is_control() || matches!(ch, '<' | '>' | ':' | '"' | '|' | '?' | '*') {
+            return Err(FileNameError::InvalidCharacter(ch));
+        }
+    }
+    if trimmed.ends_with('.') {
+        return Err(FileNameError::TrailingDot);
+    }
+
+    let device_stem = trimmed
+        .split('.')
+        .next()
+        .unwrap_or(trimmed)
+        .trim_end_matches(' ');
+    if WINDOWS_RESERVED_NAMES
+        .iter()
+        .any(|reserved| device_stem.eq_ignore_ascii_case(reserved))
+    {
+        return Err(FileNameError::ReservedName(device_stem.to_string()));
+    }
+
+    Ok(trimmed)
+}
+
+/// Creates a new subdirectory inside `parent_dir` after validating `raw_name`.
+pub fn create_directory(parent_dir: &Path, raw_name: &str) -> Result<PathBuf, FsOpError> {
+    let name = validate_entry_name(raw_name).map_err(FsOpError::InvalidName)?;
+    let target = normalize_path(&parent_dir.join(name));
+    fs::create_dir(&target).map_err(|err| map_fs_error(&err, name, &target))?;
+    Ok(target)
+}
+
+/// Renames `source_path` in place to `raw_new_name`.
+///
+/// Returns `Ok(None)` when the validated name is identical to the existing entry name.
+/// Rejects collisions with existing sibling entries without overwriting them, while still
+/// allowing case-only renames on case-insensitive filesystems (e.g., Windows NTFS).
+pub fn rename_entry(source_path: &Path, raw_new_name: &str) -> Result<Option<PathBuf>, FsOpError> {
+    let new_name = validate_entry_name(raw_new_name).map_err(FsOpError::InvalidName)?;
+    let normalized_source = normalize_path(source_path);
+    let Some(parent) = normalized_source.parent() else {
+        return Err(FsOpError::Io("Cannot rename a root path.".to_string()));
+    };
+    if normalized_source
+        .file_name()
+        .is_some_and(|old| old == new_name)
+    {
+        return Ok(None);
+    }
+
+    let target = normalize_path(&parent.join(new_name));
+    if !paths_equal(&normalized_source, &target) && fs::symlink_metadata(&target).is_ok() {
+        return Err(FsOpError::AlreadyExists(new_name.to_string()));
+    }
+
+    fs::rename(&normalized_source, &target)
+        .map_err(|err| map_fs_error(&err, new_name, &normalized_source))?;
+    Ok(Some(target))
+}
 
 /// Validates that `path` exists and refers to a directory, returning its
 /// lexically normalized form on success.
@@ -143,6 +279,15 @@ fn drives_from_bitmask(mask: u32) -> Vec<PathBuf> {
             PathBuf::from(format!("{letter}:\\"))
         })
         .collect()
+}
+
+fn map_fs_error(err: &io::Error, name: &str, path: &Path) -> FsOpError {
+    match err.kind() {
+        io::ErrorKind::AlreadyExists => FsOpError::AlreadyExists(name.to_string()),
+        io::ErrorKind::NotFound => FsOpError::NotFound(path.to_path_buf()),
+        io::ErrorKind::PermissionDenied => FsOpError::PermissionDenied(err.to_string()),
+        _ => FsOpError::Io(err.to_string()),
+    }
 }
 
 fn subdir_label(normalized: &Path) -> String {
@@ -264,6 +409,135 @@ mod tests {
 
         let missing = read_subdirectories(&temp.path().join("does_not_exist"));
         assert!(missing.is_err());
+    }
+
+    #[test]
+    fn validate_entry_name_accepts_valid_and_rejects_invalid_or_reserved_names() {
+        assert_eq!(validate_entry_name("Documents"), Ok("Documents"));
+        assert_eq!(validate_entry_name("  議事録_2026  "), Ok("議事録_2026"));
+        assert_eq!(validate_entry_name(".gitignore"), Ok(".gitignore"));
+        assert_eq!(validate_entry_name("report.v1.pdf"), Ok("report.v1.pdf"));
+        assert_eq!(validate_entry_name("console.txt"), Ok("console.txt"));
+
+        assert_eq!(validate_entry_name(""), Err(FileNameError::Empty));
+        assert_eq!(validate_entry_name("   \t  "), Err(FileNameError::Empty));
+        assert_eq!(validate_entry_name("."), Err(FileNameError::InvalidName));
+        assert_eq!(validate_entry_name(".."), Err(FileNameError::InvalidName));
+        assert_eq!(
+            validate_entry_name("a/b"),
+            Err(FileNameError::ContainsPathSeparator)
+        );
+        assert_eq!(
+            validate_entry_name(r"a\b"),
+            Err(FileNameError::ContainsPathSeparator)
+        );
+        for bad in ['<', '>', ':', '"', '|', '?', '*'] {
+            assert_eq!(
+                validate_entry_name(&format!("bad{bad}name")),
+                Err(FileNameError::InvalidCharacter(bad))
+            );
+        }
+        assert_eq!(
+            validate_entry_name("bad\x01name"),
+            Err(FileNameError::InvalidCharacter('\x01'))
+        );
+        assert_eq!(
+            validate_entry_name("trailing."),
+            Err(FileNameError::TrailingDot)
+        );
+        assert_eq!(
+            validate_entry_name("CON"),
+            Err(FileNameError::ReservedName("CON".to_string()))
+        );
+        assert_eq!(
+            validate_entry_name("nul.txt"),
+            Err(FileNameError::ReservedName("nul".to_string()))
+        );
+        assert_eq!(
+            validate_entry_name("com1.log"),
+            Err(FileNameError::ReservedName("com1".to_string()))
+        );
+        assert_eq!(
+            validate_entry_name("LPT9 .txt"),
+            Err(FileNameError::ReservedName("LPT9".to_string()))
+        );
+    }
+
+    #[test]
+    fn create_directory_creates_folder_and_reports_duplicates_and_errors() {
+        let temp = TempDir::new().expect("failed to create temp test dir");
+        let created = create_directory(temp.path(), "  新しいフォルダ  ")
+            .expect("create_directory should succeed");
+        assert!(created.is_dir());
+        assert_eq!(
+            created.file_name().and_then(|n| n.to_str()),
+            Some("新しいフォルダ")
+        );
+
+        let dup = create_directory(temp.path(), "新しいフォルダ")
+            .expect_err("duplicate directory must fail");
+        assert_eq!(dup, FsOpError::AlreadyExists("新しいフォルダ".to_string()));
+        assert!(dup.to_string().contains("already exists"));
+
+        let invalid = create_directory(temp.path(), "bad:name").expect_err("invalid name");
+        assert_eq!(
+            invalid,
+            FsOpError::InvalidName(FileNameError::InvalidCharacter(':'))
+        );
+
+        let missing_parent = create_directory(&temp.path().join("no_such_parent"), "child")
+            .expect_err("missing parent must fail");
+        assert!(matches!(missing_parent, FsOpError::NotFound(_)));
+    }
+
+    #[test]
+    fn rename_entry_renames_entries_protects_duplicates_and_supports_case_only_rename() {
+        let temp = TempDir::new().expect("failed to create temp test dir");
+        let file_a = temp.path().join("alpha.txt");
+        let file_b = temp.path().join("beta.txt");
+        let folder = temp.path().join("old_dir");
+        fs::write(&file_a, b"aaa").expect("write alpha.txt");
+        fs::write(&file_b, b"bbb").expect("write beta.txt");
+        fs::create_dir(&folder).expect("create old_dir");
+
+        // Unchanged name is a no-op returning Ok(None).
+        assert_eq!(rename_entry(&file_a, "alpha.txt"), Ok(None));
+
+        // Duplicate target must fail WITHOUT overwriting beta.txt.
+        let dup = rename_entry(&file_a, "beta.txt").expect_err("duplicate rename must fail");
+        assert_eq!(dup, FsOpError::AlreadyExists("beta.txt".to_string()));
+        assert_eq!(fs::read(&file_a).expect("alpha intact"), b"aaa");
+        assert_eq!(fs::read(&file_b).expect("beta intact"), b"bbb");
+
+        // Standard file rename succeeds.
+        let renamed_file = rename_entry(&file_a, "gamma.txt")
+            .expect("rename file")
+            .expect("new path");
+        assert!(renamed_file.is_file());
+        assert!(!file_a.exists());
+        assert_eq!(fs::read(&renamed_file).expect("read gamma"), b"aaa");
+
+        // Standard folder rename succeeds.
+        let renamed_dir = rename_entry(&folder, "new_dir")
+            .expect("rename folder")
+            .expect("new dir path");
+        assert!(renamed_dir.is_dir());
+        assert!(!folder.exists());
+
+        // Case-only rename succeeds on Windows (and POSIX).
+        let case_renamed = rename_entry(&renamed_file, "GAMMA.txt")
+            .expect("case-only rename should succeed")
+            .expect("case-only new path");
+        assert_eq!(
+            case_renamed.file_name().and_then(|n| n.to_str()),
+            Some("GAMMA.txt")
+        );
+        assert_eq!(fs::read(&case_renamed).expect("read GAMMA"), b"aaa");
+
+        // Missing source fails with NotFound.
+        let missing = rename_entry(&temp.path().join("ghost.txt"), "renamed.txt")
+            .expect_err("missing source must fail");
+        assert!(matches!(missing, FsOpError::NotFound(_)));
     }
 
     #[test]

@@ -56,6 +56,8 @@ impl KuraApp {
         let can_back = !active.back_stack.is_empty();
         let can_forward = !active.forward_stack.is_empty();
         let can_up = self.workspaces().can_go_up();
+        let can_create_folder = self.file_table.read(cx).delegate().has_settled_entries();
+        let can_rename = self.file_table.read(cx).selected_row().is_some();
         let is_bookmarked = self.workspaces().is_active_bookmarked();
         let breadcrumbs = path_breadcrumbs(&active.current_path);
         let app_weak = cx.weak_entity();
@@ -86,7 +88,7 @@ impl KuraApp {
                 .flex_1()
                 .min_w_0()
                 .overflow_hidden()
-                .px_2()
+                .px_1p5()
                 .py_1()
                 .rounded_md()
                 .bg(main_bg)
@@ -128,7 +130,7 @@ impl KuraApp {
                 .flex_1()
                 .min_w_0()
                 .overflow_hidden()
-                .px_2()
+                .px_1p5()
                 .py_1()
                 .rounded_md()
                 .bg(main_bg)
@@ -154,80 +156,120 @@ impl KuraApp {
                 div()
                     .id("toolbar")
                     .test_support()
-                    .px_3()
+                    .px_2()
                     .py_2()
                     .bg(toolbar_bg)
                     .border_b_1()
                     .border_color(border)
                     .flex()
                     .items_center()
-                    .gap_2()
-                    // Back
+                    .gap_1p5()
+                    // History & parent navigation group
                     .child(
-                        icon_button("nav-back", can_back, cx)
-                            .aria_label("Back")
-                            .test_support()
-                            .on_click(cx.listener(|this, _ev, window, cx| {
-                                this.go_back(window, cx);
-                            }))
-                            .child(ui_icon(IconName::ArrowLeft, Size::Medium)),
-                    )
-                    // Forward
-                    .child(
-                        icon_button("nav-forward", can_forward, cx)
-                            .aria_label("Forward")
-                            .test_support()
-                            .on_click(cx.listener(|this, _ev, window, cx| {
-                                this.go_forward(window, cx);
-                            }))
-                            .child(ui_icon(IconName::ArrowRight, Size::Medium)),
-                    )
-                    // Up
-                    .child(
-                        icon_button("nav-up", can_up, cx)
-                            .aria_label("Up")
-                            .test_support()
-                            .on_click(cx.listener(|this, _ev, window, cx| {
-                                this.go_up(window, cx);
-                            }))
-                            .child(ui_icon(IconName::ArrowUp, Size::Medium)),
+                        div()
+                            .flex_shrink_0()
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            // Back
+                            .child(
+                                icon_button("nav-back", can_back, cx)
+                                    .aria_label("Back")
+                                    .test_support()
+                                    .on_click(cx.listener(|this, _ev, window, cx| {
+                                        this.go_back(window, cx);
+                                    }))
+                                    .child(ui_icon(IconName::ArrowLeft, Size::Medium)),
+                            )
+                            // Forward
+                            .child(
+                                icon_button("nav-forward", can_forward, cx)
+                                    .aria_label("Forward")
+                                    .test_support()
+                                    .on_click(cx.listener(|this, _ev, window, cx| {
+                                        this.go_forward(window, cx);
+                                    }))
+                                    .child(ui_icon(IconName::ArrowRight, Size::Medium)),
+                            )
+                            // Up
+                            .child(
+                                icon_button("nav-up", can_up, cx)
+                                    .aria_label("Up")
+                                    .test_support()
+                                    .on_click(cx.listener(|this, _ev, window, cx| {
+                                        this.go_up(window, cx);
+                                    }))
+                                    .child(ui_icon(IconName::ArrowUp, Size::Medium)),
+                            ),
                     )
                     // Address bar (breadcrumbs or direct path input)
                     .child(address_bar)
-                    // Filter toggle for active folder
+                    // Folder & view action group
                     .child(
-                        icon_toggle_button("toolbar-filter", self.inputs.has_file_filter(), cx)
-                            .aria_label("Filter")
-                            .test_support()
-                            .on_click(cx.listener(|this, _ev, window, cx| {
-                                this.toggle_file_filter(window, cx);
-                            }))
-                            .child(ui_icon(IconName::Search, Size::Small)),
-                    )
-                    // Bookmark toggle for active folder
-                    .child({
-                        let (icon, label) = if is_bookmarked {
-                            (IconName::StarFill, "Bookmarked")
-                        } else {
-                            (IconName::Star, "Bookmark")
-                        };
-                        icon_toggle_button("toolbar-bookmark", is_bookmarked, cx)
-                            .aria_label(label)
-                            .test_support()
-                            .on_click(cx.listener(|this, _ev, _win, cx| {
-                                this.toggle_active_bookmark(cx);
-                            }))
-                            .child(ui_icon(icon, Size::Small))
-                    })
-                    // Refresh
-                    .child(
-                        icon_button("toolbar-refresh", true, cx)
-                            .aria_label("Refresh")
-                            .test_support()
-                            .on_click(cx.listener(|this, _ev, window, cx| {
-                                this.refresh_active_directory(window, cx);
-                            }))
-                            .child(ui_icon(IconName::RefreshCw, Size::Small)),
+                        div()
+                            .flex_shrink_0()
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            // Create new folder in active directory
+                            .child(
+                                icon_button("toolbar-new-folder", can_create_folder, cx)
+                                    .aria_label("New folder")
+                                    .test_support()
+                                    .on_click(cx.listener(|this, _ev, window, cx| {
+                                        this.start_new_folder(window, cx);
+                                    }))
+                                    .child(ui_icon(IconName::FolderPlus, Size::Small)),
+                            )
+                            // Rename selected item
+                            .child(
+                                icon_button("toolbar-rename", can_rename, cx)
+                                    .aria_label("Rename")
+                                    .test_support()
+                                    .on_click(cx.listener(|this, _ev, window, cx| {
+                                        this.start_rename_selected(window, cx);
+                                    }))
+                                    .child(ui_icon(IconName::Pencil, Size::Small)),
+                            )
+                            // Filter toggle for active folder
+                            .child(
+                                icon_toggle_button(
+                                    "toolbar-filter",
+                                    self.inputs.has_file_filter(),
+                                    cx,
+                                )
+                                .aria_label("Filter")
+                                .test_support()
+                                .on_click(cx.listener(|this, _ev, window, cx| {
+                                    this.toggle_file_filter(window, cx);
+                                }))
+                                .child(ui_icon(IconName::Search, Size::Small)),
+                            )
+                            // Bookmark toggle for active folder
+                            .child({
+                                let (icon, label) = if is_bookmarked {
+                                    (IconName::StarFill, "Bookmarked")
+                                } else {
+                                    (IconName::Star, "Bookmark")
+                                };
+                                icon_toggle_button("toolbar-bookmark", is_bookmarked, cx)
+                                    .aria_label(label)
+                                    .test_support()
+                                    .on_click(cx.listener(|this, _ev, _win, cx| {
+                                        this.toggle_active_bookmark(cx);
+                                    }))
+                                    .child(ui_icon(icon, Size::Small))
+                            })
+                            // Refresh
+                            .child(
+                                icon_button("toolbar-refresh", true, cx)
+                                    .aria_label("Refresh")
+                                    .test_support()
+                                    .on_click(cx.listener(|this, _ev, window, cx| {
+                                        this.refresh_active_directory(window, cx);
+                                    }))
+                                    .child(ui_icon(IconName::RefreshCw, Size::Small)),
+                            ),
                     ),
             )
             .when_some(error_message, |d, err| {
