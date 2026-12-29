@@ -13,6 +13,8 @@ actions!(
     kura,
     [
         ActivateSelectedEntry,
+        CreateFolder,
+        RenameSelectedEntry,
         FocusAddressBar,
         OpenFileFilter,
         ClearFileFilter,
@@ -48,7 +50,10 @@ pub(crate) fn init(cx: &mut App) {
     cx.set_global(KeybindingsRegistered);
 
     cx.bind_keys([
-        KeyBinding::new("enter", ActivateSelectedEntry, Some("DataTable")),
+        KeyBinding::new("enter", ActivateSelectedEntry, Some("DataTable && !Input")),
+        KeyBinding::new("ctrl-shift-n", CreateFolder, Some(APP_KEY_CONTEXT)),
+        KeyBinding::new("f2", RenameSelectedEntry, Some("DataTable && !Input")),
+        KeyBinding::new("f2", RenameSelectedEntry, Some(FILE_LIST_FALLBACK_CONTEXT)),
         KeyBinding::new("up", FocusFileListUp, Some(FILE_LIST_FALLBACK_CONTEXT)),
         KeyBinding::new("down", FocusFileListDown, Some(FILE_LIST_FALLBACK_CONTEXT)),
         KeyBinding::new("backspace", NavigateUp, Some(NAV_KEY_CONTEXT)),
@@ -97,7 +102,28 @@ impl KuraApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.inputs.entry_rename_editor().is_some() {
+            return;
+        }
         self.activate_selected_entry(window, cx);
+    }
+
+    pub(super) fn on_action_create_folder(
+        &mut self,
+        _: &CreateFolder,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.start_new_folder(window, cx);
+    }
+
+    pub(super) fn on_action_rename_selected(
+        &mut self,
+        _: &RenameSelectedEntry,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.start_rename_selected(window, cx);
     }
 
     pub(super) fn on_action_focus_address_bar(

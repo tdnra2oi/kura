@@ -6,8 +6,9 @@ use super::dir_watcher::noop_watcher_factory;
 use super::dir_watcher::{DirectoryWatcher, WatcherFactory, default_watcher_factory};
 use super::file_list::{
     DirectoryLoadStatus, FileTableDelegate, TabFileViewState, TabViewStateStore,
-    apply_file_table_view_state, capture_file_table_view_state,
+    apply_file_table_view_state, capture_file_table_view_state, select_and_scroll_to_path,
 };
+use super::file_ops::EntryRenameEditor;
 use super::folder_tree::{FolderTreeEvent, FolderTreePanel};
 use super::icons::{IconName, ui_icon};
 use super::shortcuts::APP_KEY_CONTEXT;
@@ -57,11 +58,16 @@ enum FileListReloadMode {
     RefreshInPlace,
     /// Watcher-triggered background reload: preserves live view state, filter, focus, and tab-bar scroll.
     AutoRefresh,
+    /// Post-file-operation reload: reloads in place, selects the created/renamed path, and scrolls it into view.
+    SelectPath,
 }
 
 impl FileListReloadMode {
     fn is_in_place(self) -> bool {
-        matches!(self, Self::RefreshInPlace | Self::AutoRefresh)
+        matches!(
+            self,
+            Self::RefreshInPlace | Self::AutoRefresh | Self::SelectPath
+        )
     }
 }
 
@@ -320,8 +326,34 @@ impl KuraApp {
         self.dir_watcher.cancel_pending_reload();
         self.sync_directory_watcher();
         self.sync_drives_from_lister(cx);
-        self.reload_active_file_table_inner(FileListReloadMode::RefreshInPlace, None, cx);
+        self.reload_active_file_table_inner(FileListReloadMode::RefreshInPlace, None, None, cx);
         if self.sidebar.is_visible(SidebarSection::Folders) {
+            let active_path = self
+                .workspaces
+                .active_tab()
+                .map(|tab| tab.current_path.clone());
+            self.folder_tree.update(cx, |tree, cx| {
+                tree.refresh(active_path.as_deref(), cx);
+            });
+        }
+        cx.notify();
+    }
+
+    pub(super) fn reload_active_and_select_path(
+        &mut self,
+        selected_path: PathBuf,
+        sync_folder_tree: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.dir_watcher.cancel_pending_reload();
+        self.reload_active_file_table_inner(
+            FileListReloadMode::SelectPath,
+            Some(window),
+            Some(selected_path),
+            cx,
+        );
+        if sync_folder_tree && self.sidebar.is_visible(SidebarSection::Folders) {
             let active_path = self
                 .workspaces
                 .active_tab()
@@ -352,7 +384,7 @@ impl KuraApp {
             self.dir_watcher.mark_reload_pending();
             return;
         }
-        self.reload_active_file_table_inner(FileListReloadMode::AutoRefresh, None, cx);
+        self.reload_active_file_table_inner(FileListReloadMode::AutoRefresh, None, None, cx);
         cx.notify();
     }
 
@@ -816,7 +848,7 @@ impl KuraApp {
     ) {
         self.dir_watcher.cancel_pending_reload();
         self.sync_directory_watcher();
-        self.reload_active_file_table_inner(mode, Some(window), cx);
+        self.reload_active_file_table_inner(mode, Some(window), None, cx);
         if self.sidebar.is_visible(SidebarSection::Folders) {
             self.sync_folder_tree_to_active_tab(cx);
         }
@@ -834,6 +866,7 @@ impl KuraApp {
         &mut self,
         mode: FileListReloadMode,
         window: Option<&mut Window>,
+        select_path: Option<PathBuf>,
         cx: &mut Context<Self>,
     ) {
         let Some((tab_id, target_path)) = self
@@ -861,7 +894,7 @@ impl KuraApp {
         };
 
         let target_state = match mode {
-            FileListReloadMode::Reset => None,
+            FileListReloadMode::Reset | FileListReloadMode::SelectPath => None,
             FileListReloadMode::RestoreTab => self.tab_view_states.get(tab_id).cloned(),
             FileListReloadMode::RefreshInPlace | FileListReloadMode::AutoRefresh => {
                 if self.file_table.read(cx).delegate().has_settled_entries() {
@@ -877,7 +910,9 @@ impl KuraApp {
             FileListReloadMode::RestoreTab => target_state
                 .as_ref()
                 .map_or_else(String::new, |state| state.filter_query.clone()),
-            FileListReloadMode::RefreshInPlace | FileListReloadMode::AutoRefresh => self
+            FileListReloadMode::RefreshInPlace
+            | FileListReloadMode::AutoRefresh
+            | FileListReloadMode::SelectPath => self
                 .file_table
                 .read(cx)
                 .delegate()
@@ -960,9 +995,22 @@ impl KuraApp {
                                 tree.sync_loaded_children(&target_path, subdirs, cx);
                             });
                         }
+                        let rename_target_missing =
+                            app.inputs.entry_rename_editor().is_some_and(|editor| {
+                                !entries
+                                    .iter()
+                                    .any(|entry| paths_equal(&entry.path, editor.target_path()))
+                            });
+                        if rename_target_missing {
+                            app.inputs.clear_entry_rename_editor();
+                        }
                         app.file_table.update(cx, |table, cx| {
                             table.delegate_mut().set_loaded(entries);
-                            apply_file_table_view_state(table, target_state.as_ref(), cx);
+                            if let Some(path) = select_path.as_deref() {
+                                select_and_scroll_to_path(table, path, cx);
+                            } else {
+                                apply_file_table_view_state(table, target_state.as_ref(), cx);
+                            }
                         });
                         if app.dir_watcher.take_reload_pending() {
                             app.dir_watcher.schedule_debounced_reload(cx);
@@ -974,6 +1022,7 @@ impl KuraApp {
                             error = %err,
                             "Failed to read active directory"
                         );
+                        app.inputs.clear_entry_rename_editor();
                         app.file_table.update(cx, |table, cx| {
                             table.delegate_mut().set_error(err);
                             apply_file_table_view_state(table, None, cx);
@@ -1298,6 +1347,8 @@ impl Render for KuraApp {
             .key_context(APP_KEY_CONTEXT)
             .track_focus(&self.focus_handle)
             .on_action(cx.listener(Self::on_action_activate_selected))
+            .on_action(cx.listener(Self::on_action_create_folder))
+            .on_action(cx.listener(Self::on_action_rename_selected))
             .on_action(cx.listener(Self::on_action_focus_address_bar))
             .on_action(cx.listener(Self::on_action_open_file_filter))
             .on_action(cx.listener(Self::on_action_clear_file_filter))
@@ -1326,6 +1377,15 @@ impl Render for KuraApp {
                     .flex_col()
                     .child(self.render_tab_bar(cx))
                     .child(self.render_toolbar(cx))
+                    .when(self.inputs.new_folder_editor().is_some(), |d| {
+                        d.child(self.render_new_folder_bar(window, cx))
+                    })
+                    .when(
+                        self.inputs
+                            .entry_rename_editor()
+                            .is_some_and(EntryRenameEditor::has_error),
+                        |d| d.child(self.render_entry_rename_error(cx)),
+                    )
                     .when(self.inputs.has_file_filter(), |d| {
                         d.child(self.render_filter_bar(window, cx))
                     })

@@ -2,6 +2,7 @@ pub mod app;
 mod dir_loader;
 mod dir_watcher;
 mod file_list;
+mod file_ops;
 mod filter_bar;
 mod folder_tree;
 mod icon_rail;
