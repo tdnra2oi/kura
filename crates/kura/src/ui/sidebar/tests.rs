@@ -759,6 +759,8 @@ fn overflowing_sidebar_renders_in_light_and_dark_themes(cx: &mut TestAppContext)
             assert!(window.find("sidebar-workspaces-viewport").visible());
             assert!(window.find("sidebar-bookmarks-viewport").visible());
             assert!(window.find("sidebar-folders-viewport").visible());
+            assert!(window.find("sidebar-resize-workspaces-bookmarks").visible());
+            assert!(window.find("sidebar-resize-bookmarks-folders").visible());
             assert!(window.find("sidebar-drives-section").visible());
             assert!(window.find("refresh-drives-btn").visible());
         }
@@ -1449,5 +1451,40 @@ fn resizing_with_minimized_section_preserves_hidden_ratio_and_hides_unused_handl
 
         assert!(!saved_sessions.borrow().is_empty());
         assert!(opened_files.borrow().is_empty());
+    });
+}
+
+#[gpui_kit::test]
+fn extreme_short_window_clamps_section_min_height_without_clipping_folders(
+    cx: &mut TestAppContext,
+) {
+    let root = temp_fixture_dir("sb_tiny_win");
+    let bm_dirs = create_child_dirs(root.path(), "bm", 4);
+    let session = make_overflow_session(3, &bm_dirs, &bm_dirs[0], true);
+    let (_app, _saved, _opened, mut vcx) = open_test_app_with_session_and_size(
+        cx,
+        session,
+        vec![root.path().to_path_buf()],
+        size(px(1180.0), px(240.0)),
+    );
+
+    vcx.update(|window, cx| {
+        // Trigger a second frame so `effective_min_section_height` uses the measured tiny height.
+        window.render_frame(cx);
+        let upper_bounds = window.find("sidebar-upper-body").bounds();
+        let ft_bounds = window.find("sidebar-folders-section").bounds();
+        assert!(
+            f32::from(upper_bounds.size.height) < MIN_SIDEBAR_SECTION_HEIGHT * 3.0,
+            "test fixture should have upper body shorter than 3 * min height"
+        );
+        assert!(window.find("sidebar-workspaces-header").visible());
+        assert!(window.find("sidebar-bookmarks-header").visible());
+        assert!(window.find("sidebar-folders-header").visible());
+        assert!(
+            f32::from(ft_bounds.bottom()) <= f32::from(upper_bounds.bottom()) + 1.5,
+            "expected Folders bottom ({}) not clipped past upper body bottom ({})",
+            f32::from(ft_bounds.bottom()),
+            f32::from(upper_bounds.bottom())
+        );
     });
 }

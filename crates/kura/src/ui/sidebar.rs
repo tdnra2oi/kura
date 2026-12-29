@@ -145,6 +145,14 @@ impl SidebarResizeState {
         self.active.take().is_some_and(|active| active.changed)
     }
 
+    fn effective_min_section_height(&self, visible_count: usize) -> f32 {
+        let container_height = self.upper_body_height.get();
+        if visible_count == 0 || !container_height.is_finite() || container_height <= 0.0 {
+            return MIN_SIDEBAR_SECTION_HEIGHT;
+        }
+        MIN_SIDEBAR_SECTION_HEIGHT.min(container_height / visible_count as f32)
+    }
+
     fn upper_body_height_cell(&self) -> Rc<Cell<f32>> {
         Rc::clone(&self.upper_body_height)
     }
@@ -193,6 +201,9 @@ impl KuraApp {
             Vec::new()
         };
 
+        let min_section_height = self
+            .sidebar_resize
+            .effective_min_section_height(visible_sections.len());
         let upper_section_slots: Vec<AnyElement> = visible_sections
             .iter()
             .copied()
@@ -203,6 +214,7 @@ impl KuraApp {
                     section,
                     upper_sibling,
                     ratios.visible_share(section, visibility),
+                    min_section_height,
                     cx,
                 )
             })
@@ -288,6 +300,7 @@ impl KuraApp {
         section: ResizableSidebarSection,
         upper_sibling: Option<ResizableSidebarSection>,
         weight: f32,
+        min_section_height: f32,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let content = match section {
@@ -301,7 +314,7 @@ impl KuraApp {
             .relative()
             .flex_basis(px(0.0))
             .flex_shrink_1()
-            .min_h(px(MIN_SIDEBAR_SECTION_HEIGHT))
+            .min_h(px(min_section_height))
             .flex()
             .flex_col()
             .child(content)

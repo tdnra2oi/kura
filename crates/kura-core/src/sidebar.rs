@@ -120,6 +120,8 @@ impl SidebarSectionRatios {
     /// Validates and normalizes ratios to positive finite values summing to `1.0`.
     ///
     /// Any non-finite or non-positive component falls back to [`Self::default`].
+    /// Values below `MIN_PERSISTED_RATIO` are lifted to the floor while preserving an exact sum of
+    /// `1.0` across all three sections.
     pub fn sanitized(self) -> Self {
         let values = [self.workspaces, self.bookmarks, self.folders];
         if values.iter().any(|v| !v.is_finite() || *v <= 0.0) {
@@ -130,11 +132,19 @@ impl SidebarSectionRatios {
             return Self::default();
         }
 
-        let clamped = values.map(|v| (v / sum).max(MIN_PERSISTED_RATIO));
-        let clamped_sum: f32 = clamped.iter().sum();
-        let workspaces = round_ratio(clamped[0] / clamped_sum);
-        let bookmarks = round_ratio(clamped[1] / clamped_sum);
-        let folders = round_ratio((1.0 - workspaces - bookmarks).max(MIN_PERSISTED_RATIO));
+        let normalized = values.map(|v| v / sum);
+        let excess = normalized.map(|v| (v - MIN_PERSISTED_RATIO).max(0.0));
+        let excess_sum: f32 = excess.iter().sum();
+        let remaining_budget = 1.0 - MIN_PERSISTED_RATIO * 3.0;
+        let distributed = if excess_sum > 0.0 {
+            excess.map(|e| MIN_PERSISTED_RATIO + remaining_budget * (e / excess_sum))
+        } else {
+            [1.0 / 3.0; 3]
+        };
+
+        let workspaces = round_ratio(distributed[0]);
+        let bookmarks = round_ratio(distributed[1]);
+        let folders = round_ratio(1.0 - workspaces - bookmarks);
         Self {
             workspaces,
             bookmarks,
@@ -931,18 +941,25 @@ mod tests {
             serde_json::from_str(invalid_json).expect("parse invalid ratio json");
         assert_eq!(fallback.section_ratios(), SidebarSectionRatios::default());
 
-        // Unnormalized extreme positive values are clamped to the minimum floor and normalized.
-        let extreme_json = r#"{
-            "section_ratios": {
-                "workspaces": 0.001,
-                "bookmarks": 2.0,
-                "folders": 2.0
-            }
-        }"#;
-        let normalized: SidebarState =
-            serde_json::from_str(extreme_json).expect("parse extreme ratio json");
-        let r = normalized.section_ratios();
-        assert!(r.workspaces >= 0.045);
-        assert!(((r.workspaces + r.bookmarks + r.folders) - 1.0).abs() < 1e-3);
+        // Unnormalized extreme positive values are lifted to the floor and sum exactly to 1.0.
+        for extreme_json in [
+            r#"{"section_ratios": {"workspaces": 0.001, "bookmarks": 2.0, "folders": 2.0}}"#,
+            r#"{"section_ratios": {"workspaces": 100.0, "bookmarks": 100.0, "folders": 0.001}}"#,
+            r#"{"section_ratios": {"workspaces": 0.001, "bookmarks": 0.001, "folders": 100.0}}"#,
+        ] {
+            let normalized: SidebarState =
+                serde_json::from_str(extreme_json).expect("parse extreme ratio json");
+            let r = normalized.section_ratios();
+            assert!(
+                r.workspaces >= MIN_PERSISTED_RATIO - 1e-4
+                    && r.bookmarks >= MIN_PERSISTED_RATIO - 1e-4
+                    && r.folders >= MIN_PERSISTED_RATIO - 1e-4,
+                "expected all components >= {MIN_PERSISTED_RATIO}, got {r:?}"
+            );
+            assert!(
+                ((r.workspaces + r.bookmarks + r.folders) - 1.0).abs() < 1e-4,
+                "expected exact sum 1.0, got {r:?}"
+            );
+        }
     }
 }
