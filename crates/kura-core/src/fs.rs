@@ -212,51 +212,36 @@ pub fn next_duplicate_path(dir: &Path, original_name: &str, is_dir: bool) -> Pat
 ///   returns [`FsOpError::AlreadyExists`] without overwriting.
 /// - Rejects copying a directory into itself or any of its descendants.
 pub fn copy_entry(source: &Path, dest_dir: &Path) -> Result<PathBuf, FsOpError> {
-    let normalized_source = normalize_path(source);
-    let normalized_dest_dir = normalize_path(dest_dir);
+    let transfer = prepare_transfer(source, dest_dir, "copy")?;
 
-    let source_meta = fs::symlink_metadata(&normalized_source)
-        .map_err(|err| map_fs_error(&err, &subdir_label(&normalized_source), &normalized_source))?;
-    let Some(file_name) = normalized_source.file_name() else {
-        return Err(FsOpError::Io("Cannot copy a root path.".to_string()));
-    };
-    let name = file_name.to_string_lossy().into_owned();
-
-    let dest_meta = fs::metadata(&normalized_dest_dir)
-        .map_err(|err| map_fs_error(&err, &name, &normalized_dest_dir))?;
-    if !dest_meta.is_dir() {
-        return Err(FsOpError::Io(format!(
-            "Destination is not a folder: {}",
-            normalized_dest_dir.display()
-        )));
-    }
-
-    if source_meta.file_type().is_symlink() {
+    if transfer.source_meta.file_type().is_symlink() {
         return Err(FsOpError::Unsupported(format!(
-            "Copying symbolic links or junctions is not supported: \"{name}\"."
+            "Copying symbolic links or junctions is not supported: \"{}\".",
+            transfer.name
         )));
     }
 
-    let is_dir = source_meta.is_dir();
-    if is_dir && is_same_or_descendant(&normalized_source, &normalized_dest_dir) {
-        return Err(FsOpError::DestinationInsideSource(normalized_source));
+    let is_dir = transfer.source_meta.is_dir();
+    if is_dir && is_same_or_descendant(&transfer.source, &transfer.dest_dir) {
+        return Err(FsOpError::DestinationInsideSource(transfer.source));
     }
 
-    let same_parent = normalized_source
+    let same_parent = transfer
+        .source
         .parent()
-        .is_some_and(|parent| paths_equal(parent, &normalized_dest_dir));
+        .is_some_and(|parent| paths_equal(parent, &transfer.dest_dir));
     let target = if same_parent {
-        next_duplicate_path(&normalized_dest_dir, &name, is_dir)
+        next_duplicate_path(&transfer.dest_dir, &transfer.name, is_dir)
     } else {
-        let candidate = normalize_path(&normalized_dest_dir.join(file_name));
+        let candidate = normalize_path(&transfer.dest_dir.join(&transfer.file_name));
         if fs::symlink_metadata(&candidate).is_ok() {
-            return Err(FsOpError::AlreadyExists(name));
+            return Err(FsOpError::AlreadyExists(transfer.name));
         }
         candidate
     };
 
     if is_dir {
-        if let Err(err) = copy_dir_recursive(&normalized_source, &target) {
+        if let Err(err) = copy_dir_recursive(&transfer.source, &target) {
             if let Err(cleanup_err) = fs::remove_dir_all(&target) {
                 tracing::warn!(
                     path = %target.display(),
@@ -267,7 +252,8 @@ pub fn copy_entry(source: &Path, dest_dir: &Path) -> Result<PathBuf, FsOpError> 
             return Err(err);
         }
     } else {
-        fs::copy(&normalized_source, &target).map_err(|err| map_fs_error(&err, &name, &target))?;
+        fs::copy(&transfer.source, &target)
+            .map_err(|err| map_fs_error(&err, &transfer.name, &target))?;
     }
 
     Ok(target)
@@ -281,49 +267,38 @@ pub fn copy_entry(source: &Path, dest_dir: &Path) -> Result<PathBuf, FsOpError> 
 ///   and rejects moving a directory into itself or any of its descendants.
 /// - Falls back to recursive copy + remove source when moving across volumes/drives.
 pub fn move_entry(source: &Path, dest_dir: &Path) -> Result<MoveOutcome, FsOpError> {
-    let normalized_source = normalize_path(source);
-    let normalized_dest_dir = normalize_path(dest_dir);
+    let transfer = prepare_transfer(source, dest_dir, "move")?;
 
-    let source_meta = fs::symlink_metadata(&normalized_source)
-        .map_err(|err| map_fs_error(&err, &subdir_label(&normalized_source), &normalized_source))?;
-    let Some(file_name) = normalized_source.file_name() else {
-        return Err(FsOpError::Io("Cannot move a root path.".to_string()));
-    };
-    let name = file_name.to_string_lossy().into_owned();
-
-    let dest_meta = fs::metadata(&normalized_dest_dir)
-        .map_err(|err| map_fs_error(&err, &name, &normalized_dest_dir))?;
-    if !dest_meta.is_dir() {
-        return Err(FsOpError::Io(format!(
-            "Destination is not a folder: {}",
-            normalized_dest_dir.display()
-        )));
-    }
-
-    if normalized_source
+    if transfer
+        .source
         .parent()
-        .is_some_and(|parent| paths_equal(parent, &normalized_dest_dir))
+        .is_some_and(|parent| paths_equal(parent, &transfer.dest_dir))
     {
-        return Ok(MoveOutcome::NoOp(normalized_source));
+        return Ok(MoveOutcome::NoOp(transfer.source));
     }
 
-    let is_dir = source_meta.is_dir();
-    if is_dir && is_same_or_descendant(&normalized_source, &normalized_dest_dir) {
-        return Err(FsOpError::DestinationInsideSource(normalized_source));
+    if transfer.source_meta.is_dir() && is_same_or_descendant(&transfer.source, &transfer.dest_dir)
+    {
+        return Err(FsOpError::DestinationInsideSource(transfer.source));
     }
 
-    let target = normalize_path(&normalized_dest_dir.join(file_name));
+    let target = normalize_path(&transfer.dest_dir.join(&transfer.file_name));
     if fs::symlink_metadata(&target).is_ok() {
-        return Err(FsOpError::AlreadyExists(name));
+        return Err(FsOpError::AlreadyExists(transfer.name));
     }
 
-    match fs::rename(&normalized_source, &target) {
+    match fs::rename(&transfer.source, &target) {
         Ok(()) => Ok(MoveOutcome::Moved(target)),
         Err(err) if is_cross_device_error(&err) => {
-            move_entry_via_copy_delete(&normalized_source, &target, &source_meta, &name)?;
+            move_entry_via_copy_delete(
+                &transfer.source,
+                &target,
+                &transfer.source_meta,
+                &transfer.name,
+            )?;
             Ok(MoveOutcome::Moved(target))
         }
-        Err(err) => Err(map_fs_error(&err, &name, &normalized_source)),
+        Err(err) => Err(map_fs_error(&err, &transfer.name, &transfer.source)),
     }
 }
 
@@ -443,6 +418,47 @@ fn drives_from_bitmask(mask: u32) -> Vec<PathBuf> {
             PathBuf::from(format!("{letter}:\\"))
         })
         .collect()
+}
+
+struct PreparedTransfer {
+    source: PathBuf,
+    dest_dir: PathBuf,
+    source_meta: fs::Metadata,
+    file_name: std::ffi::OsString,
+    name: String,
+}
+
+fn prepare_transfer(
+    source: &Path,
+    dest_dir: &Path,
+    verb: &str,
+) -> Result<PreparedTransfer, FsOpError> {
+    let normalized_source = normalize_path(source);
+    let normalized_dest_dir = normalize_path(dest_dir);
+
+    let source_meta = fs::symlink_metadata(&normalized_source)
+        .map_err(|err| map_fs_error(&err, &subdir_label(&normalized_source), &normalized_source))?;
+    let Some(file_name) = normalized_source.file_name().map(ToOwned::to_owned) else {
+        return Err(FsOpError::Io(format!("Cannot {verb} a root path.")));
+    };
+    let name = file_name.to_string_lossy().into_owned();
+
+    let dest_meta = fs::metadata(&normalized_dest_dir)
+        .map_err(|err| map_fs_error(&err, &name, &normalized_dest_dir))?;
+    if !dest_meta.is_dir() {
+        return Err(FsOpError::Io(format!(
+            "Destination is not a folder: {}",
+            normalized_dest_dir.display()
+        )));
+    }
+
+    Ok(PreparedTransfer {
+        source: normalized_source,
+        dest_dir: normalized_dest_dir,
+        source_meta,
+        file_name,
+        name,
+    })
 }
 
 fn move_entry_via_copy_delete(
