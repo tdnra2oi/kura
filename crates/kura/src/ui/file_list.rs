@@ -351,6 +351,11 @@ impl TableDelegate for FileTableDelegate {
         let fg = theme.foreground;
         let muted_fg = theme.muted_foreground;
         let dir_fg = theme.blue;
+        let is_cut = self
+            .app
+            .as_ref()
+            .and_then(WeakEntity::upgrade)
+            .is_some_and(|app| app.read(cx).is_path_cut(&entry.path));
 
         match col {
             FileColumn::Type => {
@@ -364,6 +369,7 @@ impl TableDelegate for FileTableDelegate {
                     .h_full()
                     .flex()
                     .items_center()
+                    .when(is_cut, |d| d.opacity(0.5))
                     .child(ui_icon(icon, Size::Medium).text_color(color))
                     .into_any_element()
             }
@@ -446,6 +452,7 @@ impl TableDelegate for FileTableDelegate {
                     .items_center()
                     .justify_between()
                     .gap_2()
+                    .when(is_cut, |d| d.opacity(0.5))
                     .child(
                         div()
                             .flex_1()
@@ -497,6 +504,7 @@ impl TableDelegate for FileTableDelegate {
                 .h_full()
                 .flex()
                 .items_center()
+                .when(is_cut, |d| d.opacity(0.5))
                 .text_xs()
                 .text_color(muted_fg)
                 .child(format_modified(entry.modified))
@@ -512,6 +520,7 @@ impl TableDelegate for FileTableDelegate {
                     .h_full()
                     .flex()
                     .items_center()
+                    .when(is_cut, |d| d.opacity(0.5))
                     .text_xs()
                     .text_color(muted_fg)
                     .child(size_label)

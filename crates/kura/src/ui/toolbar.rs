@@ -56,8 +56,14 @@ impl KuraApp {
         let can_back = !active.back_stack.is_empty();
         let can_forward = !active.forward_stack.is_empty();
         let can_up = self.workspaces().can_go_up();
-        let can_create_folder = self.file_table.read(cx).delegate().has_settled_entries();
-        let can_rename = self.file_table.read(cx).selected_row().is_some();
+        let has_settled_entries = self.file_table.read(cx).delegate().has_settled_entries();
+        let has_selection = self.file_table.read(cx).selected_row().is_some();
+        let is_file_op_busy = self.file_ops.is_busy();
+        let can_create_folder = has_settled_entries;
+        let can_rename = has_selection;
+        let can_copy_cut_delete = has_selection && !is_file_op_busy;
+        let can_paste =
+            has_settled_entries && !is_file_op_busy && self.file_ops.has_clipboard_files();
         let is_bookmarked = self.workspaces().is_active_bookmarked();
         let breadcrumbs = path_breadcrumbs(&active.current_path);
         let app_weak = cx.weak_entity();
@@ -88,7 +94,7 @@ impl KuraApp {
                 .flex_1()
                 .min_w_0()
                 .overflow_hidden()
-                .px_1p5()
+                .px_1()
                 .py_1()
                 .rounded_md()
                 .bg(main_bg)
@@ -130,7 +136,7 @@ impl KuraApp {
                 .flex_1()
                 .min_w_0()
                 .overflow_hidden()
-                .px_1p5()
+                .px_1()
                 .py_1()
                 .rounded_md()
                 .bg(main_bg)
@@ -156,21 +162,21 @@ impl KuraApp {
                 div()
                     .id("toolbar")
                     .test_support()
-                    .px_2()
+                    .px_1p5()
                     .py_2()
                     .bg(toolbar_bg)
                     .border_b_1()
                     .border_color(border)
                     .flex()
                     .items_center()
-                    .gap_1p5()
+                    .gap_1()
                     // History & parent navigation group
                     .child(
                         div()
                             .flex_shrink_0()
                             .flex()
                             .items_center()
-                            .gap_1()
+                            .gap_0p5()
                             // Back
                             .child(
                                 icon_button("nav-back", can_back, cx)
@@ -210,7 +216,7 @@ impl KuraApp {
                             .flex_shrink_0()
                             .flex()
                             .items_center()
-                            .gap_1()
+                            .gap_0p5()
                             // Create new folder in active directory
                             .child(
                                 icon_button("toolbar-new-folder", can_create_folder, cx)
@@ -269,7 +275,13 @@ impl KuraApp {
                                         this.refresh_active_directory(window, cx);
                                     }))
                                     .child(ui_icon(IconName::RefreshCw, Size::Small)),
-                            ),
+                            )
+                            // More actions menu (Copy / Cut / Paste / Delete)
+                            .child(Self::render_file_ops_menu(
+                                can_copy_cut_delete,
+                                can_paste,
+                                cx,
+                            )),
                     ),
             )
             .when_some(error_message, |d, err| {
@@ -402,6 +414,74 @@ impl KuraApp {
                 }
             }
         }
+    }
+
+    fn render_file_ops_menu(
+        can_copy_cut_delete: bool,
+        can_paste: bool,
+        cx: &Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let app_for_menu = cx.weak_entity();
+        Button::new("toolbar-file-ops")
+            .small()
+            .ghost()
+            .icon(IconName::Ellipsis)
+            .dropdown_menu(move |menu, _window, _cx| {
+                let app_copy = app_for_menu.clone();
+                let app_cut = app_for_menu.clone();
+                let app_paste = app_for_menu.clone();
+                let app_delete = app_for_menu.clone();
+                menu.item(
+                    PopupMenuItem::new("Copy (Ctrl+C)")
+                        .icon(IconName::Copy)
+                        .disabled(!can_copy_cut_delete)
+                        .on_click(move |_ev, _window, cx| {
+                            if let Some(app) = app_copy.upgrade() {
+                                app.update(cx, |app, cx| {
+                                    app.copy_selected_entry(cx);
+                                });
+                            }
+                        }),
+                )
+                .item(
+                    PopupMenuItem::new("Cut (Ctrl+X)")
+                        .icon(IconName::Scissors)
+                        .disabled(!can_copy_cut_delete)
+                        .on_click(move |_ev, _window, cx| {
+                            if let Some(app) = app_cut.upgrade() {
+                                app.update(cx, |app, cx| {
+                                    app.cut_selected_entry(cx);
+                                });
+                            }
+                        }),
+                )
+                .item(
+                    PopupMenuItem::new("Paste (Ctrl+V)")
+                        .icon(IconName::ClipboardPaste)
+                        .disabled(!can_paste)
+                        .on_click(move |_ev, window, cx| {
+                            if let Some(app) = app_paste.upgrade() {
+                                app.update(cx, |app, cx| {
+                                    app.paste_entries(window, cx);
+                                });
+                            }
+                        }),
+                )
+                .separator()
+                .item(
+                    PopupMenuItem::new("Delete (Del)")
+                        .icon(IconName::Trash)
+                        .disabled(!can_copy_cut_delete)
+                        .on_click(move |_ev, window, cx| {
+                            if let Some(app) = app_delete.upgrade() {
+                                app.update(cx, |app, cx| {
+                                    app.delete_selected_entry(window, cx);
+                                });
+                            }
+                        }),
+                )
+            })
+            .anchor(Anchor::TopRight)
     }
 }
 

@@ -1,3 +1,4 @@
+pub mod clipboard;
 pub mod filter;
 pub mod folder_tree;
 pub mod format;

@@ -1,10 +1,12 @@
 use super::app::{DriveLister, KuraApp};
 use super::dir_loader::DirectoryReader;
 use super::drive_watcher::DriveWatcherFactory;
+use super::file_ops::FileTrasher;
 use gpui_kit::base::Root;
 use gpui_kit::{
     AppContext as _, Entity, Pixels, Size, TestAppContext, VisualTestContext, px, size,
 };
+use kura_core::clipboard::FileClipboard;
 use kura_core::path::display_name_for_path;
 use kura_core::session::{DEFAULT_WORKSPACE_NAME, PersistedTab, PersistedWorkspace, SessionData};
 use kura_core::sidebar::SidebarState;
@@ -12,6 +14,7 @@ use kura_core::workspace::WorkspaceManager;
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::Arc;
 use tempfile::TempDir;
 
 pub(super) type SavedSessions = Rc<RefCell<Vec<SessionData>>>;
@@ -277,6 +280,31 @@ pub(super) fn open_test_app_with_drive_watcher(
                 window,
                 cx,
             )
+        });
+        *app_slot_for_closure.borrow_mut() = Some(view.clone());
+        Root::new(view, window, cx)
+    });
+    let view = app_slot.borrow_mut().take().expect("missing KuraApp view");
+    let mut visual_cx = VisualTestContext::from_window(window.into(), cx);
+    flush_async(&mut visual_cx);
+    (view, visual_cx)
+}
+
+pub(super) fn open_test_app_with_file_ops(
+    cx: &mut TestAppContext,
+    paths: &[&Path],
+    window_size: Size<Pixels>,
+    clipboard: Arc<dyn FileClipboard>,
+    trasher: FileTrasher,
+) -> (Entity<KuraApp>, VisualTestContext) {
+    cx.update(gpui_kit::init);
+    let workspaces = workspace_from_paths(&[], paths);
+    let app_slot: Rc<RefCell<Option<Entity<KuraApp>>>> = Rc::new(RefCell::new(None));
+    let app_slot_for_closure = Rc::clone(&app_slot);
+
+    let window = cx.open_window(window_size, move |window, cx| {
+        let view = cx.new(|cx| {
+            KuraApp::new_for_test_with_file_ops(workspaces, clipboard, trasher, window, cx)
         });
         *app_slot_for_closure.borrow_mut() = Some(view.clone());
         Root::new(view, window, cx)

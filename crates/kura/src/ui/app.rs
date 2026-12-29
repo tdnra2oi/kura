@@ -11,7 +11,9 @@ use super::file_list::{
     DirectoryLoadStatus, FileTableDelegate, TabFileViewState, TabViewStateStore,
     apply_file_table_view_state, capture_file_table_view_state, select_and_scroll_to_path,
 };
-use super::file_ops::EntryRenameEditor;
+use super::file_ops::{
+    EntryRenameEditor, FileOpController, FileTrasher, default_file_clipboard, default_file_trasher,
+};
 use super::folder_tree::{FolderTreeEvent, FolderTreePanel};
 use super::icons::{IconName, ui_icon};
 use super::shortcuts::APP_KEY_CONTEXT;
@@ -25,6 +27,11 @@ use gpui_kit::{
     App, AppContext, Context, DragMoveEvent, Entity, FocusHandle, IntoElement, MouseButton, Render,
     ScrollHandle, Subscription, TestSupportExt as _, Window, div,
 };
+use kura_core::clipboard::FileClipboard;
+#[cfg(test)]
+use kura_core::clipboard::InMemoryClipboard;
+#[cfg(test)]
+use kura_core::fs::TrashOutcome;
 use kura_core::fs::available_drives;
 use kura_core::model::{FileEntry, TabId, WorkspaceId};
 use kura_core::path::paths_equal;
@@ -33,6 +40,7 @@ use kura_core::session::{SessionData, default_initial_path, load_session, save_s
 use kura_core::sidebar::{ResizableSidebarSection, SidebarSection, SidebarState};
 use kura_core::workspace::WorkspaceManager;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 type SessionSaver = Box<dyn Fn(&SessionData) -> Result<(), String>>;
 type FileOpener = Box<dyn Fn(&Path) -> std::io::Result<()>>;
@@ -43,6 +51,16 @@ fn static_drive_lister(drives: Vec<PathBuf>) -> DriveLister {
     Box::new(move || drives.clone())
 }
 
+#[cfg(test)]
+fn test_file_clipboard() -> Arc<dyn FileClipboard> {
+    Arc::new(InMemoryClipboard::new())
+}
+
+#[cfg(test)]
+fn noop_file_trasher() -> FileTrasher {
+    Arc::new(|_| Ok(TrashOutcome::Trashed))
+}
+
 struct AppDependencies {
     directory_reader: DirectoryReader,
     watcher_factory: WatcherFactory,
@@ -50,6 +68,8 @@ struct AppDependencies {
     drive_lister: DriveLister,
     session_saver: SessionSaver,
     file_opener: FileOpener,
+    file_clipboard: Arc<dyn FileClipboard>,
+    file_trasher: FileTrasher,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -79,6 +99,7 @@ impl FileListReloadMode {
 enum AppErrorKind {
     SessionSave,
     FileOpen,
+    FileOp,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -101,12 +122,20 @@ impl AppError {
             message: format!("Failed to open \"{name}\": {err}"),
         }
     }
+
+    fn file_op(message: String) -> Self {
+        Self {
+            kind: AppErrorKind::FileOp,
+            message,
+        }
+    }
 }
 
 /// Root GPUI view for Kura's single-window tabbed file explorer.
 pub struct KuraApp {
     workspaces: WorkspaceManager,
     pub(super) inputs: TransientInputs,
+    pub(super) file_ops: FileOpController,
     pub(super) sidebar: SidebarState,
     pub(super) sidebar_scroll: SidebarScrollHandles,
     pub(super) sidebar_resize: SidebarResizeState,
@@ -144,6 +173,8 @@ impl KuraApp {
                 drive_lister: Box::new(available_drives),
                 session_saver: Box::new(save_session),
                 file_opener: Box::new(|path| open::that(path)),
+                file_clipboard: default_file_clipboard(),
+                file_trasher: default_file_trasher(),
             },
             window,
             cx,
@@ -158,6 +189,32 @@ impl KuraApp {
         cx: &mut Context<Self>,
     ) -> Self {
         Self::new_for_test_with_saver(workspaces, Box::new(|_| Ok(())), file_opener, window, cx)
+    }
+
+    #[cfg(test)]
+    pub(super) fn new_for_test_with_file_ops(
+        workspaces: WorkspaceManager,
+        file_clipboard: Arc<dyn FileClipboard>,
+        file_trasher: FileTrasher,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        Self::init_with(
+            workspaces,
+            SidebarState::default(),
+            AppDependencies {
+                directory_reader: default_directory_reader(),
+                watcher_factory: noop_watcher_factory(),
+                drive_watcher_factory: noop_drive_watcher_factory(),
+                drive_lister: static_drive_lister(Vec::new()),
+                session_saver: Box::new(|_| Ok(())),
+                file_opener: Box::new(|_| Ok(())),
+                file_clipboard,
+                file_trasher,
+            },
+            window,
+            cx,
+        )
     }
 
     #[cfg(test)]
@@ -178,6 +235,8 @@ impl KuraApp {
                 drive_lister: static_drive_lister(Vec::new()),
                 session_saver,
                 file_opener,
+                file_clipboard: test_file_clipboard(),
+                file_trasher: noop_file_trasher(),
             },
             window,
             cx,
@@ -205,6 +264,8 @@ impl KuraApp {
                 drive_lister: static_drive_lister(drives),
                 session_saver,
                 file_opener,
+                file_clipboard: test_file_clipboard(),
+                file_trasher: noop_file_trasher(),
             },
             window,
             cx,
@@ -231,6 +292,8 @@ impl KuraApp {
                 drive_lister,
                 session_saver: Box::new(|_| Ok(())),
                 file_opener: Box::new(|_| Ok(())),
+                file_clipboard: test_file_clipboard(),
+                file_trasher: noop_file_trasher(),
             },
             window,
             cx,
@@ -258,6 +321,8 @@ impl KuraApp {
                 drive_lister,
                 session_saver: Box::new(|_| Ok(())),
                 file_opener: Box::new(|_| Ok(())),
+                file_clipboard: test_file_clipboard(),
+                file_trasher: noop_file_trasher(),
             },
             window,
             cx,
@@ -281,6 +346,8 @@ impl KuraApp {
                 drive_lister: static_drive_lister(Vec::new()),
                 session_saver: Box::new(|_| Ok(())),
                 file_opener: Box::new(|_| Ok(())),
+                file_clipboard: test_file_clipboard(),
+                file_trasher: noop_file_trasher(),
             },
             window,
             cx,
@@ -306,6 +373,8 @@ impl KuraApp {
                 drive_lister: static_drive_lister(drives),
                 session_saver: Box::new(|_| Ok(())),
                 file_opener: Box::new(|_| Ok(())),
+                file_clipboard: test_file_clipboard(),
+                file_trasher: noop_file_trasher(),
             },
             window,
             cx,
@@ -392,7 +461,33 @@ impl KuraApp {
             Some(selected_path),
             cx,
         );
-        if sync_folder_tree && self.sidebar.is_visible(SidebarSection::Folders) {
+        if sync_folder_tree {
+            self.refresh_folder_tree_if_visible(cx);
+        }
+        cx.notify();
+    }
+
+    pub(super) fn reload_active_after_file_op(
+        &mut self,
+        selected_path: Option<PathBuf>,
+        sync_folder_tree: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.dir_watcher.cancel_pending_reload();
+        self.reload_active_file_table_inner(
+            FileListReloadMode::SelectPath,
+            None,
+            selected_path,
+            cx,
+        );
+        if sync_folder_tree {
+            self.refresh_folder_tree_if_visible(cx);
+        }
+        cx.notify();
+    }
+
+    pub(super) fn refresh_folder_tree_if_visible(&mut self, cx: &mut Context<Self>) {
+        if self.sidebar.is_visible(SidebarSection::Folders) {
             let active_path = self
                 .workspaces
                 .active_tab()
@@ -401,7 +496,21 @@ impl KuraApp {
                 tree.refresh(active_path.as_deref(), cx);
             });
         }
+    }
+
+    pub(super) fn set_file_op_error(&mut self, message: String, cx: &mut Context<Self>) {
+        self.error_banner = Some(AppError::file_op(message));
         cx.notify();
+    }
+
+    pub(super) fn clear_file_op_error(&mut self) {
+        if self
+            .error_banner
+            .as_ref()
+            .is_some_and(|err| err.kind == AppErrorKind::FileOp)
+        {
+            self.error_banner = None;
+        }
     }
 
     pub(super) fn on_drive_watch_event(&mut self, cx: &mut Context<Self>) {
@@ -1169,6 +1278,7 @@ impl KuraApp {
         let mut app = Self {
             workspaces,
             inputs: TransientInputs::default(),
+            file_ops: FileOpController::new(deps.file_clipboard, deps.file_trasher),
             sidebar,
             sidebar_scroll: SidebarScrollHandles::default(),
             sidebar_resize: SidebarResizeState::default(),
@@ -1367,39 +1477,62 @@ impl KuraApp {
                 delegate.load_status().clone(),
             )
         };
-        let status_right = match load_status {
-            DirectoryLoadStatus::Loading {
-                show_indicator: true,
-                keep_existing: true,
-            } => div()
-                .id("status-bar-loading")
+        let file_op_status = self.file_ops.in_progress_label();
+        let clipboard_status = self.file_ops.status_clipboard_label();
+        let status_right = if let Some(op_label) = file_op_status {
+            div()
+                .id("status-bar-file-op")
                 .test_support()
-                .child("Refreshing...")
-                .into_any_element(),
-            DirectoryLoadStatus::Loading {
-                show_indicator: true,
-                keep_existing: false,
-            } => div()
-                .id("status-bar-loading")
-                .test_support()
-                .child("Loading...")
-                .into_any_element(),
-            DirectoryLoadStatus::Loading {
-                show_indicator: false,
-                keep_existing: false,
-            }
-            | DirectoryLoadStatus::Error(_) => div().into_any_element(),
-            DirectoryLoadStatus::Loaded
-            | DirectoryLoadStatus::Loading {
-                show_indicator: false,
-                keep_existing: true,
-            } => {
-                let count_label = if is_filtered {
-                    format!("{visible_count} / {total_count} items")
-                } else {
-                    format!("{total_count} items")
-                };
-                div().child(count_label).into_any_element()
+                .child(op_label)
+                .into_any_element()
+        } else {
+            match load_status {
+                DirectoryLoadStatus::Loading {
+                    show_indicator: true,
+                    keep_existing: true,
+                } => div()
+                    .id("status-bar-loading")
+                    .test_support()
+                    .child("Refreshing...")
+                    .into_any_element(),
+                DirectoryLoadStatus::Loading {
+                    show_indicator: true,
+                    keep_existing: false,
+                } => div()
+                    .id("status-bar-loading")
+                    .test_support()
+                    .child("Loading...")
+                    .into_any_element(),
+                DirectoryLoadStatus::Loading {
+                    show_indicator: false,
+                    keep_existing: false,
+                }
+                | DirectoryLoadStatus::Error(_) => div().into_any_element(),
+                DirectoryLoadStatus::Loaded
+                | DirectoryLoadStatus::Loading {
+                    show_indicator: false,
+                    keep_existing: true,
+                } => {
+                    let count_label = if is_filtered {
+                        format!("{visible_count} / {total_count} items")
+                    } else {
+                        format!("{total_count} items")
+                    };
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_3()
+                        .when_some(clipboard_status, |d, clip_label| {
+                            d.child(
+                                div()
+                                    .id("status-bar-clipboard")
+                                    .test_support()
+                                    .child(clip_label),
+                            )
+                        })
+                        .child(count_label)
+                        .into_any_element()
+                }
             }
         };
 
@@ -1465,6 +1598,10 @@ impl Render for KuraApp {
             .on_action(cx.listener(Self::on_action_activate_selected))
             .on_action(cx.listener(Self::on_action_create_folder))
             .on_action(cx.listener(Self::on_action_rename_selected))
+            .on_action(cx.listener(Self::on_action_copy_selected))
+            .on_action(cx.listener(Self::on_action_cut_selected))
+            .on_action(cx.listener(Self::on_action_paste_entries))
+            .on_action(cx.listener(Self::on_action_delete_selected))
             .on_action(cx.listener(Self::on_action_focus_address_bar))
             .on_action(cx.listener(Self::on_action_open_file_filter))
             .on_action(cx.listener(Self::on_action_clear_file_filter))

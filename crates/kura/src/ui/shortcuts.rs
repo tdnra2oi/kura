@@ -15,6 +15,10 @@ actions!(
         ActivateSelectedEntry,
         CreateFolder,
         RenameSelectedEntry,
+        CopySelectedEntry,
+        CutSelectedEntry,
+        PasteEntries,
+        DeleteSelectedEntry,
         FocusAddressBar,
         OpenFileFilter,
         ClearFileFilter,
@@ -54,6 +58,22 @@ pub(crate) fn init(cx: &mut App) {
         KeyBinding::new("ctrl-shift-n", CreateFolder, Some(APP_KEY_CONTEXT)),
         KeyBinding::new("f2", RenameSelectedEntry, Some("DataTable && !Input")),
         KeyBinding::new("f2", RenameSelectedEntry, Some(FILE_LIST_FALLBACK_CONTEXT)),
+        KeyBinding::new("ctrl-c", CopySelectedEntry, Some("DataTable && !Input")),
+        KeyBinding::new(
+            "ctrl-c",
+            CopySelectedEntry,
+            Some(FILE_LIST_FALLBACK_CONTEXT),
+        ),
+        KeyBinding::new("ctrl-x", CutSelectedEntry, Some("DataTable && !Input")),
+        KeyBinding::new("ctrl-x", CutSelectedEntry, Some(FILE_LIST_FALLBACK_CONTEXT)),
+        KeyBinding::new("ctrl-v", PasteEntries, Some("DataTable && !Input")),
+        KeyBinding::new("ctrl-v", PasteEntries, Some(FILE_LIST_FALLBACK_CONTEXT)),
+        KeyBinding::new("delete", DeleteSelectedEntry, Some("DataTable && !Input")),
+        KeyBinding::new(
+            "delete",
+            DeleteSelectedEntry,
+            Some(FILE_LIST_FALLBACK_CONTEXT),
+        ),
         KeyBinding::new("up", FocusFileListUp, Some(FILE_LIST_FALLBACK_CONTEXT)),
         KeyBinding::new("down", FocusFileListDown, Some(FILE_LIST_FALLBACK_CONTEXT)),
         KeyBinding::new("backspace", NavigateUp, Some(NAV_KEY_CONTEXT)),
@@ -124,6 +144,42 @@ impl KuraApp {
         cx: &mut Context<Self>,
     ) {
         self.start_rename_selected(window, cx);
+    }
+
+    pub(super) fn on_action_copy_selected(
+        &mut self,
+        _: &CopySelectedEntry,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.copy_selected_entry(cx);
+    }
+
+    pub(super) fn on_action_cut_selected(
+        &mut self,
+        _: &CutSelectedEntry,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.cut_selected_entry(cx);
+    }
+
+    pub(super) fn on_action_paste_entries(
+        &mut self,
+        _: &PasteEntries,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.paste_entries(window, cx);
+    }
+
+    pub(super) fn on_action_delete_selected(
+        &mut self,
+        _: &DeleteSelectedEntry,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.delete_selected_entry(window, cx);
     }
 
     pub(super) fn on_action_focus_address_bar(

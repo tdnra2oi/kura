@@ -1,3 +1,9 @@
+mod transfer;
+
+pub(super) use transfer::{
+    FileOpController, FileTrasher, default_file_clipboard, default_file_trasher,
+};
+
 use super::app::KuraApp;
 use super::icons::{IconName, ui_icon};
 use super::theme::{ghost_action_button, pill_action_button, surface_colors};

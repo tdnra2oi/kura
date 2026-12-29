@@ -26,7 +26,7 @@ Designed to avoid scattered file explorer windows and organize folders by work c
 - Virtualized 4-column file list (`Type`, `Name`, `Modified`, `Size`) with asynchronous background directory loading, automatic reload on filesystem changes, folder/file icons, double-click folder navigation, and opening files in the OS default app
 - Back / Forward / Up history, clickable breadcrumbs (with overflow menu for deep paths), direct path input in the address bar (`Ctrl+L` or clicking empty space in the breadcrumb bar, with inline error feedback), incremental filename filtering within the current folder (`Ctrl+F`, `/`, or the toolbar filter button, preserved per tab across tab and workspace switches), quick tab/bookmark switcher (`Ctrl+K` with substring and fuzzy search across `Tabs`, `Bookmarks`, and `Workspaces`), manual refresh, and quick drive switching
 - Keyboard-driven file list navigation (`↑` / `↓` with scroll follow, `Enter` to open folders or launch files), history/parent navigation (`Backspace` / `Alt+↑`, `Alt+←` / `Alt+→`), and tab shortcuts (`Ctrl+T`, `Ctrl+W`, `Ctrl+Tab` / `Ctrl+Shift+Tab`)
-- Create new folders (`Ctrl+Shift+N` or the toolbar button) and rename selected files or folders inline (`F2` or the toolbar button) with validation and clear error feedback
+- Create new folders (`Ctrl+Shift+N` or the toolbar button), rename selected files or folders inline (`F2` or the toolbar button), copy/cut/paste files and folders across tabs or with external Windows apps (`Ctrl+C` / `Ctrl+X` / `Ctrl+V` or the toolbar buttons), and move selected items safely to the Windows Recycle Bin (`Delete` or the toolbar button) with validation and clear error feedback
 
 ### Appearance
 
@@ -39,7 +39,6 @@ Designed to avoid scattered file explorer windows and organize folders by work c
 ### Navigation & File Operations
 
 - Resizable and reorderable file list columns
-- Copy/move and safe delete to the Windows Recycle Bin
 - Context menu actions to open folders or files in external tools (editor, terminal, or system file explorer)
 
 ### Desktop Integration
