@@ -1,9 +1,13 @@
 use super::{SECTION_HEADER_HEIGHT, SidebarHeightLimits, sidebar_height_limits};
-use crate::ui::dir_loader::DirectoryReader;
+use crate::ui::dir_loader::{DirectoryReader, default_directory_reader};
+use crate::ui::drive_watcher::{
+    DRIVE_WATCH_DEBOUNCE_DELAY, DRIVE_WATCH_MAX_DEBOUNCE_WAIT, DriveWatchBackend,
+    DriveWatcherFactory,
+};
 use crate::ui::test_helpers::{
-    flush_async, open_test_app_with_drive_lister, open_test_app_with_session,
-    open_test_app_with_session_and_size, open_test_app_with_workspace, temp_fixture_dir,
-    workspace_from_paths,
+    flush_async, open_test_app_with_drive_lister, open_test_app_with_drive_watcher,
+    open_test_app_with_session, open_test_app_with_session_and_size, open_test_app_with_workspace,
+    temp_fixture_dir, workspace_from_paths,
 };
 use gpui_kit::component::{Theme, ThemeMode};
 use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
@@ -1001,5 +1005,330 @@ fn drives_refresh_button_and_toolbar_refresh_sync_attached_and_detached_drives(
         assert!(window.find(("drive-chip", 1usize)).visible());
         assert!(window.try_find(("drive-chip", 2usize)).is_none());
         assert_eq!(app.read(cx).drives.len(), 2);
+    });
+}
+
+struct FakeDriveWatchHandle {
+    tx: std::sync::Arc<std::sync::Mutex<Option<async_channel::Sender<()>>>>,
+    dropped: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+struct FakeDriveWatchBackend {
+    dropped: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl DriveWatchBackend for FakeDriveWatchBackend {}
+
+impl Drop for FakeDriveWatchBackend {
+    fn drop(&mut self) {
+        self.dropped
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+impl FakeDriveWatchHandle {
+    fn new() -> (Self, DriveWatcherFactory) {
+        let tx_slot = std::sync::Arc::new(std::sync::Mutex::new(None));
+        let tx_slot_for_factory = std::sync::Arc::clone(&tx_slot);
+        let dropped = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let dropped_for_factory = std::sync::Arc::clone(&dropped);
+
+        let factory: DriveWatcherFactory = Box::new(move |tx| {
+            *tx_slot_for_factory.lock().expect("tx slot lock") = Some(tx);
+            Ok(Box::new(FakeDriveWatchBackend {
+                dropped: dropped_for_factory,
+            }))
+        });
+
+        (
+            Self {
+                tx: tx_slot,
+                dropped,
+            },
+            factory,
+        )
+    }
+
+    fn trigger(&self) {
+        if let Some(tx) = self.tx.lock().expect("tx slot lock").as_ref() {
+            assert!(
+                !matches!(
+                    tx.try_send(()),
+                    Err(async_channel::TrySendError::Closed(()))
+                ),
+                "drive watcher channel unexpectedly closed"
+            );
+        }
+    }
+
+    fn is_dropped(&self) -> bool {
+        self.dropped.load(std::sync::atomic::Ordering::SeqCst)
+    }
+}
+
+#[gpui_kit::test]
+fn drive_watcher_auto_updates_drives_and_preserves_existing_folder_tree_state(
+    cx: &mut TestAppContext,
+) {
+    let drive_a = temp_fixture_dir("dw_a");
+    let drive_b = temp_fixture_dir("dw_b");
+    let drive_c = temp_fixture_dir("dw_c");
+    let a_sub = drive_a.path().join("workspace_files");
+    fs::create_dir(&a_sub).expect("create drive_a/workspace_files");
+
+    let live_drives = std::rc::Rc::new(std::cell::RefCell::new(vec![
+        drive_a.path().to_path_buf(),
+        drive_b.path().to_path_buf(),
+    ]));
+    let live_drives_for_lister = std::rc::Rc::clone(&live_drives);
+    let read_calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let read_calls_for_reader = std::sync::Arc::clone(&read_calls);
+    let reader: DirectoryReader = std::sync::Arc::new(move |path, executor| {
+        read_calls_for_reader.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Box::pin(executor.spawn(async move { kura_core::fs::read_directory(&path) }))
+    });
+
+    let session = SessionData {
+        workspaces: vec![PersistedWorkspace {
+            name: DEFAULT_WORKSPACE_NAME.to_string(),
+            bookmarks: Vec::new(),
+            tabs: vec![PersistedTab {
+                title: display_name_for_path(drive_a.path()),
+                current_path: drive_a.path().to_path_buf(),
+            }],
+            active_index: 0,
+        }],
+        active_workspace_index: 0,
+        sidebar: SidebarState::default(),
+    };
+
+    let (watcher, factory) = FakeDriveWatchHandle::new();
+    let (app, mut vcx) = open_test_app_with_drive_watcher(
+        cx,
+        session,
+        Box::new(move || live_drives_for_lister.borrow().clone()),
+        factory,
+        reader,
+    );
+
+    // Expand `drive_a` in Folders before any drive change occurs.
+    vcx.update(|window, cx| {
+        assert!(window.find(("drive-chip", 0usize)).visible());
+        assert!(window.find(("drive-chip", 1usize)).visible());
+        assert!(window.try_find(("drive-chip", 2usize)).is_none());
+        window.click(("folder-tree-toggle", 0usize), cx);
+    });
+    flush_async(&mut vcx);
+
+    let reads_before = read_calls.load(std::sync::atomic::Ordering::SeqCst);
+
+    // Attach `drive_c` and detach `drive_b`, then emit a drive-change notification.
+    *live_drives.borrow_mut() = vec![drive_a.path().to_path_buf(), drive_c.path().to_path_buf()];
+    watcher.trigger();
+    flush_async(&mut vcx);
+    vcx.background_executor
+        .advance_clock(DRIVE_WATCH_DEBOUNCE_DELAY);
+    flush_async(&mut vcx);
+
+    vcx.update(|window, cx| {
+        assert!(window.find(("drive-chip", 0usize)).visible());
+        assert!(window.find(("drive-chip", 1usize)).visible());
+        assert!(window.try_find(("drive-chip", 2usize)).is_none());
+
+        let app_ref = app.read(cx);
+        assert_eq!(app_ref.drives.len(), 2);
+        assert!(paths_equal(&app_ref.drives[0], drive_a.path()));
+        assert!(paths_equal(&app_ref.drives[1], drive_c.path()));
+
+        // Existing `drive_a` stays expanded with its loaded child `workspace_files`.
+        let tree_paths: Vec<PathBuf> = app_ref
+            .folder_tree
+            .read(cx)
+            .visible_nodes()
+            .iter()
+            .map(|n| n.path.clone())
+            .collect();
+        assert_eq!(tree_paths.len(), 3);
+        assert!(paths_equal(&tree_paths[0], drive_a.path()));
+        assert!(paths_equal(&tree_paths[1], &a_sub));
+        assert!(paths_equal(&tree_paths[2], drive_c.path()));
+
+        // Automatic drive sync must not trigger active-directory file list reloads.
+        assert_eq!(
+            read_calls.load(std::sync::atomic::Ordering::SeqCst),
+            reads_before
+        );
+    });
+}
+
+#[gpui_kit::test]
+fn drive_watcher_coalesces_bursts_and_caps_continuous_events_at_max_wait(cx: &mut TestAppContext) {
+    let drive_a = temp_fixture_dir("dw_burst_a");
+    let drive_b = temp_fixture_dir("dw_burst_b");
+
+    let live_drives = std::rc::Rc::new(std::cell::RefCell::new(vec![drive_a.path().to_path_buf()]));
+    let live_drives_for_lister = std::rc::Rc::clone(&live_drives);
+    let list_calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let list_calls_for_lister = std::sync::Arc::clone(&list_calls);
+
+    let session = SessionData {
+        workspaces: vec![PersistedWorkspace {
+            name: DEFAULT_WORKSPACE_NAME.to_string(),
+            bookmarks: Vec::new(),
+            tabs: vec![PersistedTab {
+                title: display_name_for_path(drive_a.path()),
+                current_path: drive_a.path().to_path_buf(),
+            }],
+            active_index: 0,
+        }],
+        active_workspace_index: 0,
+        sidebar: SidebarState::default(),
+    };
+
+    let (watcher, factory) = FakeDriveWatchHandle::new();
+    let (app, mut vcx) = open_test_app_with_drive_watcher(
+        cx,
+        session,
+        Box::new(move || {
+            list_calls_for_lister.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            live_drives_for_lister.borrow().clone()
+        }),
+        factory,
+        default_directory_reader(),
+    );
+
+    let calls_after_init = list_calls.load(std::sync::atomic::Ordering::SeqCst);
+
+    // 1. Burst of rapid events within the debounce window coalesces into a single refresh.
+    *live_drives.borrow_mut() = vec![drive_a.path().to_path_buf(), drive_b.path().to_path_buf()];
+    watcher.trigger();
+    watcher.trigger();
+    watcher.trigger();
+    flush_async(&mut vcx);
+    vcx.background_executor
+        .advance_clock(std::time::Duration::from_millis(80));
+    flush_async(&mut vcx);
+    assert_eq!(
+        list_calls.load(std::sync::atomic::Ordering::SeqCst),
+        calls_after_init,
+        "burst should still be debouncing before delay elapses"
+    );
+
+    watcher.trigger();
+    flush_async(&mut vcx);
+    vcx.background_executor
+        .advance_clock(DRIVE_WATCH_DEBOUNCE_DELAY);
+    flush_async(&mut vcx);
+    assert_eq!(
+        list_calls.load(std::sync::atomic::Ordering::SeqCst),
+        calls_after_init + 1,
+        "burst should coalesce into a single drive_lister refresh"
+    );
+    vcx.update(|_window, cx| {
+        assert_eq!(app.read(cx).drives.len(), 2);
+    });
+
+    // 2. Continuous events spaced shorter than the debounce delay still fire at max wait.
+    let calls_before_stream = list_calls.load(std::sync::atomic::Ordering::SeqCst);
+    *live_drives.borrow_mut() = vec![drive_a.path().to_path_buf()];
+    let step = std::time::Duration::from_millis(100);
+    let mut elapsed = std::time::Duration::ZERO;
+    while elapsed < DRIVE_WATCH_MAX_DEBOUNCE_WAIT {
+        watcher.trigger();
+        flush_async(&mut vcx);
+        vcx.background_executor.advance_clock(step);
+        flush_async(&mut vcx);
+        elapsed += step;
+    }
+
+    assert!(
+        list_calls.load(std::sync::atomic::Ordering::SeqCst) > calls_before_stream,
+        "continuous bursts should still flush once max-wait elapses"
+    );
+    vcx.update(|_window, cx| {
+        assert_eq!(app.read(cx).drives.len(), 1);
+    });
+}
+
+#[gpui_kit::test]
+fn drive_watcher_drops_backend_when_window_closes(cx: &mut TestAppContext) {
+    let drive_a = temp_fixture_dir("dw_drop_a");
+    let session = SessionData {
+        workspaces: vec![PersistedWorkspace {
+            name: DEFAULT_WORKSPACE_NAME.to_string(),
+            bookmarks: Vec::new(),
+            tabs: vec![PersistedTab {
+                title: display_name_for_path(drive_a.path()),
+                current_path: drive_a.path().to_path_buf(),
+            }],
+            active_index: 0,
+        }],
+        active_workspace_index: 0,
+        sidebar: SidebarState::default(),
+    };
+
+    let (watcher, factory) = FakeDriveWatchHandle::new();
+    let (app, mut vcx) = open_test_app_with_drive_watcher(
+        cx,
+        session,
+        Box::new({
+            let path = drive_a.path().to_path_buf();
+            move || vec![path.clone()]
+        }),
+        factory,
+        default_directory_reader(),
+    );
+    assert!(!watcher.is_dropped());
+
+    vcx.update(|window, _cx| {
+        window.remove_window();
+    });
+    drop(app);
+    drop(vcx);
+    cx.update(|_cx| {});
+    cx.run_until_parked();
+    assert!(
+        watcher.is_dropped(),
+        "DriveWatchBackend should be dropped when the Kura window closes"
+    );
+}
+
+#[gpui_kit::test]
+fn drive_watcher_init_failure_falls_back_gracefully_to_manual_refresh(cx: &mut TestAppContext) {
+    let drive_a = temp_fixture_dir("dw_fail_a");
+    let drive_b = temp_fixture_dir("dw_fail_b");
+    let live_drives = std::rc::Rc::new(std::cell::RefCell::new(vec![drive_a.path().to_path_buf()]));
+    let live_drives_for_lister = std::rc::Rc::clone(&live_drives);
+
+    let session = SessionData {
+        workspaces: vec![PersistedWorkspace {
+            name: DEFAULT_WORKSPACE_NAME.to_string(),
+            bookmarks: Vec::new(),
+            tabs: vec![PersistedTab {
+                title: display_name_for_path(drive_a.path()),
+                current_path: drive_a.path().to_path_buf(),
+            }],
+            active_index: 0,
+        }],
+        active_workspace_index: 0,
+        sidebar: SidebarState::default(),
+    };
+
+    let failing_factory: DriveWatcherFactory =
+        Box::new(|_tx| Err("simulated Win32 watcher error".to_string()));
+    let (app, mut vcx) = open_test_app_with_drive_watcher(
+        cx,
+        session,
+        Box::new(move || live_drives_for_lister.borrow().clone()),
+        failing_factory,
+        default_directory_reader(),
+    );
+
+    *live_drives.borrow_mut() = vec![drive_a.path().to_path_buf(), drive_b.path().to_path_buf()];
+    vcx.update(|window, cx| {
+        window.click("refresh-drives-btn", cx);
+        window.render_frame(cx);
+        assert_eq!(app.read(cx).drives.len(), 2);
+        assert!(window.find(("drive-chip", 1usize)).visible());
     });
 }
