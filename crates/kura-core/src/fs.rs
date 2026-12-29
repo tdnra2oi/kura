@@ -1073,5 +1073,28 @@ mod tests {
         assert!(missing.to_string().contains("missing.txt"));
         let invalid = FsOpError::InvalidName(FileNameError::Empty);
         assert_ne!(invalid.to_string(), "");
+
+        // Root path rejection and missing source on move.
+        let root_path = if cfg!(windows) {
+            Path::new(r"C:\")
+        } else {
+            Path::new("/")
+        };
+        let copy_root = copy_entry(root_path, &dst_dir).expect_err("copy root");
+        assert!(copy_root.to_string().contains("root path"));
+        let move_root = move_entry(root_path, &dst_dir).expect_err("move root");
+        assert!(move_root.to_string().contains("root path"));
+        let rename_root = rename_entry(root_path, "new_name").expect_err("rename root");
+        assert!(rename_root.to_string().contains("root path"));
+        let move_missing =
+            move_entry(&src_dir.join("missing_move.txt"), &dst_dir).expect_err("move missing");
+        assert!(matches!(move_missing, FsOpError::NotFound(_)));
+        assert_ne!(subdir_label(root_path), "");
+
+        // Partial directory copy failure triggers cleanup without panicking.
+        let existing_dir = dst_dir.join("already_there");
+        fs::create_dir(&existing_dir).expect("create existing_dir");
+        let err = copy_dir_recursive(&src_dir, &existing_dir).expect_err("target exists");
+        assert!(matches!(err, FsOpError::AlreadyExists(_)));
     }
 }
