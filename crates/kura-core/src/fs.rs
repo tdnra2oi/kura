@@ -1097,4 +1097,74 @@ mod tests {
         let err = copy_dir_recursive(&src_dir, &existing_dir).expect_err("target exists");
         assert!(matches!(err, FsOpError::AlreadyExists(_)));
     }
+
+    #[test]
+    fn copy_and_move_handle_directory_move_empty_subdirs_extensionless_and_unnormalized_paths() {
+        let temp = TempDir::new().expect("temp dir");
+        let src_dir = temp.path().join("src");
+        let dst_dir = temp.path().join("dst");
+        fs::create_dir_all(&src_dir).expect("create src");
+        fs::create_dir_all(&dst_dir).expect("create dst");
+
+        // Extensionless file duplicate naming.
+        let makefile = src_dir.join("Makefile");
+        fs::write(&makefile, b"all:").expect("write Makefile");
+        assert_eq!(
+            next_duplicate_path(&src_dir, "Makefile", false),
+            normalize_path(&src_dir.join("Makefile - Copy"))
+        );
+
+        // Unnormalized `..` source path resolves to same parent (copy duplicates, move is NoOp).
+        let dummy_sub = src_dir.join("sub");
+        fs::create_dir(&dummy_sub).expect("create sub");
+        let unnormalized = dummy_sub.join("..").join("Makefile");
+        let dup = copy_entry(&unnormalized, &src_dir).expect("unnormalized same-parent copy");
+        assert_eq!(dup, normalize_path(&src_dir.join("Makefile - Copy")));
+        let noop = move_entry(&unnormalized, &src_dir).expect("unnormalized same-parent move");
+        assert_eq!(noop, MoveOutcome::NoOp(normalize_path(&makefile)));
+
+        // Recursive copy preserves empty subdirectories.
+        let tree = src_dir.join("tree");
+        let empty_child = tree.join("empty_dir");
+        fs::create_dir_all(&empty_child).expect("create empty_dir");
+        let copied_tree = copy_entry(&tree, &dst_dir).expect("copy tree with empty subdir");
+        assert!(copied_tree.join("empty_dir").is_dir());
+
+        // Public `move_entry` on a directory succeeds and rejects collision on existing dir.
+        let move_collision = move_entry(&tree, &dst_dir).expect_err("dir collision");
+        assert!(matches!(move_collision, FsOpError::AlreadyExists(ref n) if n == "tree"));
+        assert!(tree.is_dir(), "source dir must remain on collision");
+
+        let movable_dir = src_dir.join("move_me");
+        fs::create_dir_all(movable_dir.join("inner")).expect("create move_me");
+        fs::write(movable_dir.join("inner").join("k.txt"), b"v").expect("write k.txt");
+        let moved = move_entry(&movable_dir, &dst_dir).expect("move directory");
+        assert_eq!(
+            moved,
+            MoveOutcome::Moved(normalize_path(&dst_dir.join("move_me")))
+        );
+        assert!(!movable_dir.exists());
+        assert_eq!(
+            fs::read(dst_dir.join("move_me").join("inner").join("k.txt")).expect("read moved"),
+            b"v"
+        );
+
+        // Windows NTFS case-insensitive collision must reject without overwriting.
+        #[cfg(windows)]
+        {
+            let upper = src_dir.join("Report.txt");
+            let lower = dst_dir.join("report.txt");
+            fs::write(&upper, b"upper").expect("write Report.txt");
+            fs::write(&lower, b"lower").expect("write report.txt");
+            let copy_ci = copy_entry(&upper, &dst_dir).expect_err("case-insensitive copy conflict");
+            assert!(matches!(copy_ci, FsOpError::AlreadyExists(_)));
+            let move_ci = move_entry(&upper, &dst_dir).expect_err("case-insensitive move conflict");
+            assert!(matches!(move_ci, FsOpError::AlreadyExists(_)));
+            assert_eq!(
+                fs::read(&lower).expect("read lower"),
+                b"lower",
+                "existing case-differing file must not be overwritten"
+            );
+        }
+    }
 }

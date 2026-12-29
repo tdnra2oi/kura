@@ -300,4 +300,39 @@ mod tests {
         assert_eq!(clipboard.get_files().expect("get"), None);
         assert_ne!(seq1, clipboard.sequence_number().expect("seq2"));
     }
+
+    #[test]
+    fn dropfiles_decode_handles_custom_offset_unnormalized_paths_and_malformed_terminators() {
+        // Custom pFiles offset (> 20) with 8 bytes of padding before UTF-16 path data.
+        let mut padded = Vec::new();
+        padded.extend_from_slice(&28u32.to_le_bytes()); // pFiles = 28
+        padded.extend_from_slice(&[0u8; 12]);
+        padded.extend_from_slice(&1i32.to_le_bytes()); // fWide = TRUE
+        padded.extend_from_slice(&[0xAAu8; 8]); // padding
+        for unit in "C:\\work\\sub\\..\\doc.txt\0\0".encode_utf16() {
+            padded.extend_from_slice(&unit.to_le_bytes());
+        }
+        assert_eq!(
+            decode_dropfiles_bytes(&padded),
+            Some(vec![PathBuf::from(r"C:\work\doc.txt")])
+        );
+
+        // Missing double-NUL terminator and odd trailing byte must not panic.
+        let mut truncated_utf16 = Vec::new();
+        truncated_utf16.extend_from_slice(&20u32.to_le_bytes());
+        truncated_utf16.extend_from_slice(&[0u8; 12]);
+        truncated_utf16.extend_from_slice(&1i32.to_le_bytes());
+        for unit in "C:\\a.txt".encode_utf16() {
+            truncated_utf16.extend_from_slice(&unit.to_le_bytes());
+        }
+        truncated_utf16.push(0xFF); // odd trailing byte
+        assert_eq!(decode_dropfiles_bytes(&truncated_utf16), Some(Vec::new()));
+
+        // ANSI payload missing terminating NUL must not panic.
+        let mut truncated_ansi = Vec::new();
+        truncated_ansi.extend_from_slice(&20u32.to_le_bytes());
+        truncated_ansi.extend_from_slice(&[0u8; 16]);
+        truncated_ansi.extend_from_slice(b"C:\\no_nul.txt");
+        assert_eq!(decode_dropfiles_bytes(&truncated_ansi), Some(Vec::new()));
+    }
 }

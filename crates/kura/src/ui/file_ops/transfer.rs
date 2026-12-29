@@ -908,4 +908,290 @@ mod tests {
         window.pointer_up(center, gpui_kit::MouseButton::Left, cx);
         window.render_frame(cx);
     }
+
+    #[gpui_kit::test]
+    fn delete_last_row_selects_previous_final_item_clears_selection_and_handles_aborted(
+        cx: &mut TestAppContext,
+    ) {
+        let dir = temp_fixture_dir("delete_bounds");
+        let first = dir.path().join("a.txt");
+        let second = dir.path().join("b.txt");
+        fs::write(&first, b"1").expect("write a.txt");
+        fs::write(&second, b"2").expect("write b.txt");
+
+        let clipboard = Arc::new(InMemoryClipboard::new());
+        let trashed = Arc::new(Mutex::new(Vec::new()));
+        let (app, mut vcx) = open_test_app_with_file_ops(
+            cx,
+            &[dir.path()],
+            size(px(1180.0), px(760.0)),
+            clipboard,
+            recording_trasher(Arc::clone(&trashed)),
+        );
+
+        // Select tail row (`b.txt`) and Delete -> selection moves to previous row (`a.txt`).
+        vcx.update(|window, cx| {
+            window.press("down", cx);
+            window.press("down", cx);
+            window.press("delete", cx);
+            window.render_frame(cx);
+        });
+        flush_async(&mut vcx);
+
+        vcx.update(|window, cx| {
+            assert!(!second.exists());
+            let table = app.read(cx).file_table.read(cx);
+            let selected = table
+                .selected_row()
+                .and_then(|ix| table.delegate().entry(ix))
+                .expect("previous row a.txt should be selected");
+            assert!(paths_equal(&selected.path, &first));
+
+            // Delete the final remaining item -> selection becomes None without error.
+            window.press("delete", cx);
+            window.render_frame(cx);
+        });
+        flush_async(&mut vcx);
+
+        vcx.update(|_window, cx| {
+            assert!(!first.exists());
+            assert_eq!(app.read(cx).file_table.read(cx).selected_row(), None);
+            assert_eq!(app.read(cx).file_table.read(cx).delegate().entries_len(), 0);
+            assert!(app.read(cx).error_banner().is_none());
+        });
+
+        // Verify TrashOutcome::Aborted leaves file intact and shows no error banner.
+        let aborted_dir = temp_fixture_dir("delete_aborted");
+        let keep = aborted_dir.path().join("keep.txt");
+        fs::write(&keep, b"stay").expect("write keep.txt");
+        let abort_trasher: FileTrasher = Arc::new(|_| Ok(TrashOutcome::Aborted));
+        let (app2, mut vcx2) = open_test_app_with_file_ops(
+            cx,
+            &[aborted_dir.path()],
+            size(px(1180.0), px(760.0)),
+            Arc::new(InMemoryClipboard::new()),
+            abort_trasher,
+        );
+
+        vcx2.update(|window, cx| {
+            window.press("down", cx);
+            window.press("delete", cx);
+            window.render_frame(cx);
+        });
+        flush_async(&mut vcx2);
+
+        vcx2.update(|_window, cx| {
+            assert!(keep.exists(), "aborted delete must leave file intact");
+            assert!(
+                app2.read(cx).error_banner().is_none(),
+                "aborted delete must not show an error banner"
+            );
+        });
+    }
+
+    #[gpui_kit::test]
+    fn same_folder_cut_paste_is_noop_and_external_clipboard_overwrite_clears_cut_state(
+        cx: &mut TestAppContext,
+    ) {
+        let dir = temp_fixture_dir("cut_noop");
+        let file = dir.path().join("doc.txt");
+        fs::write(&file, b"content").expect("write doc.txt");
+
+        let clipboard = Arc::new(InMemoryClipboard::new());
+        let (app, mut vcx) = open_test_app_with_file_ops(
+            cx,
+            &[dir.path()],
+            size(px(1180.0), px(760.0)),
+            Arc::clone(&clipboard) as Arc<dyn FileClipboard>,
+            Arc::new(|_| Ok(TrashOutcome::Trashed)),
+        );
+
+        // Cut and immediately Paste in the same folder -> NoOp, file intact, cut state cleared.
+        vcx.update(|window, cx| {
+            window.press("down", cx);
+            window.press("ctrl-x", cx);
+            window.render_frame(cx);
+            assert!(app.read(cx).is_path_cut(&file));
+
+            window.press("ctrl-v", cx);
+            window.render_frame(cx);
+        });
+        flush_async(&mut vcx);
+
+        vcx.update(|window, cx| {
+            assert!(file.exists(), "same-folder cut+paste must keep file");
+            assert_eq!(app.read(cx).file_table.read(cx).delegate().entries_len(), 1);
+            assert!(!app.read(cx).is_path_cut(&file));
+            assert!(!clipboard.has_files());
+            assert!(app.read(cx).error_banner().is_none());
+
+            // Cut again, then simulate an external app overwriting the OS clipboard.
+            window.press("ctrl-x", cx);
+            window.render_frame(cx);
+            assert!(app.read(cx).is_path_cut(&file));
+        });
+
+        clipboard
+            .set_files(&FileClipboardPayload {
+                operation: ClipboardOperation::Copy,
+                paths: vec![dir.path().join("external.txt")],
+            })
+            .expect("external overwrite");
+
+        vcx.update(|window, cx| {
+            window.render_frame(cx);
+            assert!(
+                !app.read(cx).is_path_cut(&file),
+                "external clipboard change must invalidate local cut state"
+            );
+            assert!(app.read(cx).file_ops.status_clipboard_label().is_none());
+        });
+    }
+
+    #[gpui_kit::test]
+    fn external_multi_file_paste_handles_partial_collision_and_folder_move(
+        cx: &mut TestAppContext,
+    ) {
+        let src_dir = temp_fixture_dir("ext_multi_src");
+        let dst_dir = temp_fixture_dir("ext_multi_dst");
+        let file1 = src_dir.path().join("one.txt");
+        let file2 = src_dir.path().join("two.txt");
+        let folder = src_dir.path().join("sub_folder");
+        fs::write(&file1, b"1").expect("write one.txt");
+        fs::write(&file2, b"2").expect("write two.txt");
+        fs::create_dir(&folder).expect("create sub_folder");
+        fs::write(folder.join("inside.txt"), b"in").expect("write inside.txt");
+        // Pre-populate collision for `two.txt` in dst_dir.
+        fs::write(dst_dir.path().join("two.txt"), b"existing_two").expect("write existing two");
+
+        let clipboard = Arc::new(InMemoryClipboard::new());
+        clipboard
+            .set_files(&FileClipboardPayload {
+                operation: ClipboardOperation::Copy,
+                paths: vec![file1, file2],
+            })
+            .expect("stage external multi-file copy");
+
+        let (app, mut vcx) = open_test_app_with_file_ops(
+            cx,
+            &[dst_dir.path()],
+            size(px(1180.0), px(760.0)),
+            Arc::clone(&clipboard) as Arc<dyn FileClipboard>,
+            Arc::new(|_| Ok(TrashOutcome::Trashed)),
+        );
+
+        // Paste 2 external files: `one.txt` succeeds while `two.txt` reports collision without overwrite.
+        vcx.update(|window, cx| {
+            window.press("ctrl-v", cx);
+            window.render_frame(cx);
+        });
+        flush_async(&mut vcx);
+
+        vcx.update(|window, cx| {
+            assert_eq!(fs::read(dst_dir.path().join("one.txt")).expect("one"), b"1");
+            assert_eq!(
+                fs::read(dst_dir.path().join("two.txt")).expect("two"),
+                b"existing_two"
+            );
+            assert!(window.find("app-error-banner").visible());
+            let banner = app.read(cx).error_banner().expect("partial error banner");
+            assert!(banner.contains("already exists"), "unexpected: {banner}");
+        });
+
+        // External folder move into dst_dir succeeds and clears prior error banner.
+        clipboard
+            .set_files(&FileClipboardPayload {
+                operation: ClipboardOperation::Cut,
+                paths: vec![folder.clone()],
+            })
+            .expect("stage external folder move");
+
+        vcx.update(|window, cx| {
+            window.press("ctrl-v", cx);
+            window.render_frame(cx);
+        });
+        flush_async(&mut vcx);
+
+        vcx.update(|_window, cx| {
+            assert!(!folder.exists(), "source folder should be moved");
+            assert_eq!(
+                fs::read(dst_dir.path().join("sub_folder").join("inside.txt"))
+                    .expect("moved inner"),
+                b"in"
+            );
+            assert!(app.read(cx).error_banner().is_none());
+            assert!(!clipboard.has_files());
+        });
+    }
+
+    #[gpui_kit::test]
+    fn shortcuts_isolate_rename_and_filter_inputs_and_toolbar_dismisses_new_folder(
+        cx: &mut TestAppContext,
+    ) {
+        let dir = temp_fixture_dir("iso_all");
+        let file = dir.path().join("alpha.txt");
+        fs::write(&file, b"ok").expect("write alpha.txt");
+
+        let clipboard = Arc::new(InMemoryClipboard::new());
+        let trashed = Arc::new(Mutex::new(Vec::new()));
+        let (app, mut vcx) = open_test_app_with_file_ops(
+            cx,
+            &[dir.path()],
+            size(px(1180.0), px(760.0)),
+            Arc::clone(&clipboard) as Arc<dyn FileClipboard>,
+            recording_trasher(Arc::clone(&trashed)),
+        );
+
+        // 1. During F2 inline rename, Ctrl+C / Ctrl+X / Ctrl+V / Delete must not trigger file ops.
+        vcx.update(|window, cx| {
+            window.press("down", cx);
+            window.press("f2", cx);
+            window.render_frame(cx);
+            assert!(app.read(cx).inputs.entry_rename_editor().is_some());
+            window.press("ctrl-c", cx);
+            window.press("ctrl-x", cx);
+            window.press("ctrl-v", cx);
+            window.press("delete", cx);
+            window.press("escape", cx);
+            window.render_frame(cx);
+        });
+        flush_async(&mut vcx);
+
+        assert!(!clipboard.has_files());
+        assert!(trashed.lock().expect("lock").is_empty());
+        assert!(file.exists());
+
+        // 2. During Ctrl+F filter input, Ctrl+C / Ctrl+X / Ctrl+V / Delete must not trigger file ops.
+        vcx.update(|window, cx| {
+            window.press("ctrl-f", cx);
+            window.render_frame(cx);
+            window.press("ctrl-c", cx);
+            window.press("ctrl-x", cx);
+            window.press("ctrl-v", cx);
+            window.press("delete", cx);
+            window.press("escape", cx);
+            window.render_frame(cx);
+        });
+        flush_async(&mut vcx);
+
+        assert!(!clipboard.has_files());
+        assert!(trashed.lock().expect("lock").is_empty());
+        assert!(file.exists());
+
+        // 3. Opening Ctrl+Shift+N new-folder bar then triggering Delete via toolbar menu
+        //    dismisses the new-folder bar and deletes the selected item cleanly.
+        vcx.update(|window, cx| {
+            window.press("ctrl-shift-n", cx);
+            window.render_frame(cx);
+            assert!(window.find("new-folder-bar").visible());
+            click_file_ops_menu_item(window, "Delete (Del)", cx);
+        });
+        flush_async(&mut vcx);
+
+        vcx.update(|_window, cx| {
+            assert!(app.read(cx).inputs.new_folder_editor().is_none());
+            assert!(!file.exists());
+            assert_eq!(trashed.lock().expect("lock").len(), 1);
+        });
+    }
 }
