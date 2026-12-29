@@ -64,7 +64,10 @@ mod win32 {
         FOFX_RECYCLEONDELETE, FileOperation, IFileOperation, IShellItem,
         SHCreateItemFromParsingName,
     };
-    use windows::core::PCWSTR;
+    use windows::core::{HRESULT, PCWSTR};
+
+    /// `COPYENGINE_E_USER_CANCELLED` (`0x80270000`) returned when the user cancels a shell prompt.
+    const COPYENGINE_E_USER_CANCELLED: HRESULT = HRESULT(0x8027_0000_u32 as i32);
 
     struct ComStaGuard;
 
@@ -142,9 +145,16 @@ mod win32 {
             file_op
                 .DeleteItem(&item, None)
                 .map_err(|err| map_com_error(&err))?;
-            file_op
-                .PerformOperations()
-                .map_err(|err| map_com_error(&err))?;
+            if let Err(err) = file_op.PerformOperations() {
+                if err.code() == COPYENGINE_E_USER_CANCELLED
+                    || file_op
+                        .GetAnyOperationsAborted()
+                        .is_ok_and(windows::core::BOOL::as_bool)
+                {
+                    return Ok(TrashOutcome::Aborted);
+                }
+                return Err(map_com_error(&err));
+            }
 
             let aborted = file_op
                 .GetAnyOperationsAborted()

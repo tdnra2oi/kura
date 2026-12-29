@@ -1,4 +1,5 @@
 use crate::ui::app::KuraApp;
+use crate::ui::transient_inputs::FocusPolicy;
 use gpui_kit::{Context, Task, Window};
 use kura_core::clipboard::{
     ClipboardOperation, FileClipboard, FileClipboardPayload, OsFileClipboard,
@@ -88,6 +89,11 @@ impl FileOpController {
             && state.paths.iter().any(|p| paths_equal(p, path))
     }
 
+    pub(in crate::ui) fn contains_local_path(&self, path: &Path) -> bool {
+        self.active_local_clipboard()
+            .is_some_and(|state| state.paths.iter().any(|p| paths_equal(p, path)))
+    }
+
     pub(in crate::ui) fn status_clipboard_label(&self) -> Option<String> {
         let state = self.active_local_clipboard()?;
         if state.paths.is_empty() {
@@ -174,13 +180,14 @@ impl KuraApp {
     }
 
     /// Pastes clipboard files into the active directory (`Ctrl+V`) asynchronously.
-    pub(in crate::ui) fn paste_entries(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+    pub(in crate::ui) fn paste_entries(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.file_ops.is_busy() || self.inputs.entry_rename_editor().is_some() {
             return;
         }
         if !self.file_table.read(cx).delegate().has_settled_entries() {
             return;
         }
+        self.dismiss_inline_editor(FocusPolicy::KeepCurrent, window, cx);
         let Some(dest_dir) = self
             .workspaces()
             .active_tab()
@@ -262,12 +269,13 @@ impl KuraApp {
     /// Moves the currently selected file or folder to the Windows Recycle Bin (`Delete`).
     pub(in crate::ui) fn delete_selected_entry(
         &mut self,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if self.file_ops.is_busy() || self.inputs.entry_rename_editor().is_some() {
             return;
         }
+        self.dismiss_inline_editor(FocusPolicy::KeepCurrent, window, cx);
         let Some(active_dir) = self
             .workspaces()
             .active_tab()
@@ -320,12 +328,12 @@ impl KuraApp {
                     Ok(TrashOutcome::Trashed) => {
                         tracing::debug!(path = %target_path.display(), "Moved entry to Recycle Bin");
                         app.clear_file_op_error();
-                        if app.file_ops.is_path_cut(&target_path) {
+                        if app.file_ops.contains_local_path(&target_path) {
                             app.file_ops.clear_local_clipboard();
                             if let Err(clear_err) = app.file_ops.clipboard.clear() {
                                 tracing::warn!(
                                     error = %clear_err,
-                                    "Failed to clear clipboard after deleting cut item"
+                                    "Failed to clear clipboard after deleting staged item"
                                 );
                             }
                         }
@@ -643,7 +651,7 @@ mod tests {
         });
         flush_async(&mut vcx);
 
-        vcx.update(|_window, cx| {
+        vcx.update(|window, cx| {
             let recorded = trashed.lock().expect("lock");
             assert_eq!(recorded.len(), 1);
             assert!(paths_equal(&recorded[0], &alpha));
@@ -661,6 +669,20 @@ mod tests {
                 .and_then(|ix| table.delegate().entry(ix))
                 .expect("next row item_b.txt should be selected");
             assert!(paths_equal(&selected.path, &beta));
+
+            // Copy item_b.txt and then delete it -> copied clipboard state must also clear.
+            window.press("ctrl-c", cx);
+            window.render_frame(cx);
+            assert!(clipboard.has_files());
+            window.press("delete", cx);
+            window.render_frame(cx);
+        });
+        flush_async(&mut vcx);
+
+        vcx.update(|_window, cx| {
+            assert!(!beta.exists());
+            assert!(!clipboard.has_files());
+            assert!(app.read(cx).file_ops.status_clipboard_label().is_none());
         });
     }
 
