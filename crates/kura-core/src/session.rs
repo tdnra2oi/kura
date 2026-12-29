@@ -25,7 +25,7 @@ pub struct PersistedWorkspace {
 }
 
 /// Serializable snapshot of the entire multi-workspace session.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(from = "RawSessionData")]
 pub struct SessionData {
     pub workspaces: Vec<PersistedWorkspace>,
@@ -394,7 +394,7 @@ fn save_session_to(path: &Path, session: &SessionData) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::sidebar::{SidebarSection, SidebarVisibility};
+    use crate::sidebar::{SidebarSection, SidebarSectionRatios, SidebarVisibility};
     use tempfile::TempDir;
 
     fn single_ws_session(
@@ -498,13 +498,19 @@ mod tests {
             active_workspace_index: 1,
             sidebar: SidebarState::new(
                 SidebarVisibility::default().without(SidebarSection::Bookmarks),
-            ),
+            )
+            .with_section_ratios(SidebarSectionRatios {
+                workspaces: 0.32,
+                bookmarks: 0.24,
+                folders: 0.44,
+            }),
         };
 
         save_session_to(&session_path, &expected).expect("save_session_to should succeed");
         let raw_json = fs::read_to_string(&session_path).expect("failed to read saved json");
         assert!(raw_json.contains("\"workspaces\""));
         assert!(raw_json.contains("\"active_workspace_index\""));
+        assert!(raw_json.contains("\"section_ratios\""));
         assert!(!raw_json.contains("pinned"));
         assert!(!raw_json.contains("home_path"));
 

@@ -78,7 +78,6 @@ flowchart LR
             FileList["ui/file_list.rs (ファイル一覧・DataTable / FileTableDelegate)"]
             Shortcuts["ui/shortcuts.rs (キーボードショートカット・アクション登録・フォーカス復帰)"]
 
-            WorkspacesUI --> Sidebar
             Sidebar --> WorkspacesUI
             Sidebar --> FolderTreeUI
         end
@@ -97,7 +96,7 @@ flowchart LR
 
     subgraph Core["ロジック・データ層 (crates/kura-core/src/ · GPUI 非依存)"]
         WS["workspace.rs (Workspace / WorkspaceManager: 複数作業・ブックマーク・タブ・履歴)"]
-        SidebarCore["sidebar.rs (SidebarSection / SidebarState: 開閉・復元状態)"]
+        SidebarCore["sidebar.rs (SidebarSection / SidebarState / SidebarSectionRatios: 開閉・復元・比率配分)"]
         FolderTreeCore["folder_tree.rs (FolderTree: 純粋ツリー状態管理・祖先自動展開・リフレッシュ)"]
         Session["session.rs (JSON 保存・復元・移行)"]
         Model["model.rs (ドメイン型: WorkspaceId / TabId / Tab / FileEntry)"]
@@ -160,14 +159,14 @@ flowchart LR
 | `src/main.rs` | ログ初期化の保持・`gpui-kit` の初期化（`KuraAssets` 登録・`gpui_kit::init`・OS 外観同期）と `Root` ラッパー付きメインウィンドウの生成 |
 | `src/logging.rs` | `tracing` subscriber 初期化（日次ファイル出力＋デバッグ時コンソール併用）、`WorkerGuard` 管理、`std::panic::set_hook` による未捕捉パニック記録 |
 | `src/ui.rs` | `crate::ui` モジュール定義 |
-| `src/ui/app.rs` | `KuraApp` の状態管理（`WorkspaceManager`・`TransientInputs`・`SidebarState`・`SidebarScrollHandles`・`tab_bar_scroll`・`folder_tree`・`DirectoryLoader`・`DirectoryWatcher`・`DriveWatcher`）・OS 外観変更の追従・`TableEvent` / `FolderTreeEvent` 購読とファイル起動・セッション永続化連携・ステータスバー描画・ルート `Render` 実装（横タブバー → ツールバー → フィルタバー → ファイル一覧 → エラーバナー → ステータスバー） |
+| `src/ui/app.rs` | `KuraApp` の状態管理（`WorkspaceManager`・`TransientInputs`・`SidebarState`・`SidebarScrollHandles`・`SidebarResizeState`・`tab_bar_scroll`・`folder_tree`・`DirectoryLoader`・`DirectoryWatcher`・`DriveWatcher`）・OS 外観変更の追従・`TableEvent` / `FolderTreeEvent` 購読とファイル起動・セッション永続化連携・ステータスバー描画・ルート `Render` 実装（横タブバー → ツールバー → フィルタバー → ファイル一覧 → エラーバナー → ステータスバー） |
 | `src/ui/dir_loader.rs` | `DirectoryLoader`（GPUI `BackgroundExecutor` 上での非同期ディレクトリ読込・リクエスト世代管理・`Task` ドロップキャンセル・120ms 遅延ローディング表示タイマー） |
 | `src/ui/dir_watcher.rs` | `DirectoryWatcher`（`notify` によるアクティブディレクトリ非再帰監視・`async-channel` 通知集約・末尾 200ms / 最大待機 1000ms デバウンス・切替時の即時 `unwatch` とキャンセル） |
 | `src/ui/drive_watcher.rs` | `DriveWatcher` および `#[cfg(windows)]` 専用 `drive_watcher/win32.rs`（非表示トップレベルウィンドウによる `WM_DEVICECHANGE` ボリューム着脱監視・`async-channel` 通知集約・末尾 150ms / 最大待機 500ms デバウンス・終了時スレッド回収） |
 | `src/ui/icons.rs` | `gpui_kit::assets::Assets` と `icon_assets!`（`Box` / `FolderPlus` / `FolderTree` / `Pencil` / `SquareStack`）を合成する `KuraAssets` およびサイズ付き `Icon` ヘルパー `ui_icon` |
 | `src/ui/icon_rail.rs` | ウィンドウ左端の縦アイコンレール（各セクションの個別トグル・一括最小化／復元）の描画・入力処理 |
-| `src/ui/workspaces.rs` | `Workspaces` セクション（切替・`+ New`・削除・行ダブルクリック／編集ボタン）および一時編集状態 `WorkspaceNameEditor`（`gpui-kit` `Input` によるインライン名前変更）の描画・入力処理 |
-| `src/ui/sidebar.rs` | 左サイドバー（`Workspaces` / `Bookmarks` / `Folders` / `Drives`）の各セクション表示制御・共通パネルヘッダーバー・最小化ボタン・`SidebarScrollHandles` と独立縦スクロール／デフォルト割合上限配分およびブックマーク行・共有ドライブチップの描画・入力処理 |
+| `src/ui/workspaces.rs` | `Workspaces` セクションの項目リスト・`+` 新規作成ボタン（切替・削除・行ダブルクリック／編集ボタン）および一時編集状態 `WorkspaceNameEditor`（`gpui-kit` `Input` によるインライン名前変更）の描画・入力処理 |
+| `src/ui/sidebar.rs` | 左サイドバー（`Workspaces` / `Bookmarks` / `Folders` / `Drives`）の各セクション表示制御・共通パネルヘッダーバー・最小化ボタン・`SidebarScrollHandles` と独立縦スクロール・`SidebarResizeState` と境界ドラッグによる比例高さ調整（`resize_handle`）およびブックマーク行・共有ドライブチップの描画・入力処理 |
 | `src/ui/folder_tree.rs` | `Folders` セクション専用 View `Entity<FolderTreePanel>`（`gpui_kit::base::Tree` + `TreeState` + `ScrollableElement::vertical_scrollbar` による仮想スクロール・展開矢印とフォルダ名クリックの分離・アクティブタブ自動追従） |
 | `src/ui/tab_bar.rs` | メイン領域最上部の横タブバー（`gpui_kit::base::{Tabs, Tab}` + `ScrollableMask::vertical_wheel` によるタブ切替・閉じる・`+ Tab`・均等縮小／横スクロール・アクティブタブ自動追従・`▾` 全タブ一覧メニュー）の描画・入力処理 |
 | `src/ui/toolbar.rs` | 履歴ナビゲーション・パンくず・`AddressBarEditor` によるアドレスバー直接パス入力（インラインエラー表示含む）・新規フォルダ／リネーム・フィルタバー切替・現在フォルダのブックマーク切替・更新ボタンの描画・入力処理（アクティブタブと同一サーフェスで接続） |
