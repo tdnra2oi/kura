@@ -237,7 +237,46 @@ impl KuraApp {
                                     }))
                                     .child(ui_icon(IconName::Pencil, Size::Small)),
                             )
-                            // File actions menu (Copy / Cut / Paste / Delete)
+                            // Filter toggle for active folder
+                            .child(
+                                icon_toggle_button(
+                                    "toolbar-filter",
+                                    self.inputs.has_file_filter(),
+                                    cx,
+                                )
+                                .aria_label("Filter")
+                                .test_support()
+                                .on_click(cx.listener(|this, _ev, window, cx| {
+                                    this.toggle_file_filter(window, cx);
+                                }))
+                                .child(ui_icon(IconName::Search, Size::Small)),
+                            )
+                            // Bookmark toggle for active folder
+                            .child({
+                                let (icon, label) = if is_bookmarked {
+                                    (IconName::StarFill, "Bookmarked")
+                                } else {
+                                    (IconName::Star, "Bookmark")
+                                };
+                                icon_toggle_button("toolbar-bookmark", is_bookmarked, cx)
+                                    .aria_label(label)
+                                    .test_support()
+                                    .on_click(cx.listener(|this, _ev, _win, cx| {
+                                        this.toggle_active_bookmark(cx);
+                                    }))
+                                    .child(ui_icon(icon, Size::Small))
+                            })
+                            // Refresh
+                            .child(
+                                icon_button("toolbar-refresh", true, cx)
+                                    .aria_label("Refresh")
+                                    .test_support()
+                                    .on_click(cx.listener(|this, _ev, window, cx| {
+                                        this.refresh_active_directory(window, cx);
+                                    }))
+                                    .child(ui_icon(IconName::RefreshCw, Size::Small)),
+                            )
+                            // More actions menu (Copy / Cut / Paste / Delete)
                             .child({
                                 let app_for_menu = cx.weak_entity();
                                 Button::new("toolbar-file-ops")
@@ -300,46 +339,7 @@ impl KuraApp {
                                         )
                                     })
                                     .anchor(Anchor::TopRight)
-                            })
-                            // Filter toggle for active folder
-                            .child(
-                                icon_toggle_button(
-                                    "toolbar-filter",
-                                    self.inputs.has_file_filter(),
-                                    cx,
-                                )
-                                .aria_label("Filter")
-                                .test_support()
-                                .on_click(cx.listener(|this, _ev, window, cx| {
-                                    this.toggle_file_filter(window, cx);
-                                }))
-                                .child(ui_icon(IconName::Search, Size::Small)),
-                            )
-                            // Bookmark toggle for active folder
-                            .child({
-                                let (icon, label) = if is_bookmarked {
-                                    (IconName::StarFill, "Bookmarked")
-                                } else {
-                                    (IconName::Star, "Bookmark")
-                                };
-                                icon_toggle_button("toolbar-bookmark", is_bookmarked, cx)
-                                    .aria_label(label)
-                                    .test_support()
-                                    .on_click(cx.listener(|this, _ev, _win, cx| {
-                                        this.toggle_active_bookmark(cx);
-                                    }))
-                                    .child(ui_icon(icon, Size::Small))
-                            })
-                            // Refresh
-                            .child(
-                                icon_button("toolbar-refresh", true, cx)
-                                    .aria_label("Refresh")
-                                    .test_support()
-                                    .on_click(cx.listener(|this, _ev, window, cx| {
-                                        this.refresh_active_directory(window, cx);
-                                    }))
-                                    .child(ui_icon(IconName::RefreshCw, Size::Small)),
-                            ),
+                            }),
                     ),
             )
             .when_some(error_message, |d, err| {

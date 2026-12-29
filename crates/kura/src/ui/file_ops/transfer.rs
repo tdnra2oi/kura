@@ -826,8 +826,16 @@ mod tests {
         );
 
         vcx.update(|window, cx| {
+            let toolbar_bounds = window.find("toolbar").bounds();
+            let refresh_bounds = window.find("toolbar-refresh").bounds();
+            let file_ops_bounds = window.find("toolbar-file-ops").bounds();
             assert!(window.find("toolbar-file-ops").visible());
             assert!(window.find("breadcrumb-bar").visible());
+            assert!(
+                file_ops_bounds.left() >= refresh_bounds.right()
+                    && file_ops_bounds.right() <= toolbar_bounds.right() + px(1.0),
+                "expected toolbar-file-ops at far right of toolbar ({file_ops_bounds:?} vs refresh {refresh_bounds:?}, toolbar {toolbar_bounds:?})"
+            );
 
             // Select row 0, open file-ops dropdown menu -> Copy (Ctrl+C).
             window.press("down", cx);
