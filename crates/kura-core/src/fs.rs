@@ -1010,4 +1010,68 @@ mod tests {
         let err = trash_entry(&temp.path().join("does_not_exist.txt")).expect_err("not found");
         assert!(matches!(err, FsOpError::NotFound(_)));
     }
+
+    #[test]
+    fn transfer_edge_cases_error_formatting_and_file_copy_delete_fallback() {
+        let temp = TempDir::new().expect("temp dir");
+        let src_dir = temp.path().join("src");
+        let dst_dir = temp.path().join("dst");
+        fs::create_dir_all(&src_dir).expect("create src");
+        fs::create_dir_all(&dst_dir).expect("create dst");
+
+        let file = src_dir.join("a.txt");
+        let not_a_dir = dst_dir.join("file_dest.txt");
+        fs::write(&file, b"hello").expect("write a.txt");
+        fs::write(&not_a_dir, b"dest").expect("write file_dest.txt");
+
+        // Destination is not a directory.
+        let copy_not_dir = copy_entry(&file, &not_a_dir).expect_err("dest is file");
+        assert!(copy_not_dir.to_string().contains("not a folder"));
+        let move_not_dir = move_entry(&file, &not_a_dir).expect_err("dest is file");
+        assert!(move_not_dir.to_string().contains("not a folder"));
+
+        // Moving directory into itself or descendant is rejected.
+        let folder = src_dir.join("nested");
+        let child = folder.join("child");
+        fs::create_dir_all(&child).expect("create nested");
+        let move_self = move_entry(&folder, &folder).expect_err("move into self");
+        assert!(matches!(move_self, FsOpError::DestinationInsideSource(_)));
+        assert!(move_self.to_string().contains("into itself"));
+        let move_desc = move_entry(&folder, &child).expect_err("move into child");
+        assert!(matches!(move_desc, FsOpError::DestinationInsideSource(_)));
+
+        // Single-file cross-device fallback helper.
+        let fallback_src = src_dir.join("single.bin");
+        fs::write(&fallback_src, b"xyz").expect("write single.bin");
+        let meta = fs::symlink_metadata(&fallback_src).expect("meta");
+        let fallback_dst = dst_dir.join("single.bin");
+        move_entry_via_copy_delete(&fallback_src, &fallback_dst, &meta, "single.bin")
+            .expect("single-file fallback");
+        assert!(!fallback_src.exists());
+        assert_eq!(fs::read(&fallback_dst).expect("read dst"), b"xyz");
+
+        // Cross-device error classifier and error Display coverage.
+        assert!(is_cross_device_error(&io::Error::from_raw_os_error(17)));
+        assert!(is_cross_device_error(&io::Error::from(
+            io::ErrorKind::CrossesDevices
+        )));
+        assert!(!is_cross_device_error(&io::Error::from(
+            io::ErrorKind::NotFound
+        )));
+
+        let perm = map_fs_error(
+            &io::Error::new(io::ErrorKind::PermissionDenied, "denied"),
+            "x",
+            Path::new("x"),
+        );
+        assert!(perm.to_string().contains("Permission denied"));
+        let unsupported = FsOpError::Unsupported("symlinks unsupported".to_string());
+        assert_eq!(unsupported.to_string(), "symlinks unsupported");
+        let already = FsOpError::AlreadyExists("dup.txt".to_string());
+        assert!(already.to_string().contains("dup.txt"));
+        let missing = FsOpError::NotFound(PathBuf::from("missing.txt"));
+        assert!(missing.to_string().contains("missing.txt"));
+        let invalid = FsOpError::InvalidName(FileNameError::Empty);
+        assert_ne!(invalid.to_string(), "");
+    }
 }
