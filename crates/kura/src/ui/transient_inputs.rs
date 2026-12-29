@@ -192,6 +192,15 @@ impl TransientInputs {
         self.inline_editor = Some(InlineEditor::EntryRename(editor));
     }
 
+    pub(super) fn clear_entry_rename_editor(&mut self) -> bool {
+        if matches!(self.inline_editor, Some(InlineEditor::EntryRename(_))) {
+            self.inline_editor = None;
+            true
+        } else {
+            false
+        }
+    }
+
     pub(super) fn set_file_filter(&mut self, filter: FileFilterBar) {
         self.file_filter = Some(filter);
     }

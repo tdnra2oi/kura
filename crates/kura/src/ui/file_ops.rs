@@ -6,7 +6,7 @@ use gpui_kit::component::input::{Escape, Input, InputEvent, InputState};
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, Size};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    App, Context, Entity, Focusable as _, IntoElement, MouseButton, Subscription,
+    AnyElement, App, Context, Entity, Focusable as _, IntoElement, MouseButton, Subscription,
     TestSupportExt as _, Window, div, px, rems,
 };
 use kura_core::fs::{create_directory, rename_entry};
@@ -191,12 +191,8 @@ impl KuraApp {
         let bar_bg = surface_colors(cx).tab_active;
         let input_bg = theme.background;
         let border = theme.border;
-        let error_fg = theme.red;
-        let error_bg = theme.red.opacity(0.12);
-        let error_border = theme.red.opacity(0.3);
-        let muted_fg = theme.muted_foreground;
         let input_border = if error_message.is_some() {
-            error_fg
+            theme.red
         } else if is_focused {
             theme.ring
         } else {
@@ -313,29 +309,7 @@ impl KuraApp {
                     ),
             )
             .when_some(error_message, |d, err| {
-                d.child(
-                    div()
-                        .id("new-folder-error")
-                        .test_support()
-                        .px_3()
-                        .py_1()
-                        .bg(error_bg)
-                        .border_b_1()
-                        .border_color(error_border)
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap_2()
-                        .text_xs()
-                        .text_color(error_fg)
-                        .child(div().flex_1().min_w_0().truncate().child(err))
-                        .child(
-                            div()
-                                .flex_shrink_0()
-                                .text_color(muted_fg)
-                                .child("Esc to cancel"),
-                        ),
-                )
+                d.child(render_inline_error_strip("new-folder-error", err, cx))
             })
             .into_any_element()
     }
@@ -349,34 +323,7 @@ impl KuraApp {
             return div().into_any_element();
         };
 
-        let theme = cx.theme();
-        let error_fg = theme.red;
-        let error_bg = theme.red.opacity(0.12);
-        let error_border = theme.red.opacity(0.3);
-        let muted_fg = theme.muted_foreground;
-
-        div()
-            .id("entry-rename-error")
-            .test_support()
-            .px_3()
-            .py_1()
-            .bg(error_bg)
-            .border_b_1()
-            .border_color(error_border)
-            .flex()
-            .items_center()
-            .justify_between()
-            .gap_2()
-            .text_xs()
-            .text_color(error_fg)
-            .child(div().flex_1().min_w_0().truncate().child(err))
-            .child(
-                div()
-                    .flex_shrink_0()
-                    .text_color(muted_fg)
-                    .child("Esc to cancel"),
-            )
-            .into_any_element()
+        render_inline_error_strip("entry-rename-error", err, cx)
     }
 
     fn on_new_folder_input_event(
@@ -528,6 +475,37 @@ impl KuraApp {
             }
         }
     }
+}
+
+fn render_inline_error_strip(id: &'static str, message: String, cx: &App) -> AnyElement {
+    let theme = cx.theme();
+    let error_fg = theme.red;
+    let error_bg = theme.red.opacity(0.12);
+    let error_border = theme.red.opacity(0.3);
+    let muted_fg = theme.muted_foreground;
+
+    div()
+        .id(id)
+        .test_support()
+        .px_3()
+        .py_1()
+        .bg(error_bg)
+        .border_b_1()
+        .border_color(error_border)
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap_2()
+        .text_xs()
+        .text_color(error_fg)
+        .child(div().flex_1().min_w_0().truncate().child(message))
+        .child(
+            div()
+                .flex_shrink_0()
+                .text_color(muted_fg)
+                .child("Esc to cancel"),
+        )
+        .into_any_element()
 }
 
 #[cfg(test)]
@@ -784,6 +762,18 @@ mod tests {
             assert!(dir.path().join("beta_dir").is_dir());
             assert!(!dir.path().join("discarded_name").exists());
             assert!(app.read(cx).file_table.focus_handle(cx).is_focused(window));
+
+            // Pressing Enter without changing the name closes rename cleanly as a no-op.
+            window.press("f2", cx);
+            window.render_frame(cx);
+            assert!(window.find("entry-rename-cell").visible());
+            window.press("enter", cx);
+        });
+        vcx.update(|window, cx| {
+            window.render_frame(cx);
+            assert!(app.read(cx).inputs.entry_rename_editor().is_none());
+            assert!(dir.path().join("beta_dir").is_dir());
+            assert!(app.read(cx).file_table.focus_handle(cx).is_focused(window));
             assert!(opened_files.borrow().is_empty());
         });
     }
@@ -901,6 +891,42 @@ mod tests {
             window.render_frame(cx);
             assert!(app.read(cx).inputs.new_folder_editor().is_none());
             assert!(!dir_a.join("never_created").exists());
+            assert!(app.read(cx).file_table.focus_handle(cx).is_focused(window));
+
+            // Switch back to dir_a, test EntryRename cursor-0 Backspace isolation and Ctrl+Tab cancel.
+            window.press("ctrl-shift-tab", cx);
+        });
+        flush_async(&mut vcx);
+
+        vcx.update(|window, cx| {
+            window.press("down", cx);
+            window.press("f2", cx);
+            window.render_frame(cx);
+            assert!(window.find("entry-rename-cell").visible());
+            // Delete selected text, then press Backspace at cursor 0 -> must NOT navigate up.
+            window.press("backspace", cx);
+            window.press("backspace", cx);
+            window.render_frame(cx);
+            assert!(paths_equal(
+                &app.read(cx)
+                    .workspaces()
+                    .active_tab()
+                    .expect("active tab")
+                    .current_path,
+                &dir_a
+            ));
+
+            // Ctrl+Tab cancels EntryRename without renaming on disk and restores focus to file_table.
+            window.input("not_applied.txt", cx);
+            window.press("ctrl-tab", cx);
+        });
+        flush_async(&mut vcx);
+
+        vcx.update(|window, cx| {
+            window.render_frame(cx);
+            assert!(app.read(cx).inputs.entry_rename_editor().is_none());
+            assert!(dir_a.join("alpha.txt").is_file());
+            assert!(!dir_a.join("not_applied.txt").exists());
             assert!(app.read(cx).file_table.focus_handle(cx).is_focused(window));
 
             // Switch back to dir_a and apply a filter for "alpha".

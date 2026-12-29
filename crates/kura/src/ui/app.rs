@@ -995,6 +995,15 @@ impl KuraApp {
                                 tree.sync_loaded_children(&target_path, subdirs, cx);
                             });
                         }
+                        let rename_target_missing =
+                            app.inputs.entry_rename_editor().is_some_and(|editor| {
+                                !entries
+                                    .iter()
+                                    .any(|entry| paths_equal(&entry.path, editor.target_path()))
+                            });
+                        if rename_target_missing {
+                            app.inputs.clear_entry_rename_editor();
+                        }
                         app.file_table.update(cx, |table, cx| {
                             table.delegate_mut().set_loaded(entries);
                             if let Some(path) = select_path.as_deref() {
@@ -1013,6 +1022,7 @@ impl KuraApp {
                             error = %err,
                             "Failed to read active directory"
                         );
+                        app.inputs.clear_entry_rename_editor();
                         app.file_table.update(cx, |table, cx| {
                             table.delegate_mut().set_error(err);
                             apply_file_table_view_state(table, None, cx);
