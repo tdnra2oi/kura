@@ -1,3 +1,7 @@
+mod recycle_bin;
+
+pub use recycle_bin::{TrashOutcome, trash_entry};
+
 use crate::model::FileEntry;
 use crate::path::{normalize_path, paths_equal};
 use std::fmt;
@@ -58,13 +62,15 @@ impl fmt::Display for FileNameError {
 
 impl std::error::Error for FileNameError {}
 
-/// Errors returned when creating or renaming filesystem entries.
+/// Errors returned when performing filesystem operations (create, rename, copy, move, trash).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FsOpError {
     InvalidName(FileNameError),
     AlreadyExists(String),
     NotFound(PathBuf),
+    DestinationInsideSource(PathBuf),
     PermissionDenied(String),
+    Unsupported(String),
     Io(String),
 }
 
@@ -74,13 +80,28 @@ impl fmt::Display for FsOpError {
             Self::InvalidName(err) => write!(f, "{err}"),
             Self::AlreadyExists(name) => write!(f, "An item named \"{name}\" already exists."),
             Self::NotFound(path) => write!(f, "Item not found: {}", path.display()),
+            Self::DestinationInsideSource(path) => write!(
+                f,
+                "Cannot copy or move \"{}\" into itself or one of its subfolders.",
+                subdir_label(path)
+            ),
             Self::PermissionDenied(msg) => write!(f, "Permission denied: {msg}"),
+            Self::Unsupported(msg) => write!(f, "{msg}"),
             Self::Io(msg) => write!(f, "Operation failed: {msg}"),
         }
     }
 }
 
 impl std::error::Error for FsOpError {}
+
+/// Outcome of a move operation (`Ctrl+X` + `Ctrl+V`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MoveOutcome {
+    /// Entry was moved to the returned destination path.
+    Moved(PathBuf),
+    /// Source was already inside the destination directory; no filesystem change was needed.
+    NoOp(PathBuf),
+}
 
 const WINDOWS_RESERVED_NAMES: &[&str] = &[
     "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8",
@@ -161,6 +182,149 @@ pub fn rename_entry(source_path: &Path, raw_new_name: &str) -> Result<Option<Pat
     fs::rename(&normalized_source, &target)
         .map_err(|err| map_fs_error(&err, new_name, &normalized_source))?;
     Ok(Some(target))
+}
+
+/// Generates a non-colliding duplicate path inside `dir` for same-folder copy operations.
+///
+/// Produces `name - Copy.ext`, `name - Copy (2).ext`, etc. for files with extensions,
+/// and `name - Copy`, `name - Copy (2)`, etc. for directories or extensionless/dotfile names.
+pub fn next_duplicate_path(dir: &Path, original_name: &str, is_dir: bool) -> PathBuf {
+    let (stem, ext) = split_name_for_duplicate(original_name, is_dir);
+    for index in 1u32.. {
+        let candidate_name = if index == 1 {
+            format!("{stem} - Copy{ext}")
+        } else {
+            format!("{stem} - Copy ({index}){ext}")
+        };
+        let candidate = normalize_path(&dir.join(&candidate_name));
+        if fs::symlink_metadata(&candidate).is_err() {
+            return candidate;
+        }
+    }
+    unreachable!("unbounded range exhausted")
+}
+
+/// Copies a file or directory `source` into `dest_dir`.
+///
+/// - When `dest_dir` is the same directory as `source`'s parent, automatically picks a unique
+///   duplicate name via [`next_duplicate_path`].
+/// - When pasting into a different directory where an item with the same name already exists,
+///   returns [`FsOpError::AlreadyExists`] without overwriting.
+/// - Rejects copying a directory into itself or any of its descendants.
+pub fn copy_entry(source: &Path, dest_dir: &Path) -> Result<PathBuf, FsOpError> {
+    let normalized_source = normalize_path(source);
+    let normalized_dest_dir = normalize_path(dest_dir);
+
+    let source_meta = fs::symlink_metadata(&normalized_source)
+        .map_err(|err| map_fs_error(&err, &subdir_label(&normalized_source), &normalized_source))?;
+    let Some(file_name) = normalized_source.file_name() else {
+        return Err(FsOpError::Io("Cannot copy a root path.".to_string()));
+    };
+    let name = file_name.to_string_lossy().into_owned();
+
+    let dest_meta = fs::metadata(&normalized_dest_dir)
+        .map_err(|err| map_fs_error(&err, &name, &normalized_dest_dir))?;
+    if !dest_meta.is_dir() {
+        return Err(FsOpError::Io(format!(
+            "Destination is not a folder: {}",
+            normalized_dest_dir.display()
+        )));
+    }
+
+    if source_meta.file_type().is_symlink() {
+        return Err(FsOpError::Unsupported(format!(
+            "Copying symbolic links or junctions is not supported: \"{name}\"."
+        )));
+    }
+
+    let is_dir = source_meta.is_dir();
+    if is_dir && is_same_or_descendant(&normalized_source, &normalized_dest_dir) {
+        return Err(FsOpError::DestinationInsideSource(normalized_source));
+    }
+
+    let same_parent = normalized_source
+        .parent()
+        .is_some_and(|parent| paths_equal(parent, &normalized_dest_dir));
+    let target = if same_parent {
+        next_duplicate_path(&normalized_dest_dir, &name, is_dir)
+    } else {
+        let candidate = normalize_path(&normalized_dest_dir.join(file_name));
+        if fs::symlink_metadata(&candidate).is_ok() {
+            return Err(FsOpError::AlreadyExists(name));
+        }
+        candidate
+    };
+
+    if is_dir {
+        if let Err(err) = copy_dir_recursive(&normalized_source, &target) {
+            if let Err(cleanup_err) = fs::remove_dir_all(&target) {
+                tracing::warn!(
+                    path = %target.display(),
+                    error = %cleanup_err,
+                    "Failed to clean up partial copied directory"
+                );
+            }
+            return Err(err);
+        }
+    } else {
+        fs::copy(&normalized_source, &target).map_err(|err| map_fs_error(&err, &name, &target))?;
+    }
+
+    Ok(target)
+}
+
+/// Moves a file or directory `source` into `dest_dir`.
+///
+/// - Moving into `source`'s current parent directory returns [`MoveOutcome::NoOp`] without
+///   touching the filesystem.
+/// - Rejects collisions in `dest_dir` with [`FsOpError::AlreadyExists`] without overwriting,
+///   and rejects moving a directory into itself or any of its descendants.
+/// - Falls back to recursive copy + remove source when moving across volumes/drives.
+pub fn move_entry(source: &Path, dest_dir: &Path) -> Result<MoveOutcome, FsOpError> {
+    let normalized_source = normalize_path(source);
+    let normalized_dest_dir = normalize_path(dest_dir);
+
+    let source_meta = fs::symlink_metadata(&normalized_source)
+        .map_err(|err| map_fs_error(&err, &subdir_label(&normalized_source), &normalized_source))?;
+    let Some(file_name) = normalized_source.file_name() else {
+        return Err(FsOpError::Io("Cannot move a root path.".to_string()));
+    };
+    let name = file_name.to_string_lossy().into_owned();
+
+    let dest_meta = fs::metadata(&normalized_dest_dir)
+        .map_err(|err| map_fs_error(&err, &name, &normalized_dest_dir))?;
+    if !dest_meta.is_dir() {
+        return Err(FsOpError::Io(format!(
+            "Destination is not a folder: {}",
+            normalized_dest_dir.display()
+        )));
+    }
+
+    if normalized_source
+        .parent()
+        .is_some_and(|parent| paths_equal(parent, &normalized_dest_dir))
+    {
+        return Ok(MoveOutcome::NoOp(normalized_source));
+    }
+
+    let is_dir = source_meta.is_dir();
+    if is_dir && is_same_or_descendant(&normalized_source, &normalized_dest_dir) {
+        return Err(FsOpError::DestinationInsideSource(normalized_source));
+    }
+
+    let target = normalize_path(&normalized_dest_dir.join(file_name));
+    if fs::symlink_metadata(&target).is_ok() {
+        return Err(FsOpError::AlreadyExists(name));
+    }
+
+    match fs::rename(&normalized_source, &target) {
+        Ok(()) => Ok(MoveOutcome::Moved(target)),
+        Err(err) if is_cross_device_error(&err) => {
+            move_entry_via_copy_delete(&normalized_source, &target, &source_meta, &name)?;
+            Ok(MoveOutcome::Moved(target))
+        }
+        Err(err) => Err(map_fs_error(&err, &name, &normalized_source)),
+    }
 }
 
 /// Validates that `path` exists and refers to a directory, returning its
@@ -279,6 +443,100 @@ fn drives_from_bitmask(mask: u32) -> Vec<PathBuf> {
             PathBuf::from(format!("{letter}:\\"))
         })
         .collect()
+}
+
+fn move_entry_via_copy_delete(
+    source: &Path,
+    target: &Path,
+    source_meta: &fs::Metadata,
+    name: &str,
+) -> Result<(), FsOpError> {
+    if source_meta.file_type().is_symlink() {
+        return Err(FsOpError::Unsupported(format!(
+            "Moving symbolic links or junctions across drives is not supported: \"{name}\"."
+        )));
+    }
+
+    if source_meta.is_dir() {
+        if let Err(err) = copy_dir_recursive(source, target) {
+            if let Err(cleanup_err) = fs::remove_dir_all(target) {
+                tracing::warn!(
+                    path = %target.display(),
+                    error = %cleanup_err,
+                    "Failed to clean up partial moved directory"
+                );
+            }
+            return Err(err);
+        }
+        fs::remove_dir_all(source).map_err(|err| map_fs_error(&err, name, source))?;
+    } else {
+        if let Err(err) = fs::copy(source, target) {
+            if let Err(cleanup_err) = fs::remove_file(target) {
+                tracing::warn!(
+                    path = %target.display(),
+                    error = %cleanup_err,
+                    "Failed to clean up partial moved file"
+                );
+            }
+            return Err(map_fs_error(&err, name, target));
+        }
+        fs::remove_file(source).map_err(|err| map_fs_error(&err, name, source))?;
+    }
+    Ok(())
+}
+
+fn copy_dir_recursive(source: &Path, target: &Path) -> Result<(), FsOpError> {
+    let target_name = subdir_label(target);
+    fs::create_dir(target).map_err(|err| map_fs_error(&err, &target_name, target))?;
+
+    let read_dir =
+        fs::read_dir(source).map_err(|err| map_fs_error(&err, &subdir_label(source), source))?;
+    for item in read_dir {
+        let entry = item.map_err(|err| map_fs_error(&err, &subdir_label(source), source))?;
+        let child_source = entry.path();
+        let child_name = entry.file_name().to_string_lossy().into_owned();
+        let child_target = target.join(entry.file_name());
+        let child_meta = fs::symlink_metadata(&child_source)
+            .map_err(|err| map_fs_error(&err, &child_name, &child_source))?;
+
+        if child_meta.file_type().is_symlink() {
+            return Err(FsOpError::Unsupported(format!(
+                "Copying symbolic links or junctions is not supported: \"{child_name}\"."
+            )));
+        }
+
+        if child_meta.is_dir() {
+            copy_dir_recursive(&child_source, &child_target)?;
+        } else {
+            fs::copy(&child_source, &child_target)
+                .map_err(|err| map_fs_error(&err, &child_name, &child_target))?;
+        }
+    }
+    Ok(())
+}
+
+fn is_same_or_descendant(ancestor: &Path, candidate: &Path) -> bool {
+    if paths_equal(ancestor, candidate) {
+        return true;
+    }
+    candidate
+        .ancestors()
+        .skip(1)
+        .any(|parent| paths_equal(ancestor, parent))
+}
+
+fn is_cross_device_error(err: &io::Error) -> bool {
+    err.kind() == io::ErrorKind::CrossesDevices || err.raw_os_error() == Some(17)
+}
+
+fn split_name_for_duplicate(original_name: &str, is_dir: bool) -> (&str, &str) {
+    if is_dir {
+        return (original_name, "");
+    }
+    match original_name.rfind('.') {
+        Some(dot_idx) if dot_idx > 0 => (&original_name[..dot_idx], &original_name[dot_idx..]),
+        _ => (original_name, ""),
+    }
 }
 
 fn map_fs_error(err: &io::Error, name: &str, path: &Path) -> FsOpError {
@@ -579,5 +837,161 @@ mod tests {
             assert_eq!(bytes[1], b':');
             assert_eq!(bytes[2], b'\\');
         }
+    }
+
+    #[test]
+    fn next_duplicate_path_increments_suffix_for_files_dotfiles_and_dirs() {
+        let temp = TempDir::new().expect("temp dir");
+        fs::write(temp.path().join("report.pdf"), b"v1").expect("write report");
+
+        let copy1 = next_duplicate_path(temp.path(), "report.pdf", false);
+        assert_eq!(
+            copy1,
+            normalize_path(&temp.path().join("report - Copy.pdf"))
+        );
+        fs::write(&copy1, b"v2").expect("write copy1");
+
+        let copy2 = next_duplicate_path(temp.path(), "report.pdf", false);
+        assert_eq!(
+            copy2,
+            normalize_path(&temp.path().join("report - Copy (2).pdf"))
+        );
+
+        // Dotfile and directory preserve full name as stem.
+        let dot_copy = next_duplicate_path(temp.path(), ".gitignore", false);
+        assert_eq!(
+            dot_copy,
+            normalize_path(&temp.path().join(".gitignore - Copy"))
+        );
+        let dir_copy = next_duplicate_path(temp.path(), "v1.0", true);
+        assert_eq!(dir_copy, normalize_path(&temp.path().join("v1.0 - Copy")));
+    }
+
+    #[test]
+    fn copy_entry_copies_file_directory_and_auto_duplicates_in_same_folder() {
+        let temp = TempDir::new().expect("temp dir");
+        let src_dir = temp.path().join("src");
+        let dst_dir = temp.path().join("dst");
+        fs::create_dir_all(&src_dir).expect("create src");
+        fs::create_dir_all(&dst_dir).expect("create dst");
+
+        // Single file copy to another folder.
+        let file = src_dir.join("notes.txt");
+        fs::write(&file, b"hello").expect("write notes");
+        let copied = copy_entry(&file, &dst_dir).expect("copy to dst");
+        assert_eq!(copied, normalize_path(&dst_dir.join("notes.txt")));
+        assert_eq!(fs::read(&copied).expect("read copied"), b"hello");
+        assert!(file.exists(), "source must remain after copy");
+
+        // Same-folder copy generates unique duplicate name.
+        let dup1 = copy_entry(&file, &src_dir).expect("same-folder copy 1");
+        assert_eq!(dup1, normalize_path(&src_dir.join("notes - Copy.txt")));
+        let dup2 = copy_entry(&file, &src_dir).expect("same-folder copy 2");
+        assert_eq!(dup2, normalize_path(&src_dir.join("notes - Copy (2).txt")));
+
+        // Recursive directory copy.
+        let nested_src = src_dir.join("project");
+        fs::create_dir_all(nested_src.join("sub")).expect("create nested");
+        fs::write(nested_src.join("sub").join("data.bin"), b"12345").expect("write data");
+        let copied_dir = copy_entry(&nested_src, &dst_dir).expect("copy dir");
+        assert_eq!(copied_dir, normalize_path(&dst_dir.join("project")));
+        assert_eq!(
+            fs::read(copied_dir.join("sub").join("data.bin")).expect("read nested"),
+            b"12345"
+        );
+    }
+
+    #[test]
+    fn copy_entry_rejects_cross_folder_collision_missing_source_and_self_descendant() {
+        let temp = TempDir::new().expect("temp dir");
+        let src_dir = temp.path().join("src");
+        let dst_dir = temp.path().join("dst");
+        fs::create_dir_all(&src_dir).expect("create src");
+        fs::create_dir_all(&dst_dir).expect("create dst");
+
+        let src_file = src_dir.join("doc.txt");
+        let dst_file = dst_dir.join("doc.txt");
+        fs::write(&src_file, b"new").expect("write src");
+        fs::write(&dst_file, b"existing").expect("write dst");
+
+        let collision = copy_entry(&src_file, &dst_dir).expect_err("must reject collision");
+        assert!(matches!(collision, FsOpError::AlreadyExists(ref n) if n == "doc.txt"));
+        assert_eq!(
+            fs::read(&dst_file).expect("read existing"),
+            b"existing",
+            "existing destination must not be overwritten"
+        );
+
+        let missing = copy_entry(&src_dir.join("missing.txt"), &dst_dir).expect_err("missing");
+        assert!(matches!(missing, FsOpError::NotFound(_)));
+
+        let folder = src_dir.join("tree");
+        let child = folder.join("child");
+        fs::create_dir_all(&child).expect("create child");
+        let self_copy = copy_entry(&folder, &folder).expect_err("copy into self");
+        assert!(matches!(self_copy, FsOpError::DestinationInsideSource(_)));
+        let desc_copy = copy_entry(&folder, &child).expect_err("copy into descendant");
+        assert!(matches!(desc_copy, FsOpError::DestinationInsideSource(_)));
+    }
+
+    #[test]
+    fn move_entry_moves_handles_noop_collision_and_copy_delete_fallback() {
+        let temp = TempDir::new().expect("temp dir");
+        let src_dir = temp.path().join("src");
+        let dst_dir = temp.path().join("dst");
+        fs::create_dir_all(&src_dir).expect("create src");
+        fs::create_dir_all(&dst_dir).expect("create dst");
+
+        let file = src_dir.join("item.txt");
+        fs::write(&file, b"payload").expect("write file");
+
+        // Moving into same parent is a no-op.
+        let noop = move_entry(&file, &src_dir).expect("same-folder move");
+        assert_eq!(noop, MoveOutcome::NoOp(normalize_path(&file)));
+        assert!(file.exists());
+
+        // Moving to another folder succeeds and removes source.
+        let moved = move_entry(&file, &dst_dir).expect("move to dst");
+        assert_eq!(
+            moved,
+            MoveOutcome::Moved(normalize_path(&dst_dir.join("item.txt")))
+        );
+        assert!(!file.exists());
+        assert_eq!(
+            fs::read(dst_dir.join("item.txt")).expect("read moved"),
+            b"payload"
+        );
+
+        // Collision rejects without overwriting.
+        let another = src_dir.join("item.txt");
+        fs::write(&another, b"other").expect("write another");
+        let collision = move_entry(&another, &dst_dir).expect_err("collision");
+        assert!(matches!(collision, FsOpError::AlreadyExists(ref n) if n == "item.txt"));
+        assert!(another.exists());
+        assert_eq!(
+            fs::read(dst_dir.join("item.txt")).expect("read dst"),
+            b"payload"
+        );
+
+        // Direct test of cross-device fallback helper for directories.
+        let folder = src_dir.join("moved_dir");
+        fs::create_dir_all(folder.join("inner")).expect("create folder");
+        fs::write(folder.join("inner").join("a.txt"), b"ok").expect("write a.txt");
+        let meta = fs::symlink_metadata(&folder).expect("meta");
+        let fallback_target = dst_dir.join("moved_dir");
+        move_entry_via_copy_delete(&folder, &fallback_target, &meta, "moved_dir")
+            .expect("copy-delete fallback");
+        assert!(!folder.exists());
+        assert_eq!(
+            fs::read(fallback_target.join("inner").join("a.txt")).expect("read fallback"),
+            b"ok"
+        );
+    }
+
+    #[test]
+    fn trash_entry_returns_not_found_for_missing_path() {
+        let temp = TempDir::new().expect("temp dir");
+        let err = trash_entry(&temp.path().join("does_not_exist.txt")).expect_err("not found");
+        assert!(matches!(err, FsOpError::NotFound(_)));
     }
 }

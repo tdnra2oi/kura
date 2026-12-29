@@ -6,7 +6,16 @@ pub(super) use gpui_kit::assets::IconName;
 
 gpui_kit::assets::icon_assets!(
     ExtraIcons,
-    [Box, FolderPlus, FolderTree, Pencil, SquareStack]
+    [
+        Box,
+        ClipboardPaste,
+        FolderPlus,
+        FolderTree,
+        Pencil,
+        Scissors,
+        SquareStack,
+        Trash
+    ]
 );
 
 /// Composite asset source serving `gpui-kit`'s default component bundle plus
@@ -51,7 +60,9 @@ mod tests {
         IconName::Box,
         IconName::ChevronDown,
         IconName::ChevronRight,
+        IconName::ClipboardPaste,
         IconName::Close,
+        IconName::Copy,
         IconName::Ellipsis,
         IconName::File,
         IconName::Folder,
@@ -66,10 +77,12 @@ mod tests {
         IconName::Pencil,
         IconName::Plus,
         IconName::RefreshCw,
+        IconName::Scissors,
         IconName::Search,
         IconName::SquareStack,
         IconName::Star,
         IconName::StarFill,
+        IconName::Trash,
         IconName::TriangleAlert,
     ];
 
