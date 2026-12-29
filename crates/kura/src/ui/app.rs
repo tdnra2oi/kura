@@ -4,6 +4,9 @@ use super::dir_loader::{
 #[cfg(test)]
 use super::dir_watcher::noop_watcher_factory;
 use super::dir_watcher::{DirectoryWatcher, WatcherFactory, default_watcher_factory};
+#[cfg(test)]
+use super::drive_watcher::noop_drive_watcher_factory;
+use super::drive_watcher::{DriveWatcher, DriveWatcherFactory, default_drive_watcher_factory};
 use super::file_list::{
     DirectoryLoadStatus, FileTableDelegate, TabFileViewState, TabViewStateStore,
     apply_file_table_view_state, capture_file_table_view_state, select_and_scroll_to_path,
@@ -43,6 +46,7 @@ fn static_drive_lister(drives: Vec<PathBuf>) -> DriveLister {
 struct AppDependencies {
     directory_reader: DirectoryReader,
     watcher_factory: WatcherFactory,
+    drive_watcher_factory: DriveWatcherFactory,
     drive_lister: DriveLister,
     session_saver: SessionSaver,
     file_opener: FileOpener,
@@ -112,6 +116,7 @@ pub struct KuraApp {
     pub(super) drives: Vec<PathBuf>,
     dir_loader: DirectoryLoader,
     dir_watcher: DirectoryWatcher,
+    drive_watcher: DriveWatcher,
     drive_lister: DriveLister,
     error_banner: Option<AppError>,
     focus_handle: FocusHandle,
@@ -134,6 +139,7 @@ impl KuraApp {
             AppDependencies {
                 directory_reader: default_directory_reader(),
                 watcher_factory: default_watcher_factory(),
+                drive_watcher_factory: default_drive_watcher_factory(),
                 drive_lister: Box::new(available_drives),
                 session_saver: Box::new(save_session),
                 file_opener: Box::new(|path| open::that(path)),
@@ -167,6 +173,7 @@ impl KuraApp {
             AppDependencies {
                 directory_reader: default_directory_reader(),
                 watcher_factory: noop_watcher_factory(),
+                drive_watcher_factory: noop_drive_watcher_factory(),
                 drive_lister: static_drive_lister(Vec::new()),
                 session_saver,
                 file_opener,
@@ -193,6 +200,7 @@ impl KuraApp {
             AppDependencies {
                 directory_reader: default_directory_reader(),
                 watcher_factory: noop_watcher_factory(),
+                drive_watcher_factory: noop_drive_watcher_factory(),
                 drive_lister: static_drive_lister(drives),
                 session_saver,
                 file_opener,
@@ -218,6 +226,34 @@ impl KuraApp {
             AppDependencies {
                 directory_reader,
                 watcher_factory: noop_watcher_factory(),
+                drive_watcher_factory: noop_drive_watcher_factory(),
+                drive_lister,
+                session_saver: Box::new(|_| Ok(())),
+                file_opener: Box::new(|_| Ok(())),
+            },
+            window,
+            cx,
+        )
+    }
+
+    #[cfg(test)]
+    pub(super) fn new_for_test_with_drive_watcher(
+        session: SessionData,
+        drive_lister: DriveLister,
+        drive_watcher_factory: DriveWatcherFactory,
+        directory_reader: DirectoryReader,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let sidebar = session.sidebar.clone();
+        let workspaces = WorkspaceManager::from_session(session);
+        Self::init_with(
+            workspaces,
+            sidebar,
+            AppDependencies {
+                directory_reader,
+                watcher_factory: noop_watcher_factory(),
+                drive_watcher_factory,
                 drive_lister,
                 session_saver: Box::new(|_| Ok(())),
                 file_opener: Box::new(|_| Ok(())),
@@ -240,6 +276,7 @@ impl KuraApp {
             AppDependencies {
                 directory_reader,
                 watcher_factory: noop_watcher_factory(),
+                drive_watcher_factory: noop_drive_watcher_factory(),
                 drive_lister: static_drive_lister(Vec::new()),
                 session_saver: Box::new(|_| Ok(())),
                 file_opener: Box::new(|_| Ok(())),
@@ -264,6 +301,7 @@ impl KuraApp {
             AppDependencies {
                 directory_reader,
                 watcher_factory,
+                drive_watcher_factory: noop_drive_watcher_factory(),
                 drive_lister: static_drive_lister(drives),
                 session_saver: Box::new(|_| Ok(())),
                 file_opener: Box::new(|_| Ok(())),
@@ -363,6 +401,17 @@ impl KuraApp {
             });
         }
         cx.notify();
+    }
+
+    pub(super) fn on_drive_watch_event(&mut self, cx: &mut Context<Self>) {
+        self.drive_watcher.schedule_debounced_refresh(cx);
+    }
+
+    pub(super) fn fire_debounced_drive_refresh(&mut self, generation: u64, cx: &mut Context<Self>) {
+        if !self.drive_watcher.consume_debounce_fire(generation) {
+            return;
+        }
+        self.refresh_drives(cx);
     }
 
     pub(super) fn on_directory_watch_event(&mut self, cx: &mut Context<Self>) {
@@ -1093,6 +1142,7 @@ impl KuraApp {
             drives,
             dir_loader: DirectoryLoader::new(deps.directory_reader),
             dir_watcher: DirectoryWatcher::new(deps.watcher_factory, cx),
+            drive_watcher: DriveWatcher::new(deps.drive_watcher_factory, cx),
             drive_lister: deps.drive_lister,
             error_banner: None,
             focus_handle: cx.focus_handle().tab_stop(false),

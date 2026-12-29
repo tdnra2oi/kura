@@ -63,6 +63,7 @@ flowchart LR
         App["ui/app.rs (KuraApp: 状態・コマンド集約・イベント購読・非同期読込制御・ルート描画・ステータスバー)"]
         DirLoader["ui/dir_loader.rs (DirectoryLoader: 非同期ディレクトリ読込・世代管理・遅延表示タイマー)"]
         DirWatcher["ui/dir_watcher.rs (DirectoryWatcher: notify 監視・世代管理・デバウンス制御)"]
+        DriveWatcher["ui/drive_watcher.rs (DriveWatcher: WM_DEVICECHANGE 監視・デバウンス制御)"]
 
         subgraph UIViews["UI ビュー群"]
             IconRail["ui/icon_rail.rs (左端アイコンレール・個別／一括開閉)"]
@@ -89,6 +90,7 @@ flowchart LR
 
         App --> DirLoader
         App --> DirWatcher
+        App --> DriveWatcher
         App --> UIViews
         UIViews --> UIShared
     end
@@ -134,6 +136,7 @@ flowchart LR
     App --> OSApp
     DirLoader --> FsCore
     DirWatcher --> FS
+    DriveWatcher --> FS
     FolderTreeUI --> FolderTreeCore
     FolderTreeUI --> FsCore
     FileList --> FormatCore
@@ -157,9 +160,10 @@ flowchart LR
 | `src/main.rs` | ログ初期化の保持・`gpui-kit` の初期化（`KuraAssets` 登録・`gpui_kit::init`・OS 外観同期）と `Root` ラッパー付きメインウィンドウの生成 |
 | `src/logging.rs` | `tracing` subscriber 初期化（日次ファイル出力＋デバッグ時コンソール併用）、`WorkerGuard` 管理、`std::panic::set_hook` による未捕捉パニック記録 |
 | `src/ui.rs` | `crate::ui` モジュール定義 |
-| `src/ui/app.rs` | `KuraApp` の状態管理（`WorkspaceManager`・`TransientInputs`・`SidebarState`・`SidebarScrollHandles`・`tab_bar_scroll`・`folder_tree`・`DirectoryLoader`・`DirectoryWatcher`）・OS 外観変更の追従・`TableEvent` / `FolderTreeEvent` 購読とファイル起動・セッション永続化連携・ステータスバー描画・ルート `Render` 実装（横タブバー → ツールバー → フィルタバー → ファイル一覧 → エラーバナー → ステータスバー） |
+| `src/ui/app.rs` | `KuraApp` の状態管理（`WorkspaceManager`・`TransientInputs`・`SidebarState`・`SidebarScrollHandles`・`tab_bar_scroll`・`folder_tree`・`DirectoryLoader`・`DirectoryWatcher`・`DriveWatcher`）・OS 外観変更の追従・`TableEvent` / `FolderTreeEvent` 購読とファイル起動・セッション永続化連携・ステータスバー描画・ルート `Render` 実装（横タブバー → ツールバー → フィルタバー → ファイル一覧 → エラーバナー → ステータスバー） |
 | `src/ui/dir_loader.rs` | `DirectoryLoader`（GPUI `BackgroundExecutor` 上での非同期ディレクトリ読込・リクエスト世代管理・`Task` ドロップキャンセル・120ms 遅延ローディング表示タイマー） |
 | `src/ui/dir_watcher.rs` | `DirectoryWatcher`（`notify` によるアクティブディレクトリ非再帰監視・`async-channel` 通知集約・末尾 200ms / 最大待機 1000ms デバウンス・切替時の即時 `unwatch` とキャンセル） |
+| `src/ui/drive_watcher.rs` | `DriveWatcher` および `#[cfg(windows)]` 専用 `drive_watcher/win32.rs`（非表示トップレベルウィンドウによる `WM_DEVICECHANGE` ボリューム着脱監視・`async-channel` 通知集約・末尾 150ms / 最大待機 500ms デバウンス・終了時スレッド回収） |
 | `src/ui/icons.rs` | `gpui_kit::assets::Assets` と `icon_assets!`（`Box` / `FolderPlus` / `FolderTree` / `Pencil` / `SquareStack`）を合成する `KuraAssets` およびサイズ付き `Icon` ヘルパー `ui_icon` |
 | `src/ui/icon_rail.rs` | ウィンドウ左端の縦アイコンレール（各セクションの個別トグル・一括最小化／復元）の描画・入力処理 |
 | `src/ui/workspaces.rs` | `Workspaces` セクション（切替・`+ New`・削除・行ダブルクリック／編集ボタン）および一時編集状態 `WorkspaceNameEditor`（`gpui-kit` `Input` によるインライン名前変更）の描画・入力処理 |
@@ -230,5 +234,5 @@ flowchart LR
 | `tracing` | `kura` / `kura-core` | 構造化ログ出力ファサード | コア層を GPUI 非依存に保ったまま統一的にイベントを記録するため |
 | `tracing-subscriber` | `kura` | ログフィルタ・フォーマット・`log` ブリッジ | `EnvFilter`（`RUST_LOG`）制御と GPUI 等の `log` 出力集約を行うため |
 | `tracing-appender` | `kura` | 日次ローテーション・非同期ファイル出力 | `windows_subsystem = "windows"` のリリース版でも保持世代上限付きで安定してログを永続化するため |
-| `windows-sys` | `kura-core`（Windows 専用） | Win32 API（`GetLogicalDrives`）呼び出し | `Path::exists()` による同期 SMB プローブを避け、切断済みネットワークドライブ存在下でも UI スレッドを固めずに論理ドライブ一覧を取得するため |
+| `windows-sys` | `kura-core` / `kura`（Windows 専用） | Win32 API（`GetLogicalDrives`・`WM_DEVICECHANGE` 非表示ウィンドウ監視）呼び出し | 切断済みネットワークドライブ存在下でも UI スレッドを固めずに論理ドライブ一覧を取得し、OS のボリューム着脱通知を軽量に受信するため |
 | `winresource` | `kura`（Windows build-dependency） | Windows アイコンリソース・バージョン情報埋め込み | `kura.exe` に複数サイズの `.ico`（GPUI が参照するリソース ID `1`）と製品メタデータを組み込むため |

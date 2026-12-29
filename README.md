@@ -16,7 +16,7 @@ Designed to avoid scattered file explorer windows and organize folders by work c
 
 - Multiple `Workspaces` to organize and switch independent sets of `Bookmarks` and `Tabs` per task (create, inline rename, and delete with last-workspace protection)
 - Horizontal tab bar at the top of the main area (directly above the toolbar) with tab switching (preserving per-tab selection and scroll position), close with last-tab protection, explicit new tab, duplicate tab prevention (focusing an already-open folder instead of spawning another tab), shrink-to-fit / horizontal scroll overflow, and an all-tabs dropdown menu
-- Left vertical sidebar separated into `Workspaces`, `Bookmarks` (fixed folder shortcuts), `Folders` (lazily loaded folder tree synchronized with the active tab), and shared `Drives`
+- Left vertical sidebar separated into `Workspaces`, `Bookmarks` (fixed folder shortcuts), `Folders` (lazily loaded folder tree synchronized with the active tab), and shared `Drives` (with automatic arrival/removal detection)
 - Far-left vertical icon rail to minimize `Workspaces`, `Bookmarks`, `Folders`, and `Drives` individually or collapse the entire sidebar for full-width browsing while keeping the horizontal tab bar accessible
 - Toolbar bookmark toggle for the active folder
 - Automatic multi-workspace session save and restore across restarts (including sidebar visibility state)
