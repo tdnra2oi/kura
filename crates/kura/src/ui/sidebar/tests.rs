@@ -1,7 +1,9 @@
 use super::{SECTION_HEADER_HEIGHT, SidebarHeightLimits, sidebar_height_limits};
+use crate::ui::dir_loader::DirectoryReader;
 use crate::ui::test_helpers::{
-    flush_async, open_test_app_with_session, open_test_app_with_session_and_size,
-    open_test_app_with_workspace, temp_fixture_dir, workspace_from_paths,
+    flush_async, open_test_app_with_drive_lister, open_test_app_with_session,
+    open_test_app_with_session_and_size, open_test_app_with_workspace, temp_fixture_dir,
+    workspace_from_paths,
 };
 use gpui_kit::component::{Theme, ThemeMode};
 use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
@@ -874,6 +876,130 @@ fn overflowing_sidebar_renders_in_light_and_dark_themes(cx: &mut TestAppContext)
             assert!(window.find("sidebar-bookmarks-viewport").visible());
             assert!(window.find("sidebar-folders-viewport").visible());
             assert!(window.find("sidebar-drives-section").visible());
+            assert!(window.find("refresh-drives-btn").visible());
         }
+    });
+}
+
+#[gpui_kit::test]
+fn drives_refresh_button_and_toolbar_refresh_sync_attached_and_detached_drives(
+    cx: &mut TestAppContext,
+) {
+    let drive_a = temp_fixture_dir("drv_a");
+    let drive_b = temp_fixture_dir("drv_b");
+    let drive_c = temp_fixture_dir("drv_c");
+    let a_sub = drive_a.path().join("projects");
+    fs::create_dir(&a_sub).expect("create drive_a/projects");
+
+    let live_drives = std::rc::Rc::new(std::cell::RefCell::new(vec![
+        drive_a.path().to_path_buf(),
+        drive_b.path().to_path_buf(),
+    ]));
+    let live_drives_for_lister = std::rc::Rc::clone(&live_drives);
+    let read_calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let read_calls_for_reader = std::sync::Arc::clone(&read_calls);
+    let reader: DirectoryReader = std::sync::Arc::new(move |path, executor| {
+        read_calls_for_reader.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Box::pin(executor.spawn(async move { kura_core::fs::read_directory(&path) }))
+    });
+
+    let session = SessionData {
+        workspaces: vec![PersistedWorkspace {
+            name: DEFAULT_WORKSPACE_NAME.to_string(),
+            bookmarks: Vec::new(),
+            tabs: vec![PersistedTab {
+                title: display_name_for_path(drive_a.path()),
+                current_path: drive_a.path().to_path_buf(),
+            }],
+            active_index: 0,
+        }],
+        active_workspace_index: 0,
+        sidebar: SidebarState::default(),
+    };
+
+    let (app, mut vcx) = open_test_app_with_drive_lister(
+        cx,
+        session,
+        Box::new(move || live_drives_for_lister.borrow().clone()),
+        reader,
+    );
+
+    // Expand `drive_a` in Folders so we can verify its expanded subtree survives drive refresh.
+    vcx.update(|window, cx| {
+        assert!(window.find(("drive-chip", 0usize)).visible());
+        assert!(window.find(("drive-chip", 1usize)).visible());
+        assert!(window.try_find(("drive-chip", 2usize)).is_none());
+        assert!(window.find("refresh-drives-btn").visible());
+        window.click(("folder-tree-toggle", 0usize), cx);
+    });
+    flush_async(&mut vcx);
+
+    let reads_before_drives_btn = read_calls.load(std::sync::atomic::Ordering::SeqCst);
+
+    // 1. Attach `drive_c` and detach `drive_b`, then click `Drives` header refresh button.
+    *live_drives.borrow_mut() = vec![drive_a.path().to_path_buf(), drive_c.path().to_path_buf()];
+    vcx.update(|window, cx| {
+        window.click("refresh-drives-btn", cx);
+        window.render_frame(cx);
+
+        let app_ref = app.read(cx);
+        assert_eq!(app_ref.drives.len(), 2);
+        assert!(paths_equal(&app_ref.drives[0], drive_a.path()));
+        assert!(paths_equal(&app_ref.drives[1], drive_c.path()));
+
+        // `Folders` tree synced roots while keeping `drive_a` expanded with `projects`.
+        let tree_paths: Vec<PathBuf> = app_ref
+            .folder_tree
+            .read(cx)
+            .visible_nodes()
+            .iter()
+            .map(|n| n.path.clone())
+            .collect();
+        assert_eq!(tree_paths.len(), 3);
+        assert!(paths_equal(&tree_paths[0], drive_a.path()));
+        assert!(paths_equal(&tree_paths[1], &a_sub));
+        assert!(paths_equal(&tree_paths[2], drive_c.path()));
+
+        // Refreshing drives alone must not reload the active directory file list.
+        assert_eq!(
+            read_calls.load(std::sync::atomic::Ordering::SeqCst),
+            reads_before_drives_btn
+        );
+    });
+
+    // 2. Re-attach `drive_b` and click the toolbar Refresh button -> both drives and file list refresh.
+    *live_drives.borrow_mut() = vec![
+        drive_a.path().to_path_buf(),
+        drive_b.path().to_path_buf(),
+        drive_c.path().to_path_buf(),
+    ];
+    vcx.update(|window, cx| {
+        window.click("toolbar-refresh", cx);
+    });
+    flush_async(&mut vcx);
+    vcx.update(|window, cx| {
+        assert!(window.find(("drive-chip", 2usize)).visible());
+        assert_eq!(app.read(cx).drives.len(), 3);
+        assert!(
+            read_calls.load(std::sync::atomic::Ordering::SeqCst) > reads_before_drives_btn,
+            "toolbar refresh should reload active directory"
+        );
+    });
+
+    // 3. Minimize `Drives`, detach `drive_c`, then re-open `Drives` via icon rail -> auto-syncs.
+    vcx.update(|window, cx| {
+        window.click("sidebar-drives-minimize", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("sidebar-drives-section").is_none());
+    });
+    *live_drives.borrow_mut() = vec![drive_a.path().to_path_buf(), drive_b.path().to_path_buf()];
+    vcx.update(|window, cx| {
+        window.click("rail-toggle-drives", cx);
+        window.render_frame(cx);
+
+        assert!(window.find("sidebar-drives-section").visible());
+        assert!(window.find(("drive-chip", 1usize)).visible());
+        assert!(window.try_find(("drive-chip", 2usize)).is_none());
+        assert_eq!(app.read(cx).drives.len(), 2);
     });
 }

@@ -184,6 +184,21 @@ impl FolderTreePanel {
         }
     }
 
+    /// Synchronizes the tree's root drives with `roots` without touching disk, preserving
+    /// loaded/expanded subtrees for surviving roots and dropping pending expand tasks for
+    /// detached roots.
+    ///
+    /// Returns `true` if the root list changed.
+    pub(super) fn sync_roots(&mut self, roots: Vec<PathBuf>, cx: &mut Context<Self>) -> bool {
+        if !self.model.sync_roots(roots) {
+            return false;
+        }
+        self.pending_expand_tasks
+            .retain(|path, _| self.model.is_node_loaded(path).is_some());
+        self.sync_tree_state(false, cx);
+        true
+    }
+
     #[cfg(test)]
     pub(super) fn visible_nodes(&self) -> &[VisibleFolderNode] {
         self.visible_nodes.as_slice()

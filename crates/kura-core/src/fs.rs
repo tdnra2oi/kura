@@ -108,20 +108,41 @@ pub fn read_subdirectories(path: &Path) -> Result<Vec<PathBuf>, String> {
     Ok(dirs)
 }
 
-/// Discovers available drive roots on Windows, or `/` on non-Windows platforms.
+/// Discovers available drive roots on Windows via `GetLogicalDrives`, or `/` on non-Windows platforms.
+///
+/// Queries the OS logical-drive bitmask directly instead of probing each root with `Path::exists()`,
+/// preventing disconnected mapped network drives from blocking the caller with SMB timeouts.
 pub fn available_drives() -> Vec<PathBuf> {
     #[cfg(windows)]
     {
-        ('A'..='Z')
-            .map(|letter| PathBuf::from(format!("{letter}:\\")))
-            .filter(|drive| drive.exists())
-            .collect()
+        #[expect(
+            unsafe_code,
+            reason = "Win32 GetLogicalDrives is a stateless FFI query returning a u32 drive bitmask"
+        )]
+        let mask = unsafe { windows_sys::Win32::Storage::FileSystem::GetLogicalDrives() };
+        if mask == 0 {
+            let err = io::Error::last_os_error();
+            tracing::warn!(error = %err, "GetLogicalDrives returned 0");
+            return Vec::new();
+        }
+        drives_from_bitmask(mask)
     }
 
     #[cfg(not(windows))]
     {
         vec![PathBuf::from("/")]
     }
+}
+
+#[cfg(any(windows, test))]
+fn drives_from_bitmask(mask: u32) -> Vec<PathBuf> {
+    (0u8..26)
+        .filter(|&bit| (mask & (1u32 << bit)) != 0)
+        .map(|bit| {
+            let letter = char::from(b'A' + bit);
+            PathBuf::from(format!("{letter}:\\"))
+        })
+        .collect()
 }
 
 fn subdir_label(normalized: &Path) -> String {
@@ -243,5 +264,46 @@ mod tests {
 
         let missing = read_subdirectories(&temp.path().join("does_not_exist"));
         assert!(missing.is_err());
+    }
+
+    #[test]
+    fn drives_from_bitmask_decodes_zero_sparse_all_and_ignores_reserved_high_bits() {
+        assert_eq!(drives_from_bitmask(0), Vec::<PathBuf>::new());
+
+        // Bits 2 ('C'), 3 ('D'), and 25 ('Z').
+        let sparse_mask = (1u32 << 2) | (1u32 << 3) | (1u32 << 25);
+        assert_eq!(
+            drives_from_bitmask(sparse_mask),
+            vec![
+                PathBuf::from(r"C:\"),
+                PathBuf::from(r"D:\"),
+                PathBuf::from(r"Z:\"),
+            ]
+        );
+
+        // Reserved upper bits (26..32) must be ignored.
+        let high_bits_only = 0b1111_1100_0000_0000_0000_0000_0000_0000u32;
+        assert_eq!(drives_from_bitmask(high_bits_only), Vec::<PathBuf>::new());
+
+        // All 26 drive letters plus high bits set yields exactly A:\..=Z:\.
+        let all_drives = drives_from_bitmask(u32::MAX);
+        assert_eq!(all_drives.len(), 26);
+        assert_eq!(all_drives.first(), Some(&PathBuf::from(r"A:\")));
+        assert_eq!(all_drives.last(), Some(&PathBuf::from(r"Z:\")));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn available_drives_returns_valid_windows_drive_roots() {
+        let drives = available_drives();
+        assert!(!drives.is_empty(), "expected at least one Windows drive");
+        for drive in drives {
+            let text = drive.to_string_lossy();
+            let bytes = text.as_bytes();
+            assert_eq!(bytes.len(), 3, "unexpected drive root format: {text}");
+            assert!(bytes[0].is_ascii_uppercase());
+            assert_eq!(bytes[1], b':');
+            assert_eq!(bytes[2], b'\\');
+        }
     }
 }

@@ -1,4 +1,4 @@
-use super::app::KuraApp;
+use super::app::{DriveLister, KuraApp};
 use super::dir_loader::DirectoryReader;
 use gpui_kit::base::Root;
 use gpui_kit::{
@@ -224,4 +224,33 @@ pub(super) fn open_test_app_with_session_and_size(
     let mut visual_cx = VisualTestContext::from_window(window.into(), cx);
     flush_async(&mut visual_cx);
     (view, saved_sessions, opened_files, visual_cx)
+}
+
+pub(super) fn open_test_app_with_drive_lister(
+    cx: &mut TestAppContext,
+    session: SessionData,
+    drive_lister: DriveLister,
+    directory_reader: DirectoryReader,
+) -> (Entity<KuraApp>, VisualTestContext) {
+    cx.update(gpui_kit::init);
+    let app_slot: Rc<RefCell<Option<Entity<KuraApp>>>> = Rc::new(RefCell::new(None));
+    let app_slot_for_closure = Rc::clone(&app_slot);
+
+    let window = cx.open_window(size(px(1180.0), px(760.0)), move |window, cx| {
+        let view = cx.new(|cx| {
+            KuraApp::new_for_test_with_drive_lister(
+                session,
+                drive_lister,
+                directory_reader,
+                window,
+                cx,
+            )
+        });
+        *app_slot_for_closure.borrow_mut() = Some(view.clone());
+        Root::new(view, window, cx)
+    });
+    let view = app_slot.borrow_mut().take().expect("missing KuraApp view");
+    let mut visual_cx = VisualTestContext::from_window(window.into(), cx);
+    flush_async(&mut visual_cx);
+    (view, visual_cx)
 }

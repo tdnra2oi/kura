@@ -217,6 +217,15 @@ impl KuraApp {
             )
             // Drives quick-jump footer
             .when(show_drives, |d| {
+                let refresh_drives_btn = section_header_icon_button("refresh-drives-btn", cx)
+                    .aria_label("Refresh drives")
+                    .test_support()
+                    .on_click(cx.listener(|this, _ev, _window, cx| {
+                        this.refresh_drives(cx);
+                    }))
+                    .child(ui_icon(IconName::RefreshCw, Size::XSmall))
+                    .into_any_element();
+
                 d.child(
                     div()
                         .id("sidebar-drives-section")
@@ -233,7 +242,7 @@ impl KuraApp {
                                 minimize_aria_label: "Minimize Drives",
                                 section: SidebarSection::Drives,
                                 show_top_border: true,
-                                extra_action: None,
+                                extra_action: Some(refresh_drives_btn),
                             },
                             cx,
                         ))
