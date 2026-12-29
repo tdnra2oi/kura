@@ -1,4 +1,4 @@
-use super::{SECTION_HEADER_HEIGHT, SidebarHeightLimits, sidebar_height_limits};
+use super::{MIN_SIDEBAR_SECTION_HEIGHT, SECTION_HEADER_HEIGHT};
 use crate::ui::dir_loader::{DirectoryReader, default_directory_reader};
 use crate::ui::drive_watcher::{
     DRIVE_WATCH_DEBOUNCE_DELAY, DRIVE_WATCH_MAX_DEBOUNCE_WAIT, DriveWatchBackend,
@@ -14,7 +14,10 @@ use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
 use gpui_kit::{ScrollDelta, TestAppContext, point, px, size};
 use kura_core::path::{display_name_for_path, paths_equal};
 use kura_core::session::{DEFAULT_WORKSPACE_NAME, PersistedTab, PersistedWorkspace, SessionData};
-use kura_core::sidebar::{SidebarSection, SidebarState, SidebarVisibility};
+use kura_core::sidebar::{
+    DEFAULT_BOOKMARKS_RATIO, DEFAULT_FOLDERS_RATIO, DEFAULT_WORKSPACES_RATIO, SidebarSection,
+    SidebarSectionRatios, SidebarState, SidebarVisibility,
+};
 use std::fs;
 use std::path::PathBuf;
 
@@ -369,135 +372,17 @@ fn create_child_dirs(root: &std::path::Path, prefix: &str, count: usize) -> Vec<
         .collect()
 }
 
-#[test]
-fn sidebar_height_limits_cover_all_visibility_combinations() {
-    let cases = [
-        (
-            (true, true, true),
-            SidebarHeightLimits {
-                workspaces: Some(0.25),
-                bookmarks: Some(0.30),
-            },
-        ),
-        (
-            (true, false, true),
-            SidebarHeightLimits {
-                workspaces: Some(0.35),
-                bookmarks: None,
-            },
-        ),
-        (
-            (false, true, true),
-            SidebarHeightLimits {
-                workspaces: None,
-                bookmarks: Some(0.40),
-            },
-        ),
-        (
-            (true, true, false),
-            SidebarHeightLimits {
-                workspaces: Some(0.35),
-                bookmarks: None,
-            },
-        ),
-        (
-            (true, false, false),
-            SidebarHeightLimits {
-                workspaces: None,
-                bookmarks: None,
-            },
-        ),
-        (
-            (false, true, false),
-            SidebarHeightLimits {
-                workspaces: None,
-                bookmarks: None,
-            },
-        ),
-        (
-            (false, false, true),
-            SidebarHeightLimits {
-                workspaces: None,
-                bookmarks: None,
-            },
-        ),
-        (
-            (false, false, false),
-            SidebarHeightLimits {
-                workspaces: None,
-                bookmarks: None,
-            },
-        ),
-    ];
-
-    for ((w, b, f), expected) in cases {
-        let actual = sidebar_height_limits(w, b, f);
-        assert_eq!(actual, expected, "mismatch for ({w}, {b}, {f})");
-        let total = actual.workspaces.unwrap_or(0.0) + actual.bookmarks.unwrap_or(0.0);
-        assert!(
-            total <= 1.0,
-            "combined cap exceeded 1.0 for ({w}, {b}, {f}): {total}"
-        );
-        if f {
-            let folders_guaranteed = 1.0 - total;
-            assert!(
-                folders_guaranteed >= 0.449,
-                "expected Folders guaranteed >= 45% for ({w}, {b}, {f}), got {folders_guaranteed}"
-            );
-        }
-    }
-}
-
 #[gpui_kit::test]
-fn sidebar_sections_hug_short_content_and_clamp_when_overflowing(cx: &mut TestAppContext) {
+fn sidebar_sections_use_default_proportional_split_and_clamp_overflow(cx: &mut TestAppContext) {
     let root = temp_fixture_dir("sb_balance");
     let bm_dirs = create_child_dirs(root.path(), "bm", 20);
-    let folder_dirs = create_child_dirs(root.path(), "dir", 25);
+    let _folder_dirs = create_child_dirs(root.path(), "dir", 25);
 
-    // 1. Short content: Workspaces (1) and Bookmarks (1) hug their content.
-    let short_session = make_overflow_session(1, &bm_dirs[..1], &bm_dirs[0], true);
-    let (_app_short, _saved_short, _opened_short, mut vcx_short) =
-        open_test_app_with_session(cx, short_session, vec![root.path().to_path_buf()]);
-    vcx_short.update(|window, cx| {
-        let upper_h = f32::from(window.find("sidebar-upper-body").bounds().size.height);
-        let ws_h = f32::from(
-            window
-                .find("sidebar-workspaces-section")
-                .bounds()
-                .size
-                .height,
-        );
-        let bm_h = f32::from(
-            window
-                .find("sidebar-bookmarks-section")
-                .bounds()
-                .size
-                .height,
-        );
-        let ft_h = f32::from(window.find("sidebar-folders-section").bounds().size.height);
-
-        assert!(
-            ws_h < upper_h * 0.15,
-            "expected 1-row Workspaces to hug content (< 15% of {upper_h}px), got {ws_h}px"
-        );
-        assert!(
-            bm_h < upper_h * 0.15,
-            "expected 1-row Bookmarks to hug content (< 15% of {upper_h}px), got {bm_h}px"
-        );
-        assert!(
-            ft_h > upper_h * 0.70,
-            "expected Folders to take remaining height (> 70% of {upper_h}px), got {ft_h}px"
-        );
-        let _ = &folder_dirs;
-        let _ = cx;
-    });
-
-    // 2. Overflowing content: Workspaces (20) <= 25%, Bookmarks (20) <= 30%, Folders >= 45%.
+    // Default split allocates 22% / 28% / 50% regardless of whether content is short or overflowing.
     let full_session = make_overflow_session(20, &bm_dirs, &bm_dirs[0], true);
     let (_app, _saved, opened_files, mut vcx) =
         open_test_app_with_session(cx, full_session, vec![root.path().to_path_buf()]);
     vcx.update(|window, cx| {
-        // Expand root node so Folders also overflows.
         window.click(("folder-tree-toggle", 0usize), cx);
         window.render_frame(cx);
 
@@ -519,18 +404,23 @@ fn sidebar_sections_hug_short_content_and_clamp_when_overflowing(cx: &mut TestAp
         let ft_h = f32::from(window.find("sidebar-folders-section").bounds().size.height);
 
         assert!(
-            ws_h <= upper_h * 0.25 + 1.0,
-            "expected Workspaces clamped to 25% of {upper_h}px, got {ws_h}px"
+            (ws_h - upper_h * DEFAULT_WORKSPACES_RATIO).abs() <= 2.0,
+            "expected Workspaces near {:.0}% of {upper_h}px, got {ws_h}px",
+            DEFAULT_WORKSPACES_RATIO * 100.0
         );
         assert!(
-            bm_h <= upper_h * 0.30 + 1.0,
-            "expected Bookmarks clamped to 30% of {upper_h}px, got {bm_h}px"
+            (bm_h - upper_h * DEFAULT_BOOKMARKS_RATIO).abs() <= 2.0,
+            "expected Bookmarks near {:.0}% of {upper_h}px, got {bm_h}px",
+            DEFAULT_BOOKMARKS_RATIO * 100.0
         );
         assert!(
-            ft_h >= 260.0,
-            "expected Folders not crushed (>= 260px), got {ft_h}px"
+            (ft_h - upper_h * DEFAULT_FOLDERS_RATIO).abs() <= 2.0,
+            "expected Folders near {:.0}% of {upper_h}px, got {ft_h}px",
+            DEFAULT_FOLDERS_RATIO * 100.0
         );
         assert!(window.find("sidebar-folders-header").visible());
+        assert!(window.find("sidebar-resize-workspaces-bookmarks").visible());
+        assert!(window.find("sidebar-resize-bookmarks-folders").visible());
         assert!(opened_files.borrow().is_empty());
     });
 }
@@ -731,42 +621,16 @@ fn sidebar_remains_usable_in_short_window(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn hiding_folders_reallocates_space_cleanly_to_bookmarks_and_protects_workspaces(
+fn hiding_folders_reallocates_space_proportionally_between_workspaces_and_bookmarks(
     cx: &mut TestAppContext,
 ) {
     let root = temp_fixture_dir("sb_no_folders");
     let bm_dirs = create_child_dirs(root.path(), "bm", 20);
 
-    // Case A: 1 workspace + 20 bookmarks => Bookmarks uses > 65% of upper body.
-    let session_a = make_overflow_session(1, &bm_dirs, &bm_dirs[0], false);
-    let (_app_a, _saved_a, _opened_a, mut vcx_a) =
-        open_test_app_with_session(cx, session_a, vec![root.path().to_path_buf()]);
-    vcx_a.update(|window, _cx| {
-        let upper_h = f32::from(window.find("sidebar-upper-body").bounds().size.height);
-        let bm_h = f32::from(
-            window
-                .find("sidebar-bookmarks-section")
-                .bounds()
-                .size
-                .height,
-        );
-        let panel_bottom = f32::from(window.find("sidebar-panel").bounds().bottom());
-        let drives_bottom = f32::from(window.find("sidebar-drives-section").bounds().bottom());
-        assert!(
-            bm_h > upper_h * 0.65,
-            "expected Bookmarks to expand past 65% of {upper_h}px when Workspaces is short, got {bm_h}px"
-        );
-        assert!(
-            (drives_bottom - panel_bottom).abs() <= 1.5,
-            "expected Drives bottom-anchored ({panel_bottom}px), got {drives_bottom}px"
-        );
-    });
-
-    // Case B: 20 workspaces + 20 bookmarks => Workspaces stays near 35% and is not squished.
-    let session_b = make_overflow_session(20, &bm_dirs, &bm_dirs[0], false);
-    let (_app_b, _saved_b, _opened_b, mut vcx_b) =
-        open_test_app_with_session(cx, session_b, vec![root.path().to_path_buf()]);
-    vcx_b.update(|window, cx| {
+    let session = make_overflow_session(20, &bm_dirs, &bm_dirs[0], false);
+    let (_app, _saved, _opened, mut vcx) =
+        open_test_app_with_session(cx, session, vec![root.path().to_path_buf()]);
+    vcx.update(|window, cx| {
         let upper_h = f32::from(window.find("sidebar-upper-body").bounds().size.height);
         let ws_h = f32::from(
             window
@@ -782,13 +646,29 @@ fn hiding_folders_reallocates_space_cleanly_to_bookmarks_and_protects_workspaces
                 .size
                 .height,
         );
+        let panel_bottom = f32::from(window.find("sidebar-panel").bounds().bottom());
+        let drives_bottom = f32::from(window.find("sidebar-drives-section").bounds().bottom());
+
+        let visible_sum = DEFAULT_WORKSPACES_RATIO + DEFAULT_BOOKMARKS_RATIO;
+        let expected_ws = upper_h * (DEFAULT_WORKSPACES_RATIO / visible_sum);
+        let expected_bm = upper_h * (DEFAULT_BOOKMARKS_RATIO / visible_sum);
         assert!(
-            (ws_h - upper_h * 0.35).abs() <= 2.0,
-            "expected Workspaces clamped near 35% of {upper_h}px, got {ws_h}px"
+            (ws_h - expected_ws).abs() <= 2.0,
+            "expected Workspaces near {expected_ws}px, got {ws_h}px"
         );
         assert!(
-            (bm_h - upper_h * 0.65).abs() <= 2.0,
-            "expected Bookmarks to occupy remaining ~65% of {upper_h}px, got {bm_h}px"
+            (bm_h - expected_bm).abs() <= 2.0,
+            "expected Bookmarks near {expected_bm}px, got {bm_h}px"
+        );
+        assert!(
+            (drives_bottom - panel_bottom).abs() <= 1.5,
+            "expected Drives bottom-anchored ({panel_bottom}px), got {drives_bottom}px"
+        );
+        assert!(window.find("sidebar-resize-workspaces-bookmarks").visible());
+        assert!(
+            window
+                .try_find("sidebar-resize-bookmarks-folders")
+                .is_none()
         );
 
         // Both remain independently scrollable.
@@ -879,6 +759,8 @@ fn overflowing_sidebar_renders_in_light_and_dark_themes(cx: &mut TestAppContext)
             assert!(window.find("sidebar-workspaces-viewport").visible());
             assert!(window.find("sidebar-bookmarks-viewport").visible());
             assert!(window.find("sidebar-folders-viewport").visible());
+            assert!(window.find("sidebar-resize-workspaces-bookmarks").visible());
+            assert!(window.find("sidebar-resize-bookmarks-folders").visible());
             assert!(window.find("sidebar-drives-section").visible());
             assert!(window.find("refresh-drives-btn").visible());
         }
@@ -1330,5 +1212,279 @@ fn drive_watcher_init_failure_falls_back_gracefully_to_manual_refresh(cx: &mut T
         window.render_frame(cx);
         assert_eq!(app.read(cx).drives.len(), 2);
         assert!(window.find(("drive-chip", 1usize)).visible());
+    });
+}
+
+#[gpui_kit::test]
+fn dragging_sidebar_section_handles_resizes_clamps_persists_and_resets_on_double_click(
+    cx: &mut TestAppContext,
+) {
+    let root = temp_fixture_dir("sb_drag_resize");
+    let bm_dirs = create_child_dirs(root.path(), "bm", 6);
+    let session = make_overflow_session(4, &bm_dirs, &bm_dirs[0], true);
+    let (app, saved_sessions, opened_files, mut vcx) =
+        open_test_app_with_session(cx, session, vec![root.path().to_path_buf()]);
+
+    // 1. Drag Workspaces | Bookmarks downward by 60px -> Workspaces grows, Bookmarks shrinks,
+    //    Folders stays unchanged, and session is persisted once on mouse up.
+    vcx.update(|window, cx| {
+        let ws_before = f32::from(
+            window
+                .find("sidebar-workspaces-section")
+                .bounds()
+                .size
+                .height,
+        );
+        let bm_before = f32::from(
+            window
+                .find("sidebar-bookmarks-section")
+                .bounds()
+                .size
+                .height,
+        );
+        let ft_before = f32::from(window.find("sidebar-folders-section").bounds().size.height);
+
+        let handle_center = window
+            .find("sidebar-resize-workspaces-bookmarks")
+            .bounds()
+            .center();
+        window.drag(
+            handle_center,
+            point(handle_center.x, handle_center.y + px(60.0)),
+            cx,
+        );
+        window.render_frame(cx);
+
+        let ws_after = f32::from(
+            window
+                .find("sidebar-workspaces-section")
+                .bounds()
+                .size
+                .height,
+        );
+        let bm_after = f32::from(
+            window
+                .find("sidebar-bookmarks-section")
+                .bounds()
+                .size
+                .height,
+        );
+        let ft_after = f32::from(window.find("sidebar-folders-section").bounds().size.height);
+
+        assert!(
+            ((ws_after - ws_before) - 60.0).abs() <= 4.0,
+            "expected Workspaces to grow by ~60px (before={ws_before}, after={ws_after})"
+        );
+        assert!(
+            ((bm_before - bm_after) - 60.0).abs() <= 4.0,
+            "expected Bookmarks to shrink by ~60px (before={bm_before}, after={bm_after})"
+        );
+        assert!(
+            (ft_after - ft_before).abs() <= 2.0,
+            "expected Folders unchanged (before={ft_before}, after={ft_after})"
+        );
+        assert_eq!(
+            saved_sessions.borrow().len(),
+            1,
+            "expected exactly one session persist on drag completion"
+        );
+        assert!(opened_files.borrow().is_empty());
+    });
+
+    // 2. Extreme downward drag on Bookmarks | Folders clamps Folders at MIN_SIDEBAR_SECTION_HEIGHT.
+    vcx.update(|window, cx| {
+        let handle_center = window
+            .find("sidebar-resize-bookmarks-folders")
+            .bounds()
+            .center();
+        window.drag(
+            handle_center,
+            point(handle_center.x, handle_center.y + px(600.0)),
+            cx,
+        );
+        window.render_frame(cx);
+
+        let ft_clamped = f32::from(window.find("sidebar-folders-section").bounds().size.height);
+        assert!(
+            ft_clamped >= MIN_SIDEBAR_SECTION_HEIGHT - 1.0,
+            "expected Folders clamped >= {MIN_SIDEBAR_SECTION_HEIGHT}px, got {ft_clamped}px"
+        );
+        assert!(window.find("sidebar-folders-header").visible());
+        assert_eq!(saved_sessions.borrow().len(), 2);
+    });
+
+    // 3. Restart restores the persisted section ratios accurately.
+    let saved_after_drag = saved_sessions
+        .borrow()
+        .last()
+        .expect("saved session after drag")
+        .clone();
+    assert_ne!(
+        saved_after_drag.sidebar.section_ratios(),
+        SidebarSectionRatios::default()
+    );
+    let expected_ratios = saved_after_drag.sidebar.section_ratios();
+
+    let (app_restarted, _saved_restarted, _opened_restarted, mut vcx_restarted) =
+        open_test_app_with_session(cx, saved_after_drag, vec![root.path().to_path_buf()]);
+    vcx_restarted.update(|window, cx| {
+        assert_eq!(
+            app_restarted.read(cx).sidebar.section_ratios(),
+            expected_ratios
+        );
+        let upper_h = f32::from(window.find("sidebar-upper-body").bounds().size.height);
+        let ws_h = f32::from(
+            window
+                .find("sidebar-workspaces-section")
+                .bounds()
+                .size
+                .height,
+        );
+        let expected_ws_h = upper_h * expected_ratios.workspaces;
+        assert!(
+            (ws_h - expected_ws_h).abs() <= 2.5,
+            "expected restored Workspaces height ~{expected_ws_h}px, got {ws_h}px"
+        );
+    });
+
+    // 4. Double-clicking a resize handle resets ratios back to default and persists.
+    vcx.update(|window, cx| {
+        window.double_click("sidebar-resize-workspaces-bookmarks", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            app.read(cx).sidebar.section_ratios(),
+            SidebarSectionRatios::default()
+        );
+        assert_eq!(saved_sessions.borrow().len(), 3);
+    });
+}
+
+#[gpui_kit::test]
+fn resizing_with_minimized_section_preserves_hidden_ratio_and_hides_unused_handles(
+    cx: &mut TestAppContext,
+) {
+    let root = temp_fixture_dir("sb_drag_hidden");
+    let bm_dirs = create_child_dirs(root.path(), "bm", 4);
+    let session = make_overflow_session(3, &bm_dirs, &bm_dirs[0], true);
+    let (app, saved_sessions, opened_files, mut vcx) =
+        open_test_app_with_session(cx, session, vec![root.path().to_path_buf()]);
+
+    vcx.update(|window, cx| {
+        // Minimize Bookmarks -> handle appears directly between Workspaces and Folders.
+        window.click("sidebar-bookmarks-minimize", cx);
+        window.render_frame(cx);
+
+        assert!(window.try_find("sidebar-resize-workspaces-bookmarks").is_none());
+        assert!(window.try_find("sidebar-resize-bookmarks-folders").is_none());
+        assert!(window.find("sidebar-resize-workspaces-folders").visible());
+
+        let bm_ratio_before = app.read(cx).sidebar.section_ratios().bookmarks;
+        let ws_before = f32::from(
+            window
+                .find("sidebar-workspaces-section")
+                .bounds()
+                .size
+                .height,
+        );
+        let handle_center = window
+            .find("sidebar-resize-workspaces-folders")
+            .bounds()
+            .center();
+        window.drag(
+            handle_center,
+            point(handle_center.x, handle_center.y + px(80.0)),
+            cx,
+        );
+        window.render_frame(cx);
+
+        let ws_after = f32::from(
+            window
+                .find("sidebar-workspaces-section")
+                .bounds()
+                .size
+                .height,
+        );
+        assert!(
+            ((ws_after - ws_before) - 80.0).abs() <= 4.0,
+            "expected Workspaces to grow by ~80px while Bookmarks is hidden (before={ws_before}, after={ws_after})"
+        );
+        assert!(
+            (app.read(cx).sidebar.section_ratios().bookmarks - bm_ratio_before).abs() < 1e-4,
+            "expected hidden Bookmarks ratio to remain untouched"
+        );
+
+        // Re-expand Bookmarks -> both standard handles return and Bookmarks restores its share.
+        window.click("rail-toggle-bookmarks", cx);
+        window.render_frame(cx);
+        assert!(window.find("sidebar-resize-workspaces-bookmarks").visible());
+        assert!(window.find("sidebar-resize-bookmarks-folders").visible());
+        assert!(window.try_find("sidebar-resize-workspaces-folders").is_none());
+
+        let upper_h = f32::from(window.find("sidebar-upper-body").bounds().size.height);
+        let bm_h = f32::from(
+            window
+                .find("sidebar-bookmarks-section")
+                .bounds()
+                .size
+                .height,
+        );
+        let expected_bm_h = upper_h * bm_ratio_before;
+        assert!(
+            (bm_h - expected_bm_h).abs() <= 2.5,
+            "expected restored Bookmarks height ~{expected_bm_h}px, got {bm_h}px"
+        );
+
+        // Minimize Workspaces and Bookmarks leaving only Folders -> zero resize handles shown.
+        window.click("sidebar-workspaces-minimize", cx);
+        window.render_frame(cx);
+        window.click("sidebar-bookmarks-minimize", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("sidebar-resize-workspaces-bookmarks").is_none());
+        assert!(window.try_find("sidebar-resize-bookmarks-folders").is_none());
+        assert!(window.try_find("sidebar-resize-workspaces-folders").is_none());
+
+        let ft_h = f32::from(window.find("sidebar-folders-section").bounds().size.height);
+        assert!(
+            (ft_h - upper_h).abs() <= 2.0,
+            "expected lone Folders section to fill upper body ({upper_h}px), got {ft_h}px"
+        );
+
+        assert!(!saved_sessions.borrow().is_empty());
+        assert!(opened_files.borrow().is_empty());
+    });
+}
+
+#[gpui_kit::test]
+fn extreme_short_window_clamps_section_min_height_without_clipping_folders(
+    cx: &mut TestAppContext,
+) {
+    let root = temp_fixture_dir("sb_tiny_win");
+    let bm_dirs = create_child_dirs(root.path(), "bm", 4);
+    let session = make_overflow_session(3, &bm_dirs, &bm_dirs[0], true);
+    let (_app, _saved, _opened, mut vcx) = open_test_app_with_session_and_size(
+        cx,
+        session,
+        vec![root.path().to_path_buf()],
+        size(px(1180.0), px(240.0)),
+    );
+
+    vcx.update(|window, cx| {
+        // Trigger a second frame so `effective_min_section_height` uses the measured tiny height.
+        window.render_frame(cx);
+        let upper_bounds = window.find("sidebar-upper-body").bounds();
+        let ft_bounds = window.find("sidebar-folders-section").bounds();
+        assert!(
+            f32::from(upper_bounds.size.height) < MIN_SIDEBAR_SECTION_HEIGHT * 3.0,
+            "test fixture should have upper body shorter than 3 * min height"
+        );
+        assert!(window.find("sidebar-workspaces-header").visible());
+        assert!(window.find("sidebar-bookmarks-header").visible());
+        assert!(window.find("sidebar-folders-header").visible());
+        assert!(
+            f32::from(ft_bounds.bottom()) <= f32::from(upper_bounds.bottom()) + 1.5,
+            "expected Folders bottom ({}) not clipped past upper body bottom ({})",
+            f32::from(ft_bounds.bottom()),
+            f32::from(upper_bounds.bottom())
+        );
     });
 }

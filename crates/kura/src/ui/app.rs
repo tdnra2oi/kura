@@ -15,22 +15,22 @@ use super::file_ops::EntryRenameEditor;
 use super::folder_tree::{FolderTreeEvent, FolderTreePanel};
 use super::icons::{IconName, ui_icon};
 use super::shortcuts::APP_KEY_CONTEXT;
-use super::sidebar::SidebarScrollHandles;
+use super::sidebar::{SidebarResizeState, SidebarScrollHandles, SidebarSectionDrag};
 use super::theme::error_banner_dismiss_button;
 use super::transient_inputs::TransientInputs;
 use gpui_kit::component::table::{TableEvent, TableState};
 use gpui_kit::component::{ActiveTheme as _, Size, Theme, ThemeMode};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    App, AppContext, Context, Entity, FocusHandle, IntoElement, MouseButton, Render, ScrollHandle,
-    Subscription, TestSupportExt as _, Window, div,
+    App, AppContext, Context, DragMoveEvent, Entity, FocusHandle, IntoElement, MouseButton, Render,
+    ScrollHandle, Subscription, TestSupportExt as _, Window, div,
 };
 use kura_core::fs::available_drives;
 use kura_core::model::{FileEntry, TabId, WorkspaceId};
 use kura_core::path::paths_equal;
 use kura_core::quick_switcher::QuickSwitcherTarget;
 use kura_core::session::{SessionData, default_initial_path, load_session, save_session};
-use kura_core::sidebar::{SidebarSection, SidebarState};
+use kura_core::sidebar::{ResizableSidebarSection, SidebarSection, SidebarState};
 use kura_core::workspace::WorkspaceManager;
 use std::path::{Path, PathBuf};
 
@@ -109,6 +109,7 @@ pub struct KuraApp {
     pub(super) inputs: TransientInputs,
     pub(super) sidebar: SidebarState,
     pub(super) sidebar_scroll: SidebarScrollHandles,
+    pub(super) sidebar_resize: SidebarResizeState,
     pub(super) tab_bar_scroll: ScrollHandle,
     pub(super) tab_view_states: TabViewStateStore,
     pub(super) file_table: Entity<TableState<FileTableDelegate>>,
@@ -616,6 +617,41 @@ impl KuraApp {
             if !self.sidebar.is_visible(SidebarSection::Workspaces) {
                 self.commit_workspace_editor_if_hidden(window, cx);
             }
+            self.persist_and_notify(cx);
+        }
+    }
+
+    pub(super) fn begin_sidebar_section_resize(
+        &mut self,
+        upper: ResizableSidebarSection,
+        lower: ResizableSidebarSection,
+        start_y: f32,
+    ) {
+        self.sidebar_resize
+            .start_drag(upper, lower, start_y, self.sidebar.section_ratios());
+    }
+
+    pub(super) fn update_sidebar_section_resize(&mut self, current_y: f32, cx: &mut Context<Self>) {
+        let Some(next) = self.sidebar_resize.update_drag(
+            current_y,
+            self.sidebar.visibility(),
+            self.sidebar.section_ratios(),
+        ) else {
+            return;
+        };
+        if self.sidebar.set_section_ratios(next) {
+            cx.notify();
+        }
+    }
+
+    pub(super) fn finish_sidebar_section_resize(&mut self, cx: &mut Context<Self>) {
+        if self.sidebar_resize.finish_drag() {
+            self.persist_and_notify(cx);
+        }
+    }
+
+    pub(super) fn reset_sidebar_section_ratios(&mut self, cx: &mut Context<Self>) {
+        if self.sidebar.reset_section_ratios() {
             self.persist_and_notify(cx);
         }
     }
@@ -1135,6 +1171,7 @@ impl KuraApp {
             inputs: TransientInputs::default(),
             sidebar,
             sidebar_scroll: SidebarScrollHandles::default(),
+            sidebar_resize: SidebarResizeState::default(),
             tab_bar_scroll: ScrollHandle::new(),
             tab_view_states: TabViewStateStore::default(),
             file_table,
@@ -1384,6 +1421,18 @@ impl KuraApp {
 
 impl Render for KuraApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.sidebar_resize.is_dragging() && !cx.has_active_drag() {
+            let app = cx.weak_entity();
+            window.defer(cx, move |_window, cx| {
+                if let Err(err) = app.update(cx, Self::finish_sidebar_section_resize) {
+                    tracing::trace!(
+                        error = %err,
+                        "KuraApp dropped before finishing cancelled sidebar section resize"
+                    );
+                }
+            });
+        }
+
         let theme = cx.theme();
         let bg = theme.background;
         let fg = theme.foreground;
@@ -1396,6 +1445,23 @@ impl Render for KuraApp {
             .text_color(fg)
             .key_context(APP_KEY_CONTEXT)
             .track_focus(&self.focus_handle)
+            .on_drag_move(cx.listener(
+                |this, ev: &DragMoveEvent<SidebarSectionDrag>, _window, cx| {
+                    this.update_sidebar_section_resize(f32::from(ev.event.position.y), cx);
+                },
+            ))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _ev, _window, cx| {
+                    this.finish_sidebar_section_resize(cx);
+                }),
+            )
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|this, _ev, _window, cx| {
+                    this.finish_sidebar_section_resize(cx);
+                }),
+            )
             .on_action(cx.listener(Self::on_action_activate_selected))
             .on_action(cx.listener(Self::on_action_create_folder))
             .on_action(cx.listener(Self::on_action_rename_selected))

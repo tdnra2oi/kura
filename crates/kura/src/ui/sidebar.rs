@@ -1,18 +1,25 @@
 use super::app::KuraApp;
 use super::icons::{IconName, ui_icon};
 use super::theme::{chip_button, ghost_action_button, section_header_icon_button, surface_colors};
+use gpui_kit::base::{ElementExt as _, InteractiveElementExt as _};
+use gpui_kit::component::resizable::resize_handle;
 use gpui_kit::component::scroll::Scrollbar;
 use gpui_kit::component::{ActiveTheme as _, Size};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, Context, Div, FontWeight, IntoElement, MouseButton, Point, ScrollHandle, Stateful,
-    TestSupportExt as _, div, px, relative,
+    AnyElement, Axis, Context, Empty, FontWeight, IntoElement, MouseButton, MouseDownEvent, Point,
+    Render, ScrollHandle, TestSupportExt as _, Window, div, px,
 };
 use kura_core::path::display_name_for_path;
-use kura_core::sidebar::SidebarSection;
+use kura_core::sidebar::{
+    ResizableSidebarSection, SidebarSection, SidebarSectionRatios, SidebarVisibility,
+};
+use std::cell::Cell;
 use std::path::Path;
+use std::rc::Rc;
 
 pub(super) const SECTION_HEADER_HEIGHT: f32 = 30.0;
+pub(super) const MIN_SIDEBAR_SECTION_HEIGHT: f32 = 68.0;
 
 /// Scroll handles for non-virtualized left-sidebar sections (`Workspaces` and `Bookmarks`).
 #[derive(Default)]
@@ -47,40 +54,131 @@ impl SidebarScrollHandles {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
-struct SidebarHeightLimits {
-    workspaces: Option<f32>,
-    bookmarks: Option<f32>,
+/// Drag payload carried by vertical resize handles between upper sidebar sections.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct SidebarSectionDrag {
+    upper: ResizableSidebarSection,
+    lower: ResizableSidebarSection,
 }
 
-pub(super) struct SectionHeaderConfig {
-    pub(super) bar_id: &'static str,
-    pub(super) heading_id: &'static str,
-    pub(super) title: &'static str,
-    pub(super) minimize_id: &'static str,
-    pub(super) minimize_aria_label: &'static str,
-    pub(super) section: SidebarSection,
-    pub(super) show_top_border: bool,
-    pub(super) extra_action: Option<AnyElement>,
+impl Render for SidebarSectionDrag {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        Empty
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+struct ActiveSidebarResize {
+    upper: ResizableSidebarSection,
+    lower: ResizableSidebarSection,
+    start_y: f32,
+    start_ratios: SidebarSectionRatios,
+    container_height: f32,
+    changed: bool,
+}
+
+/// Tracks the measured upper-sidebar container height and active boundary drag state.
+#[derive(Default)]
+pub(super) struct SidebarResizeState {
+    upper_body_height: Rc<Cell<f32>>,
+    pressed_y: Option<f32>,
+    active: Option<ActiveSidebarResize>,
+}
+
+impl SidebarResizeState {
+    pub(super) fn is_dragging(&self) -> bool {
+        self.active.is_some()
+    }
+
+    pub(super) fn record_press(&mut self, y: f32) {
+        self.pressed_y = Some(y);
+    }
+
+    pub(super) fn start_drag(
+        &mut self,
+        upper: ResizableSidebarSection,
+        lower: ResizableSidebarSection,
+        fallback_y: f32,
+        start_ratios: SidebarSectionRatios,
+    ) {
+        let start_y = self.pressed_y.take().unwrap_or(fallback_y);
+        let container_height = self.upper_body_height.get();
+        if !container_height.is_finite() || container_height <= 0.0 {
+            self.active = None;
+            return;
+        }
+        self.active = Some(ActiveSidebarResize {
+            upper,
+            lower,
+            start_y,
+            start_ratios,
+            container_height,
+            changed: false,
+        });
+    }
+
+    pub(super) fn update_drag(
+        &mut self,
+        current_y: f32,
+        visibility: SidebarVisibility,
+        current_ratios: SidebarSectionRatios,
+    ) -> Option<SidebarSectionRatios> {
+        let active = self.active.as_mut()?;
+        let delta_y = current_y - active.start_y;
+        let next = active.start_ratios.resize_pair(
+            active.upper,
+            active.lower,
+            visibility,
+            delta_y,
+            active.container_height,
+            MIN_SIDEBAR_SECTION_HEIGHT,
+        );
+        if next == current_ratios {
+            return None;
+        }
+        active.changed = true;
+        Some(next)
+    }
+
+    pub(super) fn finish_drag(&mut self) -> bool {
+        self.pressed_y = None;
+        self.active.take().is_some_and(|active| active.changed)
+    }
+
+    fn effective_min_section_height(&self, visible_count: usize) -> f32 {
+        let container_height = self.upper_body_height.get();
+        if visible_count == 0 || !container_height.is_finite() || container_height <= 0.0 {
+            return MIN_SIDEBAR_SECTION_HEIGHT;
+        }
+        MIN_SIDEBAR_SECTION_HEIGHT.min(container_height / visible_count as f32)
+    }
+
+    fn upper_body_height_cell(&self) -> Rc<Cell<f32>> {
+        Rc::clone(&self.upper_body_height)
+    }
+}
+
+struct SectionHeaderConfig {
+    bar_id: &'static str,
+    heading_id: &'static str,
+    title: &'static str,
+    minimize_id: &'static str,
+    minimize_aria_label: &'static str,
+    section: SidebarSection,
+    show_top_border: bool,
+    extra_action: Option<AnyElement>,
 }
 
 impl KuraApp {
     pub(super) fn render_sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let show_workspaces = self.sidebar.is_visible(SidebarSection::Workspaces);
-        let show_bookmarks = self.sidebar.is_visible(SidebarSection::Bookmarks);
-        let show_folders = self.sidebar.is_visible(SidebarSection::Folders);
         let show_drives = self.sidebar.is_visible(SidebarSection::Drives);
-
-        let bookmark_items: Vec<AnyElement> = if show_bookmarks {
-            self.workspaces()
-                .bookmarks()
-                .iter()
-                .enumerate()
-                .map(|(ix, path)| Self::render_sidebar_bookmark(ix, path, cx))
-                .collect()
-        } else {
-            Vec::new()
-        };
+        let visible_sections: Vec<ResizableSidebarSection> = ResizableSidebarSection::ALL
+            .into_iter()
+            .filter(|section| self.sidebar.is_visible(section.as_sidebar_section()))
+            .collect();
+        let visibility = self.sidebar.visibility();
+        let ratios = self.sidebar.section_ratios();
+        let upper_body_height = self.sidebar_resize.upper_body_height_cell();
 
         let drive_chips: Vec<AnyElement> = if show_drives {
             self.drives
@@ -103,28 +201,28 @@ impl KuraApp {
             Vec::new()
         };
 
+        let min_section_height = self
+            .sidebar_resize
+            .effective_min_section_height(visible_sections.len());
+        let upper_section_slots: Vec<AnyElement> = visible_sections
+            .iter()
+            .copied()
+            .enumerate()
+            .map(|(ix, section)| {
+                let upper_sibling = ix.checked_sub(1).map(|prev| visible_sections[prev]);
+                self.render_resizable_sidebar_slot(
+                    section,
+                    upper_sibling,
+                    ratios.visible_share(section, visibility),
+                    min_section_height,
+                    cx,
+                )
+            })
+            .collect();
+
         let theme = cx.theme();
         let sidebar_bg = surface_colors(cx).sidebar;
         let sidebar_border = theme.sidebar_border;
-        let muted_fg = theme.muted_foreground;
-        let limits = sidebar_height_limits(show_workspaces, show_bookmarks, show_folders);
-
-        let bookmark_body_items = if bookmark_items.is_empty() {
-            vec![
-                div()
-                    .id("bookmarks-empty")
-                    .test_support()
-                    .flex_shrink_0()
-                    .px_2()
-                    .py_1()
-                    .text_xs()
-                    .text_color(muted_fg)
-                    .child("No bookmarks yet")
-                    .into_any_element(),
-            ]
-        } else {
-            bookmark_items
-        };
 
         div()
             .id("sidebar-panel")
@@ -148,72 +246,10 @@ impl KuraApp {
                     .overflow_hidden()
                     .flex()
                     .flex_col()
-                    .when(show_workspaces, |d| {
-                        d.child(self.render_workspaces_section(limits.workspaces, cx))
+                    .on_prepaint(move |bounds, _window, _cx| {
+                        upper_body_height.set(f32::from(bounds.size.height));
                     })
-                    .when(show_bookmarks, |d| {
-                        d.child(
-                            apply_sidebar_section_height(
-                                div().id("sidebar-bookmarks-section"),
-                                limits.bookmarks,
-                            )
-                            .test_support()
-                            .child(Self::render_section_header(
-                                SectionHeaderConfig {
-                                    bar_id: "sidebar-bookmarks-header",
-                                    heading_id: "sidebar-bookmarks-heading",
-                                    title: "Bookmarks",
-                                    minimize_id: "sidebar-bookmarks-minimize",
-                                    minimize_aria_label: "Minimize Bookmarks",
-                                    section: SidebarSection::Bookmarks,
-                                    show_top_border: show_workspaces,
-                                    extra_action: None,
-                                },
-                                cx,
-                            ))
-                            .child(render_scrollable_section_body(
-                                "sidebar-bookmarks-viewport",
-                                "sidebar-bookmarks-list",
-                                "sidebar-bookmarks-scrollbar",
-                                self.sidebar_scroll.bookmarks(),
-                                bookmark_body_items,
-                            )),
-                        )
-                    })
-                    .when(show_folders, |d| {
-                        d.child(
-                            div()
-                                .id("sidebar-folders-section")
-                                .test_support()
-                                .flex_1()
-                                .min_h_0()
-                                .overflow_hidden()
-                                .flex()
-                                .flex_col()
-                                .child(Self::render_section_header(
-                                    SectionHeaderConfig {
-                                        bar_id: "sidebar-folders-header",
-                                        heading_id: "sidebar-folders-heading",
-                                        title: "Folders",
-                                        minimize_id: "sidebar-folders-minimize",
-                                        minimize_aria_label: "Minimize Folders",
-                                        section: SidebarSection::Folders,
-                                        show_top_border: show_workspaces || show_bookmarks,
-                                        extra_action: None,
-                                    },
-                                    cx,
-                                ))
-                                .child(
-                                    div()
-                                        .id("sidebar-folders-viewport")
-                                        .test_support()
-                                        .flex_1()
-                                        .min_h_0()
-                                        .overflow_hidden()
-                                        .child(self.folder_tree.clone()),
-                                ),
-                        )
-                    }),
+                    .children(upper_section_slots),
             )
             // Drives quick-jump footer
             .when(show_drives, |d| {
@@ -259,10 +295,197 @@ impl KuraApp {
             })
     }
 
-    pub(super) fn render_section_header(
-        config: SectionHeaderConfig,
+    fn render_resizable_sidebar_slot(
+        &self,
+        section: ResizableSidebarSection,
+        upper_sibling: Option<ResizableSidebarSection>,
+        weight: f32,
+        min_section_height: f32,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let content = match section {
+            ResizableSidebarSection::Workspaces => self.render_workspaces_panel(cx),
+            ResizableSidebarSection::Bookmarks => self.render_bookmarks_panel(cx),
+            ResizableSidebarSection::Folders => self.render_folders_panel(cx),
+        };
+
+        let mut slot = div()
+            .id(section_slot_id(section))
+            .relative()
+            .flex_basis(px(0.0))
+            .flex_shrink_1()
+            .min_h(px(min_section_height))
+            .flex()
+            .flex_col()
+            .child(content)
+            .when_some(upper_sibling, |d, upper| {
+                d.child(Self::render_section_resize_handle(upper, section, cx))
+            });
+        slot.style().flex_grow = Some(weight);
+        slot.into_any_element()
+    }
+
+    fn render_workspaces_panel(&self, cx: &mut Context<Self>) -> AnyElement {
+        let new_workspace_btn = Self::render_new_workspace_button(cx);
+        let workspace_items = self.render_workspace_items(cx);
+
+        div()
+            .id("sidebar-workspaces-section")
+            .test_support()
+            .size_full()
+            .min_h_0()
+            .overflow_hidden()
+            .flex()
+            .flex_col()
+            .child(Self::render_section_header(
+                SectionHeaderConfig {
+                    bar_id: "sidebar-workspaces-header",
+                    heading_id: "sidebar-workspaces-heading",
+                    title: "Workspaces",
+                    minimize_id: "sidebar-workspaces-minimize",
+                    minimize_aria_label: "Minimize Workspaces",
+                    section: SidebarSection::Workspaces,
+                    show_top_border: false,
+                    extra_action: Some(new_workspace_btn),
+                },
+                cx,
+            ))
+            .child(render_scrollable_section_body(
+                "sidebar-workspaces-viewport",
+                "sidebar-workspaces-list",
+                "sidebar-workspaces-scrollbar",
+                self.sidebar_scroll.workspaces(),
+                workspace_items,
+            ))
+            .into_any_element()
+    }
+
+    fn render_bookmarks_panel(&self, cx: &mut Context<Self>) -> AnyElement {
+        let bookmark_items: Vec<AnyElement> = self
+            .workspaces()
+            .bookmarks()
+            .iter()
+            .enumerate()
+            .map(|(ix, path)| Self::render_sidebar_bookmark(ix, path, cx))
+            .collect();
+        let muted_fg = cx.theme().muted_foreground;
+        let bookmark_body_items = if bookmark_items.is_empty() {
+            vec![
+                div()
+                    .id("bookmarks-empty")
+                    .test_support()
+                    .flex_shrink_0()
+                    .px_2()
+                    .py_1()
+                    .text_xs()
+                    .text_color(muted_fg)
+                    .child("No bookmarks yet")
+                    .into_any_element(),
+            ]
+        } else {
+            bookmark_items
+        };
+
+        div()
+            .id("sidebar-bookmarks-section")
+            .test_support()
+            .size_full()
+            .min_h_0()
+            .overflow_hidden()
+            .flex()
+            .flex_col()
+            .child(Self::render_section_header(
+                SectionHeaderConfig {
+                    bar_id: "sidebar-bookmarks-header",
+                    heading_id: "sidebar-bookmarks-heading",
+                    title: "Bookmarks",
+                    minimize_id: "sidebar-bookmarks-minimize",
+                    minimize_aria_label: "Minimize Bookmarks",
+                    section: SidebarSection::Bookmarks,
+                    show_top_border: false,
+                    extra_action: None,
+                },
+                cx,
+            ))
+            .child(render_scrollable_section_body(
+                "sidebar-bookmarks-viewport",
+                "sidebar-bookmarks-list",
+                "sidebar-bookmarks-scrollbar",
+                self.sidebar_scroll.bookmarks(),
+                bookmark_body_items,
+            ))
+            .into_any_element()
+    }
+
+    fn render_folders_panel(&self, cx: &mut Context<Self>) -> AnyElement {
+        div()
+            .id("sidebar-folders-section")
+            .test_support()
+            .size_full()
+            .min_h_0()
+            .overflow_hidden()
+            .flex()
+            .flex_col()
+            .child(Self::render_section_header(
+                SectionHeaderConfig {
+                    bar_id: "sidebar-folders-header",
+                    heading_id: "sidebar-folders-heading",
+                    title: "Folders",
+                    minimize_id: "sidebar-folders-minimize",
+                    minimize_aria_label: "Minimize Folders",
+                    section: SidebarSection::Folders,
+                    show_top_border: false,
+                    extra_action: None,
+                },
+                cx,
+            ))
+            .child(
+                div()
+                    .id("sidebar-folders-viewport")
+                    .test_support()
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_hidden()
+                    .child(self.folder_tree.clone()),
+            )
+            .into_any_element()
+    }
+
+    fn render_section_resize_handle(
+        upper: ResizableSidebarSection,
+        lower: ResizableSidebarSection,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let app = cx.weak_entity();
+        resize_handle(section_resize_handle_id(upper, lower), Axis::Vertical)
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, ev: &MouseDownEvent, _window, _cx| {
+                    this.sidebar_resize.record_press(f32::from(ev.position.y));
+                }),
+            )
+            .on_double_click(cx.listener(|this, _ev, _window, cx| {
+                this.reset_sidebar_section_ratios(cx);
+            }))
+            .on_drag(
+                SidebarSectionDrag { upper, lower },
+                move |drag, _position, window, cx| {
+                    let start_y = f32::from(window.mouse_position().y);
+                    if let Err(err) = app.update(cx, |this, _cx| {
+                        this.begin_sidebar_section_resize(drag.upper, drag.lower, start_y);
+                    }) {
+                        tracing::trace!(
+                            error = %err,
+                            "KuraApp dropped before starting sidebar section resize"
+                        );
+                    }
+                    cx.new(|_| *drag)
+                },
+            )
+            .into_any_element()
+    }
+
+    fn render_section_header(config: SectionHeaderConfig, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
         let header_bg = surface_colors(cx).sidebar_section_header;
         let border_color = theme.sidebar_border;
@@ -390,23 +613,11 @@ impl KuraApp {
     }
 }
 
-/// Applies content-hugging vertical sizing and an optional proportional ceiling to a sidebar section.
-pub(super) fn apply_sidebar_section_height(
-    el: Stateful<Div>,
-    max_height_ratio: Option<f32>,
-) -> Stateful<Div> {
-    let base = el.min_h_0().overflow_hidden().flex().flex_col();
-    match max_height_ratio {
-        Some(ratio) => base.flex_shrink_0().max_h(relative(ratio)),
-        None => base.flex_initial(),
-    }
-}
-
 /// Renders an independently vertically scrollable sidebar list with an explicit scrollbar ID.
 ///
 /// Using `Scrollbar::vertical` with an explicit ID avoids element ID collisions caused by
 /// `ScrollableElement::vertical_scrollbar`, which derives IDs from `Location::caller()`.
-pub(super) fn render_scrollable_section_body(
+fn render_scrollable_section_body(
     viewport_id: &'static str,
     list_id: &'static str,
     scrollbar_id: &'static str,
@@ -417,7 +628,7 @@ pub(super) fn render_scrollable_section_body(
         .id(viewport_id)
         .test_support()
         .relative()
-        .flex_initial()
+        .flex_1()
         .min_h_0()
         .overflow_hidden()
         .flex()
@@ -426,7 +637,7 @@ pub(super) fn render_scrollable_section_body(
             div()
                 .id(list_id)
                 .test_support()
-                .flex_initial()
+                .flex_1()
                 .min_h_0()
                 .overflow_y_scroll()
                 .restrict_scroll_to_axis()
@@ -451,31 +662,26 @@ pub(super) fn render_scrollable_section_body(
         .into_any_element()
 }
 
-fn sidebar_height_limits(
-    show_workspaces: bool,
-    show_bookmarks: bool,
-    show_folders: bool,
-) -> SidebarHeightLimits {
-    match (show_workspaces, show_bookmarks, show_folders) {
-        // Reserve at least 45% of the upper body for Folders when all three sections are visible.
-        (true, true, true) => SidebarHeightLimits {
-            workspaces: Some(0.25),
-            bookmarks: Some(0.30),
-        },
-        // Cap Workspaces at 35% when Folders is visible without Bookmarks, or when Folders is
-        // minimized so an overflowing Bookmarks list cannot squish Workspaces.
-        (true, false, true) | (true, true, false) => SidebarHeightLimits {
-            workspaces: Some(0.35),
-            bookmarks: None,
-        },
-        (false, true, true) => SidebarHeightLimits {
-            workspaces: None,
-            bookmarks: Some(0.40),
-        },
-        _ => SidebarHeightLimits {
-            workspaces: None,
-            bookmarks: None,
-        },
+const fn section_slot_id(section: ResizableSidebarSection) -> &'static str {
+    match section {
+        ResizableSidebarSection::Workspaces => "sidebar-workspaces-slot",
+        ResizableSidebarSection::Bookmarks => "sidebar-bookmarks-slot",
+        ResizableSidebarSection::Folders => "sidebar-folders-slot",
+    }
+}
+
+const fn section_resize_handle_id(
+    upper: ResizableSidebarSection,
+    lower: ResizableSidebarSection,
+) -> &'static str {
+    match (upper, lower) {
+        (ResizableSidebarSection::Workspaces, ResizableSidebarSection::Bookmarks) => {
+            "sidebar-resize-workspaces-bookmarks"
+        }
+        (ResizableSidebarSection::Bookmarks, ResizableSidebarSection::Folders) => {
+            "sidebar-resize-bookmarks-folders"
+        }
+        _ => "sidebar-resize-workspaces-folders",
     }
 }
 

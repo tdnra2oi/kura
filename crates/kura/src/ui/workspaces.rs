@@ -1,8 +1,5 @@
 use super::app::KuraApp;
 use super::icons::{IconName, ui_icon};
-use super::sidebar::{
-    SectionHeaderConfig, apply_sidebar_section_height, render_scrollable_section_body,
-};
 use super::theme::{ghost_action_button, section_header_icon_button};
 use super::transient_inputs::{FocusPolicy, InlineEditorKind};
 use gpui_kit::component::input::{Escape, Input, InputEvent, InputState};
@@ -13,7 +10,6 @@ use gpui_kit::{
     TestSupportExt as _, Window, div,
 };
 use kura_core::model::WorkspaceId;
-use kura_core::sidebar::SidebarSection;
 use kura_core::workspace::Workspace;
 
 /// Holds the transient single-line input state for inline workspace renaming.
@@ -53,53 +49,25 @@ impl WorkspaceNameEditor {
 }
 
 impl KuraApp {
-    pub(super) fn render_workspaces_section(
-        &self,
-        max_height_ratio: Option<f32>,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let can_delete = self.workspaces().workspace_count() > 1;
-        let active_id = self.workspaces().active_workspace_id();
-
-        let new_workspace_btn = section_header_icon_button("new-workspace-btn", cx)
+    pub(super) fn render_new_workspace_button(cx: &mut Context<Self>) -> AnyElement {
+        section_header_icon_button("new-workspace-btn", cx)
             .aria_label("New workspace")
             .test_support()
             .on_click(cx.listener(|this, _ev, window, cx| {
                 this.create_new_workspace(window, cx);
             }))
             .child(ui_icon(IconName::Plus, Size::Small))
-            .into_any_element();
+            .into_any_element()
+    }
 
-        let workspace_items: Vec<AnyElement> = self
-            .workspaces()
+    pub(super) fn render_workspace_items(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let can_delete = self.workspaces().workspace_count() > 1;
+        let active_id = self.workspaces().active_workspace_id();
+        self.workspaces()
             .workspaces()
             .iter()
             .map(|ws| self.render_workspace_row(ws, ws.id() == active_id, can_delete, cx))
-            .collect();
-
-        apply_sidebar_section_height(div().id("sidebar-workspaces-section"), max_height_ratio)
-            .test_support()
-            .child(Self::render_section_header(
-                SectionHeaderConfig {
-                    bar_id: "sidebar-workspaces-header",
-                    heading_id: "sidebar-workspaces-heading",
-                    title: "Workspaces",
-                    minimize_id: "sidebar-workspaces-minimize",
-                    minimize_aria_label: "Minimize Workspaces",
-                    section: SidebarSection::Workspaces,
-                    show_top_border: false,
-                    extra_action: Some(new_workspace_btn),
-                },
-                cx,
-            ))
-            .child(render_scrollable_section_body(
-                "sidebar-workspaces-viewport",
-                "sidebar-workspaces-list",
-                "sidebar-workspaces-scrollbar",
-                self.sidebar_scroll.workspaces(),
-                workspace_items,
-            ))
-            .into_any_element()
+            .collect()
     }
 
     pub(super) fn start_workspace_rename(
