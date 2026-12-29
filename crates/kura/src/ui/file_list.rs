@@ -389,7 +389,6 @@ impl TableDelegate for FileTableDelegate {
                         .test_support()
                         .w_full()
                         .h(rems(1.5))
-                        .px_1p5()
                         .rounded_sm()
                         .bg(input_bg)
                         .border_1()
@@ -432,6 +431,7 @@ impl TableDelegate for FileTableDelegate {
                                 .id("entry-rename-input")
                                 .appearance(false)
                                 .small()
+                                .px_1()
                                 .w_full()
                                 .aria_label("Rename item"),
                         )
