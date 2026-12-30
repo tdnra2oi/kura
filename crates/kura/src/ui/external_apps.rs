@@ -269,6 +269,67 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn right_click_on_unselected_row_updates_selection_and_targets_clicked_row(
+        cx: &mut TestAppContext,
+    ) {
+        let dir = temp_fixture_dir("ext_right_click_select");
+        let alpha = dir.path().join("alpha.txt");
+        let beta = dir.path().join("beta.txt");
+        let gamma = dir.path().join("gamma.txt");
+        fs::write(&alpha, "a").expect("write alpha");
+        fs::write(&beta, "b").expect("write beta");
+        fs::write(&gamma, "c").expect("write gamma");
+
+        let (app, opened_files, launched, mut vcx) =
+            open_test_app_with_external_apps(cx, &[dir.path()], |_, _| Ok(()));
+
+        let (row0_center, row1_center, row2_center) = vcx.update(|window, _cx| {
+            let r0 = window.find(("file-row", 0usize));
+            let r1 = window.find(("file-row", 1usize));
+            let r2 = window.find(("file-row", 2usize));
+            assert!(r0.visible() && r1.visible() && r2.visible());
+            (
+                r0.bounds().center(),
+                r1.bounds().center(),
+                r2.bounds().center(),
+            )
+        });
+
+        // Case 1: No row selected yet -> right-clicking row 2 selects row 2 and opens gamma.txt.
+        vcx.update(|_window, cx| {
+            assert_eq!(app.read(cx).file_table.read(cx).selected_row(), None);
+        });
+        right_click_point(&mut vcx, row2_center);
+        vcx.update(|_window, cx| {
+            assert_eq!(app.read(cx).file_table.read(cx).selected_row(), Some(2));
+        });
+        click_popup_menu_item(&mut vcx, "Open in Zed (Alt+Shift+Z)");
+
+        // Case 2: Left-click row 0, then right-click row 1 without left-clicking it ->
+        // selection must move to row 1 and open beta.txt (not alpha.txt).
+        vcx.update(|window, cx| {
+            window.pointer_down(row0_center, MouseButton::Left, cx);
+            window.pointer_up(row0_center, MouseButton::Left, cx);
+            window.render_frame(cx);
+            assert_eq!(app.read(cx).file_table.read(cx).selected_row(), Some(0));
+        });
+
+        right_click_point(&mut vcx, row1_center);
+        vcx.update(|_window, cx| {
+            assert_eq!(app.read(cx).file_table.read(cx).selected_row(), Some(1));
+        });
+        click_popup_menu_item(&mut vcx, "Open in Zed (Alt+Shift+Z)");
+
+        let recorded = launched.borrow();
+        assert_eq!(recorded.len(), 2);
+        assert_eq!(recorded[0].0, ExternalApp::Zed);
+        assert!(paths_equal(recorded[0].1.path(), &gamma));
+        assert_eq!(recorded[1].0, ExternalApp::Zed);
+        assert!(paths_equal(recorded[1].1.path(), &beta));
+        assert!(opened_files.borrow().is_empty());
+    }
+
+    #[gpui_kit::test]
     fn folder_row_context_menu_supports_open_new_tab_and_external_apps(cx: &mut TestAppContext) {
         let dir = temp_fixture_dir("ext_folder_menu");
         let subdir = dir.path().join("alpha");
