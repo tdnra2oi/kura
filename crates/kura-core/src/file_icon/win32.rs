@@ -14,7 +14,7 @@ use windows_sys::Win32::System::Com::{
     COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx, CoUninitialize,
 };
 use windows_sys::Win32::UI::Shell::{
-    SHFILEINFOW, SHGFI_ICON, SHGFI_LARGEICON, SHGFI_USEFILEATTRIBUTES, SHGetFileInfoW,
+    SHFILEINFOW, SHGFI_ICON, SHGFI_SMALLICON, SHGFI_USEFILEATTRIBUTES, SHGetFileInfoW,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{DestroyIcon, GetIconInfo, HICON, ICONINFO};
 
@@ -170,18 +170,18 @@ fn fetch_hicon(request: &IconRequest) -> Option<OwnedHicon> {
             (
                 to_wide_null(OsStr::new(&synthetic)),
                 FILE_ATTRIBUTE_NORMAL,
-                SHGFI_ICON | SHGFI_LARGEICON | SHGFI_USEFILEATTRIBUTES,
+                SHGFI_ICON | SHGFI_SMALLICON | SHGFI_USEFILEATTRIBUTES,
             )
         }
         IconCacheKey::NoExtension => (
             to_wide_null(OsStr::new("file")),
             FILE_ATTRIBUTE_NORMAL,
-            SHGFI_ICON | SHGFI_LARGEICON | SHGFI_USEFILEATTRIBUTES,
+            SHGFI_ICON | SHGFI_SMALLICON | SHGFI_USEFILEATTRIBUTES,
         ),
         IconCacheKey::Path(_) => (
             to_wide_null(request.path.as_os_str()),
             0,
-            SHGFI_ICON | SHGFI_LARGEICON,
+            SHGFI_ICON | SHGFI_SMALLICON,
         ),
     };
 

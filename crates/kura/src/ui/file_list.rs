@@ -398,6 +398,8 @@ impl TableDelegate for FileTableDelegate {
         let fg = theme.foreground;
         let muted_fg = theme.muted_foreground;
         let dir_fg = theme.blue;
+        let dir_badge_bg = theme.blue.opacity(0.10);
+        let file_badge_bg = theme.secondary.opacity(0.60);
         let is_cut = self
             .app
             .as_ref()
@@ -409,7 +411,9 @@ impl TableDelegate for FileTableDelegate {
                 let icon_element = if entry.is_dir {
                     div()
                         .id(("file-row-icon-folder", row_ix))
-                        .size_4()
+                        .size(px(22.0))
+                        .rounded_sm()
+                        .bg(dir_badge_bg)
                         .flex()
                         .items_center()
                         .justify_center()
@@ -421,17 +425,26 @@ impl TableDelegate for FileTableDelegate {
                     if let Some(native_icon) = self.file_icons.icon_for_file(&entry_path, cx) {
                         div()
                             .id(("file-row-icon-native", row_ix))
-                            .size_4()
+                            .size(px(22.0))
+                            .rounded_sm()
+                            .bg(file_badge_bg)
                             .flex()
                             .items_center()
                             .justify_center()
                             .test_support()
-                            .child(img(native_icon).size_4().object_fit(ObjectFit::Contain))
+                            .child(
+                                img(native_icon)
+                                    .size_4()
+                                    .object_fit(ObjectFit::Contain)
+                                    .opacity(0.90),
+                            )
                             .into_any_element()
                     } else {
                         div()
                             .id(("file-row-icon-fallback", row_ix))
-                            .size_4()
+                            .size(px(22.0))
+                            .rounded_sm()
+                            .bg(file_badge_bg)
                             .flex()
                             .items_center()
                             .justify_center()

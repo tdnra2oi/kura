@@ -263,10 +263,32 @@ impl FileIconStore {
     }
 }
 
+/// Saturation retention percentage applied to Windows Shell icons so vivid system colors
+/// harmonize with Kura's muted UI palette while preserving color-coded file recognition.
+const ICON_SATURATION_PERCENT: u32 = 72;
+
 fn bitmap_to_render_image(bitmap: ShellIconBitmap) -> Option<Arc<RenderImage>> {
-    let (width, height, bgra) = bitmap.into_parts();
+    let (width, height, mut bgra) = bitmap.into_parts();
+    soften_icon_saturation(&mut bgra, ICON_SATURATION_PERCENT);
     let buffer = RgbaImage::from_raw(width, height, bgra)?;
     Some(Arc::new(RenderImage::new(vec![Frame::new(buffer)])))
+}
+
+fn soften_icon_saturation(bgra: &mut [u8], saturation_percent: u32) {
+    let sat = saturation_percent.min(100);
+    let inv = 100 - sat;
+    for px in bgra.as_chunks_mut::<4>().0 {
+        if px[3] == 0 {
+            continue;
+        }
+        let b = u32::from(px[0]);
+        let g = u32::from(px[1]);
+        let r = u32::from(px[2]);
+        let luma = (2126 * r + 7152 * g + 722 * b + 5000) / 10_000;
+        px[0] = ((b * sat + luma * inv + 50) / 100).min(255) as u8;
+        px[1] = ((g * sat + luma * inv + 50) / 100).min(255) as u8;
+        px[2] = ((r * sat + luma * inv + 50) / 100).min(255) as u8;
+    }
 }
 
 #[cfg(test)]
@@ -278,6 +300,18 @@ mod tests {
 
     fn sample_bitmap() -> ShellIconBitmap {
         ShellIconBitmap::new(2, 2, vec![255; 16]).expect("valid 2x2 bitmap")
+    }
+
+    #[test]
+    fn soften_icon_saturation_reduces_chroma_and_skips_transparent_pixels() {
+        let mut bgra = vec![0, 0, 255, 255, 0, 0, 255, 0];
+        super::soften_icon_saturation(&mut bgra, 50);
+        // Opaque pure red (B=0, G=0, R=255) moves halfway toward Rec.709 luma (~54).
+        assert!(bgra[2] < 200 && bgra[2] > 120);
+        assert!(bgra[0] > 15 && bgra[1] > 15);
+        assert_eq!(bgra[3], 255);
+        // Fully transparent pixel stays untouched.
+        assert_eq!(&bgra[4..8], &[0, 0, 255, 0]);
     }
 
     #[test]
