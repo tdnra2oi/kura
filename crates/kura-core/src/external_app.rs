@@ -125,17 +125,56 @@ pub struct TerminalLaunchSpec {
     pub kind: TerminalKind,
 }
 
+/// Classification of a Zed executable for CLI flag support.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ZedBinaryKind {
+    Cli,
+    Gui,
+}
+
+/// Zed binary and CLI capability in launch preference order.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ZedLaunchSpec {
+    pub program: PathBuf,
+    pub kind: ZedBinaryKind,
+}
+
 /// Returns Zed executable candidates in launch preference order:
-/// `zed.exe` via OS `PATH` first, then standard Windows installer locations.
-pub fn zed_candidate_executables(local_app_data: Option<&Path>) -> Vec<PathBuf> {
-    let mut candidates = vec![PathBuf::from("zed.exe")];
+/// `zed.exe` via OS `PATH` first, then standard Windows installer locations
+/// (CLI shims before the GUI binary so folder opens can pass `-n`).
+pub fn zed_candidate_specs(local_app_data: Option<&Path>) -> Vec<ZedLaunchSpec> {
+    let mut candidates = vec![ZedLaunchSpec {
+        program: PathBuf::from("zed.exe"),
+        kind: ZedBinaryKind::Cli,
+    }];
     if let Some(local_data) = local_app_data {
         let zed_dir = local_data.join("Programs").join("Zed");
-        candidates.push(zed_dir.join("bin").join("zed.exe"));
-        candidates.push(zed_dir.join("Zed.exe"));
-        candidates.push(zed_dir.join("cli.exe"));
+        candidates.push(ZedLaunchSpec {
+            program: zed_dir.join("bin").join("zed.exe"),
+            kind: ZedBinaryKind::Cli,
+        });
+        candidates.push(ZedLaunchSpec {
+            program: zed_dir.join("cli.exe"),
+            kind: ZedBinaryKind::Cli,
+        });
+        candidates.push(ZedLaunchSpec {
+            program: zed_dir.join("Zed.exe"),
+            kind: ZedBinaryKind::Gui,
+        });
     }
     candidates
+}
+
+/// Builds command-line arguments for launching Zed.
+///
+/// Folders pass `-n` (`--new`) to CLI binaries so opening a folder while Zed is already
+/// running creates a new workspace window, while files open in the existing Zed window.
+pub fn build_zed_args(kind: ZedBinaryKind, target: &ExternalAppTarget) -> Vec<OsString> {
+    if kind == ZedBinaryKind::Cli && target.is_dir {
+        vec![OsString::from("-n"), target.path.as_os_str().to_os_string()]
+    } else {
+        vec![target.path.as_os_str().to_os_string()]
+    }
 }
 
 /// Returns terminal executables in launch preference order (`wt.exe` → `pwsh.exe` →
@@ -186,9 +225,9 @@ pub fn launch_external_app(
 
 fn launch_zed(target: &ExternalAppTarget) -> Result<(), ExternalAppError> {
     let local_app_data = dirs::data_local_dir();
-    for executable in zed_candidate_executables(local_app_data.as_deref()) {
-        let mut command = Command::new(&executable);
-        command.arg(&target.path);
+    for spec in zed_candidate_specs(local_app_data.as_deref()) {
+        let mut command = Command::new(&spec.program);
+        command.args(build_zed_args(spec.kind, target));
         #[cfg(windows)]
         command.creation_flags(CREATE_NO_WINDOW);
 
@@ -288,24 +327,58 @@ mod tests {
     #[test]
     fn zed_candidates_try_path_first_then_local_app_data_locations() {
         let local_data = Path::new("user/local");
-        let candidates = zed_candidate_executables(Some(local_data));
+        let candidates = zed_candidate_specs(Some(local_data));
         assert_eq!(
             candidates,
             vec![
-                PathBuf::from("zed.exe"),
-                local_data
-                    .join("Programs")
-                    .join("Zed")
-                    .join("bin")
-                    .join("zed.exe"),
-                local_data.join("Programs").join("Zed").join("Zed.exe"),
-                local_data.join("Programs").join("Zed").join("cli.exe"),
+                ZedLaunchSpec {
+                    program: PathBuf::from("zed.exe"),
+                    kind: ZedBinaryKind::Cli,
+                },
+                ZedLaunchSpec {
+                    program: local_data
+                        .join("Programs")
+                        .join("Zed")
+                        .join("bin")
+                        .join("zed.exe"),
+                    kind: ZedBinaryKind::Cli,
+                },
+                ZedLaunchSpec {
+                    program: local_data.join("Programs").join("Zed").join("cli.exe"),
+                    kind: ZedBinaryKind::Cli,
+                },
+                ZedLaunchSpec {
+                    program: local_data.join("Programs").join("Zed").join("Zed.exe"),
+                    kind: ZedBinaryKind::Gui,
+                },
             ]
         );
 
         assert_eq!(
-            zed_candidate_executables(None),
-            vec![PathBuf::from("zed.exe")]
+            zed_candidate_specs(None),
+            vec![ZedLaunchSpec {
+                program: PathBuf::from("zed.exe"),
+                kind: ZedBinaryKind::Cli,
+            }]
+        );
+    }
+
+    #[test]
+    fn build_zed_args_passes_new_window_flag_only_for_cli_directories() {
+        let dir_target = ExternalAppTarget::directory(PathBuf::from("workspace/project"));
+        let file_target = ExternalAppTarget::file(PathBuf::from("workspace/project/main.rs"));
+
+        assert_eq!(
+            build_zed_args(ZedBinaryKind::Cli, &dir_target),
+            vec![OsString::from("-n"), OsString::from("workspace/project")]
+        );
+        assert_eq!(
+            build_zed_args(ZedBinaryKind::Cli, &file_target),
+            vec![OsString::from("workspace/project/main.rs")]
+        );
+        assert_eq!(
+            build_zed_args(ZedBinaryKind::Gui, &dir_target),
+            vec![OsString::from("workspace/project")]
         );
     }
 
