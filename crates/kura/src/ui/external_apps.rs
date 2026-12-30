@@ -501,6 +501,44 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn spawn_failure_shows_error_banner_and_recovers_on_success(cx: &mut TestAppContext) {
+        let dir = temp_fixture_dir("ext_spawn_failure");
+
+        let (app, opened_files, launched, mut vcx) =
+            open_test_app_with_external_apps(cx, &[dir.path()], |ext_app, _| {
+                if ext_app == ExternalApp::Terminal {
+                    Err(ExternalAppError::SpawnFailed {
+                        app: ExternalApp::Terminal,
+                        message: "access denied".to_string(),
+                    })
+                } else {
+                    Ok(())
+                }
+            });
+
+        vcx.simulate_keystrokes("alt-shift-t");
+        flush_async(&mut vcx);
+
+        vcx.update(|window, cx| {
+            assert!(window.find("app-error-banner").visible());
+            assert_eq!(
+                app.read(cx).error_banner(),
+                Some("Failed to launch Terminal: access denied")
+            );
+        });
+
+        vcx.simulate_keystrokes("alt-shift-e");
+        flush_async(&mut vcx);
+
+        vcx.update(|window, cx| {
+            assert!(window.try_find("app-error-banner").is_none());
+            assert!(app.read(cx).error_banner().is_none());
+        });
+        assert_eq!(launched.borrow().len(), 2);
+        assert!(opened_files.borrow().is_empty());
+    }
+
+    #[gpui_kit::test]
     fn renders_open_in_menu_and_error_banner_in_light_and_dark_themes(cx: &mut TestAppContext) {
         let dir = temp_fixture_dir("ext_themes");
 

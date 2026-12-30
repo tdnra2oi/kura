@@ -1,5 +1,5 @@
 use crate::model::FileEntry;
-use std::ffi::{OsStr, OsString};
+use std::ffi::OsString;
 use std::fmt;
 use std::io;
 #[cfg(windows)]
@@ -111,91 +111,65 @@ impl fmt::Display for ExternalAppError {
 
 impl std::error::Error for ExternalAppError {}
 
-/// Classification of a resolved terminal executable for argument/window-flag selection.
+/// Classification of a terminal executable for argument/window-flag selection.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TerminalKind {
     WindowsTerminal,
     ConsoleShell,
 }
 
-/// Resolved terminal binary and launch mode.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// Terminal binary and launch mode in preference order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TerminalLaunchSpec {
-    pub program: PathBuf,
+    pub program: &'static str,
     pub kind: TerminalKind,
 }
 
-/// Resolves the Zed executable from `PATH` first, then standard Windows install locations.
-pub fn resolve_zed_executable<F>(
-    path_env: Option<&OsStr>,
-    local_app_data: Option<&Path>,
-    exists: F,
-) -> Option<PathBuf>
-where
-    F: Fn(&Path) -> bool,
-{
-    if let Some(found) = find_in_path(path_env, "zed.exe", &exists) {
-        return Some(found);
-    }
-
+/// Returns Zed executable candidates in launch preference order:
+/// `zed.exe` via OS `PATH` first, then standard Windows installer locations.
+pub fn zed_candidate_executables(local_app_data: Option<&Path>) -> Vec<PathBuf> {
+    let mut candidates = vec![PathBuf::from("zed.exe")];
     if let Some(local_data) = local_app_data {
-        let install_candidates = [
-            local_data
-                .join("Programs")
-                .join("Zed")
-                .join("bin")
-                .join("zed.exe"),
-            local_data.join("Programs").join("Zed").join("Zed.exe"),
-            local_data.join("Programs").join("Zed").join("cli.exe"),
-        ];
-        for candidate in install_candidates {
-            if exists(&candidate) {
-                return Some(candidate);
-            }
-        }
+        let zed_dir = local_data.join("Programs").join("Zed");
+        candidates.push(zed_dir.join("bin").join("zed.exe"));
+        candidates.push(zed_dir.join("Zed.exe"));
+        candidates.push(zed_dir.join("cli.exe"));
     }
-
-    None
+    candidates
 }
 
-/// Resolves available terminal executables in preference order (`wt.exe` → `pwsh.exe` →
+/// Returns terminal executables in launch preference order (`wt.exe` → `pwsh.exe` →
 /// `powershell.exe` → `cmd.exe`).
-pub fn resolve_terminal_candidates<F>(
-    path_env: Option<&OsStr>,
-    exists: F,
-) -> Vec<TerminalLaunchSpec>
-where
-    F: Fn(&Path) -> bool,
-{
-    let specs = [
-        ("wt.exe", TerminalKind::WindowsTerminal),
-        ("pwsh.exe", TerminalKind::ConsoleShell),
-        ("powershell.exe", TerminalKind::ConsoleShell),
-        ("cmd.exe", TerminalKind::ConsoleShell),
-    ];
-
-    let mut resolved = Vec::new();
-    for (binary, kind) in specs {
-        if let Some(program) = find_in_path(path_env, binary, &exists) {
-            resolved.push(TerminalLaunchSpec { program, kind });
-        }
-    }
-    resolved
+pub fn terminal_candidate_specs() -> &'static [TerminalLaunchSpec] {
+    &[
+        TerminalLaunchSpec {
+            program: "wt.exe",
+            kind: TerminalKind::WindowsTerminal,
+        },
+        TerminalLaunchSpec {
+            program: "pwsh.exe",
+            kind: TerminalKind::ConsoleShell,
+        },
+        TerminalLaunchSpec {
+            program: "powershell.exe",
+            kind: TerminalKind::ConsoleShell,
+        },
+        TerminalLaunchSpec {
+            program: "cmd.exe",
+            kind: TerminalKind::ConsoleShell,
+        },
+    ]
 }
 
-/// Builds the single command-line argument passed to `explorer.exe`.
+/// Builds the raw `/select,"<path>"` argument passed to `explorer.exe` when revealing a file.
 ///
-/// Directories are passed directly; files are prefixed with `/select,` as one argument
-/// so Windows Explorer opens the containing folder and highlights the file even when
-/// the path contains spaces.
-pub fn build_explorer_arg(target: &ExternalAppTarget) -> OsString {
-    if target.is_dir {
-        target.path.as_os_str().to_os_string()
-    } else {
-        let mut arg = OsString::from("/select,");
-        arg.push(&target.path);
-        arg
-    }
+/// Quoting only the path segment after `/select,` ensures Windows Explorer handles both
+/// spaces and commas (`,`) inside filenames reliably.
+pub fn build_explorer_select_raw_arg(path: &Path) -> OsString {
+    let mut arg = OsString::from("/select,\"");
+    arg.push(path);
+    arg.push("\"");
+    arg
 }
 
 /// Launches `app` for `target` without blocking on the spawned process.
@@ -210,62 +184,32 @@ pub fn launch_external_app(
     }
 }
 
-fn find_in_path<F>(path_env: Option<&OsStr>, binary: &str, exists: &F) -> Option<PathBuf>
-where
-    F: Fn(&Path) -> bool,
-{
-    let path_env = path_env?;
-    for dir in std::env::split_paths(path_env) {
-        if dir.as_os_str().is_empty() {
-            continue;
-        }
-        let candidate = dir.join(binary);
-        if exists(&candidate) {
-            return Some(candidate);
+fn launch_zed(target: &ExternalAppTarget) -> Result<(), ExternalAppError> {
+    let local_app_data = dirs::data_local_dir();
+    for executable in zed_candidate_executables(local_app_data.as_deref()) {
+        let mut command = Command::new(&executable);
+        command.arg(&target.path);
+        #[cfg(windows)]
+        command.creation_flags(CREATE_NO_WINDOW);
+
+        match command.spawn() {
+            Ok(_) => return Ok(()),
+            Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+            Err(err) => return Err(map_spawn_error(ExternalApp::Zed, &err)),
         }
     }
-    None
-}
 
-fn launch_zed(target: &ExternalAppTarget) -> Result<(), ExternalAppError> {
-    let path_env = std::env::var_os("PATH");
-    let local_app_data = dirs::data_local_dir();
-    let Some(executable) = resolve_zed_executable(
-        path_env.as_deref(),
-        local_app_data.as_deref(),
-        Path::is_file,
-    ) else {
-        return Err(ExternalAppError::NotFound {
-            app: ExternalApp::Zed,
-            detail: "Zed was not found. Make sure Zed is installed or available in PATH."
-                .to_string(),
-        });
-    };
-
-    let mut command = Command::new(&executable);
-    command.arg(&target.path);
-    #[cfg(windows)]
-    command.creation_flags(CREATE_NO_WINDOW);
-
-    command
-        .spawn()
-        .map(|_| ())
-        .map_err(|err| map_spawn_error(ExternalApp::Zed, &err))
+    Err(ExternalAppError::NotFound {
+        app: ExternalApp::Zed,
+        detail: "Zed was not found. Make sure Zed is installed or available in PATH.".to_string(),
+    })
 }
 
 fn launch_terminal(target: &ExternalAppTarget) -> Result<(), ExternalAppError> {
     let working_dir = target.terminal_working_dir();
-    let path_env = std::env::var_os("PATH");
-    let candidates = resolve_terminal_candidates(path_env.as_deref(), Path::is_file);
-    if candidates.is_empty() {
-        return Err(ExternalAppError::NotFound {
-            app: ExternalApp::Terminal,
-            detail: "No supported terminal was found in PATH.".to_string(),
-        });
-    }
 
-    for spec in candidates {
-        let mut command = Command::new(&spec.program);
+    for spec in terminal_candidate_specs() {
+        let mut command = Command::new(spec.program);
         match spec.kind {
             TerminalKind::WindowsTerminal => {
                 command.arg("-d").arg(&working_dir);
@@ -291,9 +235,18 @@ fn launch_terminal(target: &ExternalAppTarget) -> Result<(), ExternalAppError> {
 }
 
 fn launch_explorer(target: &ExternalAppTarget) -> Result<(), ExternalAppError> {
-    let arg = build_explorer_arg(target);
-    Command::new("explorer.exe")
-        .arg(arg)
+    let mut command = Command::new("explorer.exe");
+    if target.is_dir {
+        command.arg(&target.path);
+    } else {
+        let select_arg = build_explorer_select_raw_arg(&target.path);
+        #[cfg(windows)]
+        command.raw_arg(select_arg);
+        #[cfg(not(windows))]
+        command.arg(select_arg);
+    }
+
+    command
         .spawn()
         .map(|_| ())
         .map_err(|err| map_spawn_error(ExternalApp::Explorer, &err))
@@ -317,10 +270,6 @@ fn map_spawn_error(app: ExternalApp, err: &io::Error) -> ExternalAppError {
 mod tests {
     use super::*;
 
-    fn join_path_env(dirs: &[&Path]) -> OsString {
-        std::env::join_paths(dirs).expect("join paths")
-    }
-
     #[test]
     fn terminal_working_dir_uses_directory_directly_and_parent_for_files() {
         let dir_target = ExternalAppTarget::directory(PathBuf::from("workspace/project"));
@@ -337,62 +286,48 @@ mod tests {
     }
 
     #[test]
-    fn resolve_zed_prefers_path_over_local_app_data() {
-        let bin_dir = Path::new("tools/bin");
+    fn zed_candidates_try_path_first_then_local_app_data_locations() {
         let local_data = Path::new("user/local");
-        let path_env = join_path_env(&[bin_dir]);
-        let path_zed = bin_dir.join("zed.exe");
-        let install_zed = local_data
-            .join("Programs")
-            .join("Zed")
-            .join("bin")
-            .join("zed.exe");
-
-        let resolved = resolve_zed_executable(Some(&path_env), Some(local_data), |candidate| {
-            candidate == path_zed || candidate == install_zed
-        });
-        assert_eq!(resolved, Some(path_zed));
-    }
-
-    #[test]
-    fn resolve_zed_falls_back_to_standard_local_app_data_locations() {
-        let local_data = Path::new("user/local");
-        let gui_zed = local_data.join("Programs").join("Zed").join("Zed.exe");
-
-        let resolved =
-            resolve_zed_executable(None, Some(local_data), |candidate| candidate == gui_zed);
-        assert_eq!(resolved, Some(gui_zed));
-
-        let missing = resolve_zed_executable(None, Some(local_data), |_| false);
-        assert_eq!(missing, None);
-    }
-
-    #[test]
-    fn resolve_terminal_candidates_orders_windows_terminal_before_console_shells() {
-        let apps_dir = Path::new("user/windows_apps");
-        let system_dir = Path::new("os/system32");
-        let path_env = join_path_env(&[apps_dir, system_dir]);
-        let wt = apps_dir.join("wt.exe");
-        let powershell = system_dir.join("powershell.exe");
-        let cmd = system_dir.join("cmd.exe");
-
-        let resolved = resolve_terminal_candidates(Some(&path_env), |candidate| {
-            candidate == wt || candidate == powershell || candidate == cmd
-        });
+        let candidates = zed_candidate_executables(Some(local_data));
+        assert_eq!(
+            candidates,
+            vec![
+                PathBuf::from("zed.exe"),
+                local_data
+                    .join("Programs")
+                    .join("Zed")
+                    .join("bin")
+                    .join("zed.exe"),
+                local_data.join("Programs").join("Zed").join("Zed.exe"),
+                local_data.join("Programs").join("Zed").join("cli.exe"),
+            ]
+        );
 
         assert_eq!(
-            resolved,
-            vec![
+            zed_candidate_executables(None),
+            vec![PathBuf::from("zed.exe")]
+        );
+    }
+
+    #[test]
+    fn terminal_candidates_order_windows_terminal_before_console_shells() {
+        assert_eq!(
+            terminal_candidate_specs(),
+            &[
                 TerminalLaunchSpec {
-                    program: wt,
+                    program: "wt.exe",
                     kind: TerminalKind::WindowsTerminal,
                 },
                 TerminalLaunchSpec {
-                    program: powershell,
+                    program: "pwsh.exe",
                     kind: TerminalKind::ConsoleShell,
                 },
                 TerminalLaunchSpec {
-                    program: cmd,
+                    program: "powershell.exe",
+                    kind: TerminalKind::ConsoleShell,
+                },
+                TerminalLaunchSpec {
+                    program: "cmd.exe",
                     kind: TerminalKind::ConsoleShell,
                 },
             ]
@@ -400,17 +335,11 @@ mod tests {
     }
 
     #[test]
-    fn build_explorer_arg_formats_directory_and_file_select_argument() {
-        let dir_target = ExternalAppTarget::directory(PathBuf::from("work/my folder"));
+    fn build_explorer_select_raw_arg_quotes_path_for_spaces_and_commas() {
+        let path = Path::new("work/my folder/a,b.txt");
         assert_eq!(
-            build_explorer_arg(&dir_target),
-            OsString::from("work/my folder")
-        );
-
-        let file_target = ExternalAppTarget::file(PathBuf::from("work/my folder/notes.txt"));
-        assert_eq!(
-            build_explorer_arg(&file_target),
-            OsString::from("/select,work/my folder/notes.txt")
+            build_explorer_select_raw_arg(path),
+            OsString::from("/select,\"work/my folder/a,b.txt\"")
         );
     }
 }
