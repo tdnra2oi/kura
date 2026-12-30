@@ -73,6 +73,7 @@ flowchart LR
             TabBar["ui/tab_bar.rs (横タブバー・スクロール追従・全タブ一覧メニュー)"]
             Toolbar["ui/toolbar.rs (ナビゲーション・パンくず・アドレス直接入力・ファイル操作・フィルタ・ブックマーク・更新)"]
             FileOps["ui/file_ops.rs / file_ops/transfer.rs (新規フォルダ・インラインリネーム・コピー／切り取り／貼り付け・ゴミ箱削除・FileOpController)"]
+            ExternalAppsUI["ui/external_apps.rs (外部アプリ起動コマンド・コンテキスト／ツールバーメニュー構築)"]
             FilterBar["ui/filter_bar.rs (現在フォルダ内のインラインファイル名絞り込みバー)"]
             QuickSwitcherUI["ui/quick_switcher.rs (Ctrl+K クイック検索パレット)"]
             FileList["ui/file_list.rs (ファイル一覧・DataTable / FileTableDelegate)"]
@@ -103,6 +104,7 @@ flowchart LR
         PathCore["path.rs (パス正規化・比較・表示名・パンくず・入力パース)"]
         FsCore["fs.rs / fs/recycle_bin.rs (ディレクトリ／サブディレクトリ読込・検証・フォルダ作成・リネーム・コピー／移動・ゴミ箱削除・ドライブ検出)"]
         ClipboardCore["clipboard.rs (FileClipboard トレイト・Windows CF_HDROP + Preferred DropEffect 連携・テスト用インメモリ実装)"]
+        ExternalAppCore["external_app.rs (外部アプリ定義・Windows 実行ファイル探索・引数構築・プロセス起動)"]
         FormatCore["format.rs (サイズ・更新日時の表示整形)"]
         FilterCore["filter.rs (大文字小文字非区別のファイル名絞り込み)"]
         QuickSwitcherCore["quick_switcher.rs (タブ・ブックマーク横断の候補収集・部分一致／Fuzzy 検索)"]
@@ -146,6 +148,7 @@ flowchart LR
     Toolbar --> FsCore
     FileOps --> FsCore
     FileOps --> ClipboardCore
+    ExternalAppsUI --> ExternalAppCore
     Sidebar --> PathCore
     Session --> JSON
     FsCore --> FS
@@ -165,7 +168,7 @@ flowchart LR
 | `src/ui/dir_loader.rs` | `DirectoryLoader`（GPUI `BackgroundExecutor` 上での非同期ディレクトリ読込・リクエスト世代管理・`Task` ドロップキャンセル・120ms 遅延ローディング表示タイマー） |
 | `src/ui/dir_watcher.rs` | `DirectoryWatcher`（`notify` によるアクティブディレクトリ非再帰監視・`async-channel` 通知集約・末尾 200ms / 最大待機 1000ms デバウンス・切替時の即時 `unwatch` とキャンセル） |
 | `src/ui/drive_watcher.rs` | `DriveWatcher` および `#[cfg(windows)]` 専用 `drive_watcher/win32.rs`（非表示トップレベルウィンドウによる `WM_DEVICECHANGE` ボリューム着脱監視・`async-channel` 通知集約・末尾 150ms / 最大待機 500ms デバウンス・終了時スレッド回収） |
-| `src/ui/icons.rs` | `gpui_kit::assets::Assets` と `icon_assets!`（`Box` / `ClipboardPaste` / `FolderPlus` / `FolderTree` / `Pencil` / `Scissors` / `SquareStack` / `Trash`）を合成する `KuraAssets` およびサイズ付き `Icon` ヘルパー `ui_icon` |
+| `src/ui/icons.rs` | `gpui_kit::assets::Assets` と `icon_assets!`（`Box` / `ClipboardPaste` / `Code` / `FolderPlus` / `FolderTree` / `Pencil` / `Scissors` / `SquareStack` / `SquareTerminal` / `Trash`）を合成する `KuraAssets` およびサイズ付き `Icon` ヘルパー `ui_icon` |
 | `src/ui/icon_rail.rs` | ウィンドウ左端の縦アイコンレール（各セクションの個別トグル・一括最小化／復元）の描画・入力処理 |
 | `src/ui/workspaces.rs` | `Workspaces` セクションの項目リスト・`+` 新規作成ボタン（切替・削除・行ダブルクリック／編集ボタン）および一時編集状態 `WorkspaceNameEditor`（`gpui-kit` `Input` によるインライン名前変更）の描画・入力処理 |
 | `src/ui/sidebar.rs` | 左サイドバー（`Workspaces` / `Bookmarks` / `Folders` / `Drives`）の各セクション表示制御・共通パネルヘッダーバー・最小化ボタン・`SidebarScrollHandles` と独立縦スクロール・`SidebarResizeState` と境界ドラッグによる比例高さ調整（`resize_handle`）およびブックマーク行・共有ドライブチップの描画・入力処理 |
@@ -173,6 +176,7 @@ flowchart LR
 | `src/ui/tab_bar.rs` | メイン領域最上部の横タブバー（`gpui_kit::base::{Tabs, Tab}` + `ScrollableMask::vertical_wheel` によるタブ切替・閉じる・`+ Tab`・均等縮小／横スクロール・アクティブタブ自動追従・`▾` 全タブ一覧メニュー）の描画・入力処理 |
 | `src/ui/toolbar.rs` | 履歴ナビゲーション・パンくず・`AddressBarEditor` によるアドレスバー直接パス入力（インラインエラー表示含む）・ファイル操作（新規フォルダ／リネーム／コピー／切り取り／貼り付け／削除）・フィルタバー切替・現在フォルダのブックマーク切替・更新ボタンの描画・入力処理（アクティブタブと同一サーフェスで接続） |
 | `src/ui/file_ops.rs` | `NewFolderEditor`（ツールバー直下の新規フォルダ作成バー）・`EntryRenameEditor`（ファイル一覧 `Name` セル内のインラインリネーム・エラー表示）、および `file_ops/transfer.rs`（`FileOpController` による非同期コピー／切り取り／貼り付け・ゴミ箱削除と状態管理） |
+| `src/ui/external_apps.rs` | 外部アプリ連携（Zed / Terminal / Explorer）の DI 起動・エラーバナー連携・ファイル行／余白コンテキストメニューおよびツールバー操作メニュー構築 |
 | `src/ui/filter_bar.rs` | `FileFilterBar`（タブ単位でメモリ保持・復元するインラインファイル名絞り込みバー）の描画・入力イベント処理・クリア／解除操作 |
 | `src/ui/quick_switcher.rs` | `QuickSwitcher`（`Ctrl+K` で開閉するモーダル検索パレット・`uniform_list` 仮想スクロール・キーボード操作）の描画・入力イベント処理 |
 | `src/ui/file_list.rs` | `FileTableDelegate` 実装と `gpui-kit` `DataTable`（`TableState`）による 4 列ファイル一覧・インラインリネームセル・空／エラー表示・行内 `+Tab` アクションの描画 |
@@ -193,6 +197,7 @@ flowchart LR
 | `src/path.rs` | パス正規化・プラットフォーム別比較・表示名抽出・パンくず生成・アドレスバー入力パース（`normalize_path`, `paths_equal`, `display_name_for_path`, `path_breadcrumbs`, `parse_address_input`）と単体テスト |
 | `src/fs.rs` | ディレクトリ／サブディレクトリ読込・ソート・移動先ディレクトリ検証・ファイル名検証・新規フォルダ作成・リネーム・コピー／移動（再帰コピー・同一フォルダ複製名生成・別ドライブ間移動フォールバック）・ドライブ検出、および `fs/recycle_bin.rs`（Windows `IFileOperation` によるゴミ箱削除）と単体テスト |
 | `src/clipboard.rs` | `FileClipboard` トレイト・Windows OS クリップボード（`CF_HDROP` + `Preferred DropEffect`）実装・`DROPFILES` バイナリ変換ヘルパーおよびテスト用 `InMemoryClipboard` と単体テスト |
+| `src/external_app.rs` | 外部アプリ定義（`ExternalApp` / `ExternalAppTarget` / `ExternalAppError`）・Windows 実行ファイル探索（Zed / Windows Terminal・シェルフォールバック）・`explorer.exe /select,` 引数構築およびプロセス起動と単体テスト |
 | `src/format.rs` | ファイルサイズ・更新日時の表示整形（`format_size`, `format_modified`）と単体テスト |
 | `src/filter.rs` | 大文字小文字非区別のファイル名絞り込み（`matches_filename_filter`, `filter_entry_indices`）と単体テスト |
 | `src/quick_switcher.rs` | `Tabs`・`Bookmarks`・他 `Workspaces` の候補収集（重複排除含む）と部分一致／Fuzzy 検索・スコアリング（`collect_candidates`, `search_candidates`）と単体テスト |

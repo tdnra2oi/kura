@@ -1,8 +1,10 @@
 use super::app::KuraApp;
+use super::external_apps::{append_external_app_menu_items, build_entry_context_menu};
 use super::icons::{IconName, ui_icon};
 use super::theme::{pill_action_button, surface_colors};
 use super::transient_inputs::{FocusPolicy, InlineEditorKind};
 use gpui_kit::component::input::{Escape, Input};
+use gpui_kit::component::menu::ContextMenuExt as _;
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::table::{Column, DataTable, TableDelegate, TableState};
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, Size};
@@ -11,6 +13,7 @@ use gpui_kit::{
     App, Context, Div, FontWeight, IntoElement, MouseButton, Pixels, Point, SharedString, Stateful,
     TestSupportExt as _, WeakEntity, Window, div, px, rems,
 };
+use kura_core::external_app::ExternalAppTarget;
 use kura_core::filter::filter_entry_indices;
 use kura_core::format::{format_modified, format_size};
 use kura_core::model::{FileEntry, TabId};
@@ -100,6 +103,9 @@ pub(super) struct FileTableDelegate {
     /// directory/tab reload are suppressed in capture phase before `TableState`
     /// or inline buttons can react.
     armed_row: Rc<Cell<Option<usize>>>,
+    /// Row index captured on right mouse-down so the unified `file-list-area`
+    /// context menu knows whether the click hit a specific row or empty space.
+    right_clicked_row: Rc<Cell<Option<usize>>>,
 }
 
 impl FileTableDelegate {
@@ -113,7 +119,13 @@ impl FileTableDelegate {
             load_status: DirectoryLoadStatus::Loaded,
             app: Some(app),
             armed_row: Rc::new(Cell::new(None)),
+            right_clicked_row: Rc::new(Cell::new(None)),
         }
+    }
+
+    /// Consumes the row index recorded by the most recent right mouse-down on a row.
+    pub(super) fn take_right_clicked_row(&self) -> Option<usize> {
+        self.right_clicked_row.take()
     }
 
     /// Transitions the table into a loading state.
@@ -125,6 +137,7 @@ impl FileTableDelegate {
             self.all_entries.clear();
             self.filtered_indices = None;
             self.armed_row.set(None);
+            self.right_clicked_row.set(None);
         }
         self.load_status = DirectoryLoadStatus::Loading {
             show_indicator: false,
@@ -157,6 +170,7 @@ impl FileTableDelegate {
         self.load_status = DirectoryLoadStatus::Loaded;
         self.recompute_filter();
         self.armed_row.set(None);
+        self.right_clicked_row.set(None);
     }
 
     /// Clears displayed entries and records a user-visible directory read error.
@@ -165,6 +179,7 @@ impl FileTableDelegate {
         self.load_status = DirectoryLoadStatus::Error(message);
         self.recompute_filter();
         self.armed_row.set(None);
+        self.right_clicked_row.set(None);
     }
 
     /// Returns the current directory loading status.
@@ -195,6 +210,7 @@ impl FileTableDelegate {
         self.filter_query = query;
         self.recompute_filter();
         self.armed_row.set(None);
+        self.right_clicked_row.set(None);
         true
     }
 
@@ -261,6 +277,7 @@ impl FileTableDelegate {
             load_status: DirectoryLoadStatus::Loaded,
             app: None,
             armed_row: Rc::new(Cell::new(None)),
+            right_clicked_row: Rc::new(Cell::new(None)),
         }
     }
 
@@ -308,9 +325,11 @@ impl TableDelegate for FileTableDelegate {
         &mut self,
         row_ix: usize,
         _window: &mut Window,
-        _cx: &mut Context<TableState<Self>>,
+        cx: &mut Context<TableState<Self>>,
     ) -> Stateful<Div> {
         let armed_row = Rc::clone(&self.armed_row);
+        let right_clicked_row = Rc::clone(&self.right_clicked_row);
+        let table_weak = cx.weak_entity();
         let is_real_row = row_ix < self.entries_len();
 
         // Do not chain `.hover(...)` here: `TableState::render_table_row` already
@@ -319,6 +338,19 @@ impl TableDelegate for FileTableDelegate {
             .id(("file-row", row_ix))
             .cursor_pointer()
             .capture_any_mouse_down(move |ev, _win, cx| {
+                if ev.button == MouseButton::Right {
+                    if is_real_row {
+                        right_clicked_row.set(Some(row_ix));
+                        if let Some(table) = table_weak.upgrade() {
+                            table.update(cx, |table, cx| {
+                                table.set_selected_row(row_ix, cx);
+                            });
+                        }
+                    } else {
+                        right_clicked_row.set(None);
+                    }
+                    return;
+                }
                 if ev.button != MouseButton::Left {
                     return;
                 }
@@ -771,8 +803,17 @@ pub(super) fn reset_file_table_scroll(table: &mut TableState<FileTableDelegate>)
 }
 
 impl KuraApp {
-    pub(super) fn render_file_area(&self, cx: &App) -> impl IntoElement + use<> {
+    pub(super) fn render_file_area(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let active_dir = self
+            .workspaces()
+            .active_tab()
+            .map(|tab| tab.current_path.clone());
+        let file_table = self.file_table.clone();
+        let app_weak = cx.weak_entity();
+
         div()
+            .id("file-list-area")
+            .test_support()
             .flex_1()
             .min_h_0()
             .overflow_hidden()
@@ -783,6 +824,26 @@ impl KuraApp {
                     .bordered(false)
                     .accessibility_label("Files"),
             )
+            .context_menu(move |menu, _window, cx| {
+                let clicked_entry = {
+                    let table = file_table.read(cx);
+                    table
+                        .delegate()
+                        .take_right_clicked_row()
+                        .and_then(|row_ix| table.delegate().entry(row_ix).cloned())
+                };
+                if let Some(entry) = clicked_entry {
+                    build_entry_context_menu(menu, &entry, app_weak.clone())
+                } else if let Some(dir) = active_dir.as_ref() {
+                    append_external_app_menu_items(
+                        menu,
+                        ExternalAppTarget::directory(dir.clone()),
+                        app_weak.clone(),
+                    )
+                } else {
+                    menu
+                }
+            })
     }
 }
 

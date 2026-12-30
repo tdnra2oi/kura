@@ -27,6 +27,7 @@ Designed to avoid scattered file explorer windows and organize folders by work c
 - Back / Forward / Up history, clickable breadcrumbs (with overflow menu for deep paths), direct path input in the address bar (`Ctrl+L` or clicking empty space in the breadcrumb bar, with inline error feedback), incremental filename filtering within the current folder (`Ctrl+F`, `/`, or the toolbar filter button, preserved per tab across tab and workspace switches), quick tab/bookmark switcher (`Ctrl+K` with substring and fuzzy search across `Tabs`, `Bookmarks`, and `Workspaces`), manual refresh, and quick drive switching
 - Keyboard-driven file list navigation (`↑` / `↓` with scroll follow, `Enter` to open folders or launch files), history/parent navigation (`Backspace` / `Alt+↑`, `Alt+←` / `Alt+→`), and tab shortcuts (`Ctrl+T`, `Ctrl+W`, `Ctrl+Tab` / `Ctrl+Shift+Tab`)
 - Create new folders (`Ctrl+Shift+N` or the toolbar button), rename selected files or folders inline (`F2` or the toolbar button), copy/cut/paste files and folders across tabs or with external Windows apps (`Ctrl+C` / `Ctrl+X` / `Ctrl+V` or the toolbar buttons), and move selected items safely to the Windows Recycle Bin (`Delete` or the toolbar button) with validation and clear error feedback
+- Open selected files, folders, or the active directory in external tools (Zed, Windows Terminal / shell fallback, or Windows Explorer) from file list right-click context menus, the toolbar action menu, or keyboard shortcuts (`Alt+Shift+Z`, `Alt+Shift+T`, `Alt+Shift+E`), with non-crashing error banner feedback when an application is unavailable
 
 ### Appearance
 
@@ -39,7 +40,6 @@ Designed to avoid scattered file explorer windows and organize folders by work c
 ### Navigation & File Operations
 
 - Resizable and reorderable file list columns
-- Context menu actions to open folders or files in external tools (editor, terminal, or system file explorer)
 
 ### Desktop Integration
 

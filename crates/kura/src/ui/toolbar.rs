@@ -1,4 +1,5 @@
 use super::app::KuraApp;
+use super::external_apps::append_external_app_menu_items;
 use super::icons::{IconName, ui_icon};
 use super::theme::{icon_button, icon_toggle_button, surface_colors};
 use super::transient_inputs::{FocusPolicy, InlineEditorKind};
@@ -13,6 +14,7 @@ use gpui_kit::{
     Pixels, SharedString, Style, Subscription, TestSupportExt as _, TextRun, WeakEntity, Window,
     div, px, relative, rems, size,
 };
+use kura_core::external_app::ExternalAppTarget;
 use kura_core::fs::validate_directory_path;
 use kura_core::path::{parse_address_input, path_breadcrumbs};
 use std::panic::Location;
@@ -276,12 +278,8 @@ impl KuraApp {
                                     }))
                                     .child(ui_icon(IconName::RefreshCw, Size::Small)),
                             )
-                            // More actions menu (Copy / Cut / Paste / Delete)
-                            .child(Self::render_file_ops_menu(
-                                can_copy_cut_delete,
-                                can_paste,
-                                cx,
-                            )),
+                            // More actions menu (Copy / Cut / Paste / Delete / Open in external apps)
+                            .child(self.render_file_ops_menu(can_copy_cut_delete, can_paste, cx)),
                     ),
             )
             .when_some(error_message, |d, err| {
@@ -417,11 +415,16 @@ impl KuraApp {
     }
 
     fn render_file_ops_menu(
+        &self,
         can_copy_cut_delete: bool,
         can_paste: bool,
         cx: &Context<Self>,
     ) -> impl IntoElement + use<> {
         let app_for_menu = cx.weak_entity();
+        let active_dir = self
+            .workspaces()
+            .active_tab()
+            .map(|tab| tab.current_path.clone());
         Button::new("toolbar-file-ops")
             .small()
             .ghost()
@@ -431,55 +434,65 @@ impl KuraApp {
                 let app_cut = app_for_menu.clone();
                 let app_paste = app_for_menu.clone();
                 let app_delete = app_for_menu.clone();
-                menu.item(
-                    PopupMenuItem::new("Copy (Ctrl+C)")
-                        .icon(IconName::Copy)
-                        .disabled(!can_copy_cut_delete)
-                        .on_click(move |_ev, _window, cx| {
-                            if let Some(app) = app_copy.upgrade() {
-                                app.update(cx, |app, cx| {
-                                    app.copy_selected_entry(cx);
-                                });
-                            }
-                        }),
-                )
-                .item(
-                    PopupMenuItem::new("Cut (Ctrl+X)")
-                        .icon(IconName::Scissors)
-                        .disabled(!can_copy_cut_delete)
-                        .on_click(move |_ev, _window, cx| {
-                            if let Some(app) = app_cut.upgrade() {
-                                app.update(cx, |app, cx| {
-                                    app.cut_selected_entry(cx);
-                                });
-                            }
-                        }),
-                )
-                .item(
-                    PopupMenuItem::new("Paste (Ctrl+V)")
-                        .icon(IconName::ClipboardPaste)
-                        .disabled(!can_paste)
-                        .on_click(move |_ev, window, cx| {
-                            if let Some(app) = app_paste.upgrade() {
-                                app.update(cx, |app, cx| {
-                                    app.paste_entries(window, cx);
-                                });
-                            }
-                        }),
-                )
-                .separator()
-                .item(
-                    PopupMenuItem::new("Delete (Del)")
-                        .icon(IconName::Trash)
-                        .disabled(!can_copy_cut_delete)
-                        .on_click(move |_ev, window, cx| {
-                            if let Some(app) = app_delete.upgrade() {
-                                app.update(cx, |app, cx| {
-                                    app.delete_selected_entry(window, cx);
-                                });
-                            }
-                        }),
-                )
+                let menu = menu
+                    .item(
+                        PopupMenuItem::new("Copy (Ctrl+C)")
+                            .icon(IconName::Copy)
+                            .disabled(!can_copy_cut_delete)
+                            .on_click(move |_ev, _window, cx| {
+                                if let Some(app) = app_copy.upgrade() {
+                                    app.update(cx, |app, cx| {
+                                        app.copy_selected_entry(cx);
+                                    });
+                                }
+                            }),
+                    )
+                    .item(
+                        PopupMenuItem::new("Cut (Ctrl+X)")
+                            .icon(IconName::Scissors)
+                            .disabled(!can_copy_cut_delete)
+                            .on_click(move |_ev, _window, cx| {
+                                if let Some(app) = app_cut.upgrade() {
+                                    app.update(cx, |app, cx| {
+                                        app.cut_selected_entry(cx);
+                                    });
+                                }
+                            }),
+                    )
+                    .item(
+                        PopupMenuItem::new("Paste (Ctrl+V)")
+                            .icon(IconName::ClipboardPaste)
+                            .disabled(!can_paste)
+                            .on_click(move |_ev, window, cx| {
+                                if let Some(app) = app_paste.upgrade() {
+                                    app.update(cx, |app, cx| {
+                                        app.paste_entries(window, cx);
+                                    });
+                                }
+                            }),
+                    )
+                    .separator()
+                    .item(
+                        PopupMenuItem::new("Delete (Del)")
+                            .icon(IconName::Trash)
+                            .disabled(!can_copy_cut_delete)
+                            .on_click(move |_ev, window, cx| {
+                                if let Some(app) = app_delete.upgrade() {
+                                    app.update(cx, |app, cx| {
+                                        app.delete_selected_entry(window, cx);
+                                    });
+                                }
+                            }),
+                    );
+                if let Some(dir) = active_dir.as_ref() {
+                    append_external_app_menu_items(
+                        menu.separator(),
+                        ExternalAppTarget::directory(dir.clone()),
+                        app_for_menu.clone(),
+                    )
+                } else {
+                    menu
+                }
             })
             .anchor(Anchor::TopRight)
     }

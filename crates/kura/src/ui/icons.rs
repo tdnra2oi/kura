@@ -9,11 +9,13 @@ gpui_kit::assets::icon_assets!(
     [
         Box,
         ClipboardPaste,
+        Code,
         FolderPlus,
         FolderTree,
         Pencil,
         Scissors,
         SquareStack,
+        SquareTerminal,
         Trash
     ]
 );
@@ -62,6 +64,7 @@ mod tests {
         IconName::ChevronRight,
         IconName::ClipboardPaste,
         IconName::Close,
+        IconName::Code,
         IconName::Copy,
         IconName::Ellipsis,
         IconName::File,
@@ -80,6 +83,7 @@ mod tests {
         IconName::Scissors,
         IconName::Search,
         IconName::SquareStack,
+        IconName::SquareTerminal,
         IconName::Star,
         IconName::StarFill,
         IconName::Trash,
