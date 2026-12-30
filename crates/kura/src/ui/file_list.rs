@@ -13,8 +13,8 @@ use gpui_kit::component::table::{Column, DataTable, TableDelegate, TableState};
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, Size};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    App, Context, Div, FontWeight, IntoElement, MouseButton, ObjectFit, Pixels, Point,
-    SharedString, Stateful, TestSupportExt as _, WeakEntity, Window, div, img, px, rems,
+    AnyElement, App, Context, Div, FontWeight, Hsla, IntoElement, MouseButton, ObjectFit, Pixels,
+    Point, SharedString, Stateful, TestSupportExt as _, WeakEntity, Window, div, img, px, rems,
 };
 use kura_core::external_app::ExternalAppTarget;
 use kura_core::filter::filter_entry_indices;
@@ -409,48 +409,28 @@ impl TableDelegate for FileTableDelegate {
         match col {
             FileColumn::Type => {
                 let icon_element = if entry.is_dir {
-                    div()
-                        .id(("file-row-icon-folder", row_ix))
-                        .size(px(22.0))
-                        .rounded_sm()
-                        .bg(dir_badge_bg)
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .test_support()
-                        .child(ui_icon(IconName::Folder, Size::Medium).text_color(dir_fg))
-                        .into_any_element()
+                    type_icon_badge(
+                        ("file-row-icon-folder", row_ix),
+                        dir_badge_bg,
+                        ui_icon(IconName::Folder, Size::Medium).text_color(dir_fg),
+                    )
                 } else {
                     let entry_path = entry.path.clone();
                     if let Some(native_icon) = self.file_icons.icon_for_file(&entry_path, cx) {
-                        div()
-                            .id(("file-row-icon-native", row_ix))
-                            .size(px(22.0))
-                            .rounded_sm()
-                            .bg(file_badge_bg)
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .test_support()
-                            .child(
-                                img(native_icon)
-                                    .size_4()
-                                    .object_fit(ObjectFit::Contain)
-                                    .opacity(0.90),
-                            )
-                            .into_any_element()
+                        type_icon_badge(
+                            ("file-row-icon-native", row_ix),
+                            file_badge_bg,
+                            img(native_icon)
+                                .size_4()
+                                .object_fit(ObjectFit::Contain)
+                                .opacity(0.90),
+                        )
                     } else {
-                        div()
-                            .id(("file-row-icon-fallback", row_ix))
-                            .size(px(22.0))
-                            .rounded_sm()
-                            .bg(file_badge_bg)
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .test_support()
-                            .child(ui_icon(IconName::File, Size::Medium).text_color(muted_fg))
-                            .into_any_element()
+                        type_icon_badge(
+                            ("file-row-icon-fallback", row_ix),
+                            file_badge_bg,
+                            ui_icon(IconName::File, Size::Medium).text_color(muted_fg),
+                        )
                     }
                 };
                 div()
@@ -902,6 +882,20 @@ impl KuraApp {
                 }
             })
     }
+}
+
+fn type_icon_badge(id: (&'static str, usize), bg: Hsla, child: impl IntoElement) -> AnyElement {
+    div()
+        .id(id)
+        .size(px(22.0))
+        .rounded_sm()
+        .bg(bg)
+        .flex()
+        .items_center()
+        .justify_center()
+        .test_support()
+        .child(child)
+        .into_any_element()
 }
 
 #[cfg(test)]

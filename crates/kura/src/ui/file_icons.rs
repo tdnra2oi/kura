@@ -10,7 +10,7 @@ use std::path::Path;
 use std::pin::Pin;
 use std::sync::Arc;
 
-/// Maximum number of file icon entries retained in memory (~2 MiB at 32x32 BGRA8).
+/// Maximum number of file icon entries retained in memory (~0.5-2 MiB for 16x16-32x32 BGRA8).
 pub(super) const DEFAULT_MAX_CACHED_ICONS: usize = 512;
 
 pub(super) type IconBatchFuture =
