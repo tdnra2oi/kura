@@ -76,11 +76,13 @@ flowchart LR
             ExternalAppsUI["ui/external_apps.rs (外部アプリ起動コマンド・コンテキスト／ツールバーメニュー構築)"]
             FilterBar["ui/filter_bar.rs (現在フォルダ内のインラインファイル名絞り込みバー)"]
             QuickSwitcherUI["ui/quick_switcher.rs (Ctrl+K クイック検索パレット)"]
+            FileIcons["ui/file_icons.rs (FileIconStore: 非同期 OS アイコン取得・LRU キャッシュ)"]
             FileList["ui/file_list.rs (ファイル一覧・DataTable / FileTableDelegate)"]
             Shortcuts["ui/shortcuts.rs (キーボードショートカット・アクション登録・フォーカス復帰)"]
 
             Sidebar --> WorkspacesUI
             Sidebar --> FolderTreeUI
+            FileList --> FileIcons
         end
 
         subgraph UIShared["UI 共通基盤"]
@@ -105,6 +107,7 @@ flowchart LR
         FsCore["fs.rs / fs/recycle_bin.rs (ディレクトリ／サブディレクトリ読込・検証・フォルダ作成・リネーム・コピー／移動・ゴミ箱削除・ドライブ検出)"]
         ClipboardCore["clipboard.rs (FileClipboard トレイト・Windows CF_HDROP + Preferred DropEffect 連携・テスト用インメモリ実装)"]
         ExternalAppCore["external_app.rs (外部アプリ定義・Windows 実行ファイル探索・引数構築・プロセス起動)"]
+        FileIconCore["file_icon.rs / file_icon/win32.rs (アイコンキャッシュキー分類・Windows Shell アイコン BGRA 抽出)"]
         FormatCore["format.rs (サイズ・更新日時の表示整形)"]
         FilterCore["filter.rs (大文字小文字非区別のファイル名絞り込み)"]
         QuickSwitcherCore["quick_switcher.rs (タブ・ブックマーク横断の候補収集・部分一致／Fuzzy 検索)"]
@@ -143,6 +146,7 @@ flowchart LR
     FolderTreeUI --> FsCore
     FileList --> FormatCore
     FileList --> FilterCore
+    FileIcons --> FileIconCore
     QuickSwitcherUI --> QuickSwitcherCore
     Toolbar --> PathCore
     Toolbar --> FsCore
@@ -179,7 +183,8 @@ flowchart LR
 | `src/ui/external_apps.rs` | 外部アプリ連携（Zed / Terminal / Explorer）の DI 起動・エラーバナー連携・ファイル行／余白コンテキストメニューおよびツールバー操作メニュー構築 |
 | `src/ui/filter_bar.rs` | `FileFilterBar`（タブ単位でメモリ保持・復元するインラインファイル名絞り込みバー）の描画・入力イベント処理・クリア／解除操作 |
 | `src/ui/quick_switcher.rs` | `QuickSwitcher`（`Ctrl+K` で開閉するモーダル検索パレット・`uniform_list` 仮想スクロール・キーボード操作）の描画・入力イベント処理 |
-| `src/ui/file_list.rs` | `FileTableDelegate` 実装と `gpui-kit` `DataTable`（`TableState`）による 4 列ファイル一覧・インラインリネームセル・空／エラー表示・行内 `+Tab` アクションの描画 |
+| `src/ui/file_icons.rs` | `FileIconStore`（可視行オンデマンドの非同期 OS アイコンバッチ取得・`RenderImage` 変換・LRU キャッシュと `App::drop_image` 解放・リフレッシュ時のパス単位無効化） |
+| `src/ui/file_list.rs` | `FileTableDelegate` 実装と `gpui-kit` `DataTable`（`TableState`）による 4 列ファイル一覧・OS ファイル種別／実行ファイルアイコン描画・インラインリネームセル・空／エラー表示・行内 `+Tab` アクションの描画 |
 | `src/ui/transient_inputs.rs` | `TransientInputs`（排他的な一時インラインエディタ：`WorkspaceName` / `AddressBar` / `NewFolder` / `EntryRename`、および `QuickSwitcher`・`FileFilterBar`）の所有・ライフサイクル・フォーカス復帰調停 |
 | `src/ui/shortcuts.rs` | アプリケーション全体のキーボードショートカット定義・キーコンテキスト別バインド登録（`DataTable` / `KuraApp`・`Input` / `Tree` / `PopupMenu` 非競合）およびアクションハンドラ・フォーカス復帰ヘルパー |
 | `src/ui/theme.rs` | `ActiveTheme`（`cx.theme()`）と連携する 3 段階サーフェス配色・共通ボタンスタイル用ヘルパー関数 |
@@ -198,6 +203,7 @@ flowchart LR
 | `src/fs.rs` | ディレクトリ／サブディレクトリ読込・ソート・移動先ディレクトリ検証・ファイル名検証・新規フォルダ作成・リネーム・コピー／移動（再帰コピー・同一フォルダ複製名生成・別ドライブ間移動フォールバック）・ドライブ検出、および `fs/recycle_bin.rs`（Windows `IFileOperation` によるゴミ箱削除）と単体テスト |
 | `src/clipboard.rs` | `FileClipboard` トレイト・Windows OS クリップボード（`CF_HDROP` + `Preferred DropEffect`）実装・`DROPFILES` バイナリ変換ヘルパーおよびテスト用 `InMemoryClipboard` と単体テスト |
 | `src/external_app.rs` | 外部アプリ定義（`ExternalApp` / `ExternalAppTarget` / `ExternalAppError`）・Windows 実行ファイル探索（Zed / Windows Terminal・シェルフォールバック）・`explorer.exe /select,` 引数構築およびプロセス起動と単体テスト |
+| `src/file_icon.rs` | ファイルアイコンキャッシュキー分類（`IconCacheKey`：拡張子単位・拡張子なし・パス単位）・BGRA ビットマップ表現（`ShellIconBitmap`）および `file_icon/win32.rs`（`SHGetFileInfoW`・COM 初期化・RAII GDI ハンドル解放・レガシーマスク対応）と単体テスト |
 | `src/format.rs` | ファイルサイズ・更新日時の表示整形（`format_size`, `format_modified`）と単体テスト |
 | `src/filter.rs` | 大文字小文字非区別のファイル名絞り込み（`matches_filename_filter`, `filter_entry_indices`）と単体テスト |
 | `src/quick_switcher.rs` | `Tabs`・`Bookmarks`・他 `Workspaces` の候補収集（重複排除含む）と部分一致／Fuzzy 検索・スコアリング（`collect_candidates`, `search_candidates`）と単体テスト |
@@ -232,6 +238,7 @@ flowchart LR
 | クレート | 使用元 | 役割 | 採用理由 |
 | :--- | :--- | :--- | :--- |
 | `gpui-kit` | `kura` | GPUI 基盤（ウィンドウ管理・GPU 描画・イベント処理）および `gpui-component` UI コンポーネント群（`DataTable`・`ActiveTheme` 等） | WebView を使わず Rust ネイティブで軽量・高フレームレートな UI と Windows 日本語 IME 入力・共通コンポーネント基盤を実現するため |
+| `image` | `kura` | ラスター画像バッファ（`RgbaImage` / `Frame`） | Windows Shell から抽出した 32bpp BGRA アイコンデータをエンコード無しで GPUI の `RenderImage` へ変換するため（`gpui-kit` と同一クレートを共有） |
 | `notify` | `kura` | ファイルシステム変更監視 | Windows の `ReadDirectoryChangesW` を通じてアクティブディレクトリの外部変更を低負荷に検知し、一覧を自動リロードするため |
 | `async-channel` | `kura` | 監視スレッドから GPUI UI タスクへの有界通知チャネル | 容量 1 の bounded チャネルで大量の OS 変更イベントを非ブロッキングに畳み込み、GPUI の非同期タスクへ安全に橋渡しするため |
 | `open` | `kura` | ファイルの既定アプリ起動 | 選択したファイルを OS の関連付けアプリでそのまま開くため |

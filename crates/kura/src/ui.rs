@@ -3,6 +3,7 @@ mod dir_loader;
 mod dir_watcher;
 mod drive_watcher;
 mod external_apps;
+mod file_icons;
 mod file_list;
 mod file_ops;
 mod filter_bar;

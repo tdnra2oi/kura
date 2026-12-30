@@ -1,5 +1,8 @@
 use super::app::KuraApp;
 use super::external_apps::{append_external_app_menu_items, build_entry_context_menu};
+#[cfg(test)]
+use super::file_icons::noop_icon_resolver;
+use super::file_icons::{FileIconStore, IconBatchResolver};
 use super::icons::{IconName, ui_icon};
 use super::theme::{pill_action_button, surface_colors};
 use super::transient_inputs::{FocusPolicy, InlineEditorKind};
@@ -10,8 +13,8 @@ use gpui_kit::component::table::{Column, DataTable, TableDelegate, TableState};
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, Size};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    App, Context, Div, FontWeight, IntoElement, MouseButton, Pixels, Point, SharedString, Stateful,
-    TestSupportExt as _, WeakEntity, Window, div, px, rems,
+    App, Context, Div, FontWeight, IntoElement, MouseButton, ObjectFit, Pixels, Point,
+    SharedString, Stateful, TestSupportExt as _, WeakEntity, Window, div, img, px, rems,
 };
 use kura_core::external_app::ExternalAppTarget;
 use kura_core::filter::filter_entry_indices;
@@ -106,11 +109,12 @@ pub(super) struct FileTableDelegate {
     /// Row index captured on right mouse-down so the unified `file-list-area`
     /// context menu knows whether the click hit a specific row or empty space.
     right_clicked_row: Rc<Cell<Option<usize>>>,
+    file_icons: FileIconStore,
 }
 
 impl FileTableDelegate {
     /// Creates a delegate bound to the parent `KuraApp` for inline row actions.
-    pub(super) fn new(app: WeakEntity<KuraApp>) -> Self {
+    pub(super) fn new(app: WeakEntity<KuraApp>, icon_resolver: IconBatchResolver) -> Self {
         Self {
             columns: FileColumn::default_columns(),
             all_entries: Vec::new(),
@@ -120,7 +124,17 @@ impl FileTableDelegate {
             app: Some(app),
             armed_row: Rc::new(Cell::new(None)),
             right_clicked_row: Rc::new(Cell::new(None)),
+            file_icons: FileIconStore::new(icon_resolver),
         }
+    }
+
+    pub(super) fn file_icons_mut(&mut self) -> &mut FileIconStore {
+        &mut self.file_icons
+    }
+
+    /// Invalidates cached per-path icons inside `dir` so refreshed `.exe`/`.lnk`/`.ico` files reload.
+    pub(super) fn invalidate_dir_path_icons(&mut self, dir: &Path, cx: &mut App) {
+        self.file_icons.invalidate_dir_path_icons(dir, cx);
     }
 
     /// Consumes the row index recorded by the most recent right mouse-down on a row.
@@ -278,6 +292,7 @@ impl FileTableDelegate {
             app: None,
             armed_row: Rc::new(Cell::new(None)),
             right_clicked_row: Rc::new(Cell::new(None)),
+            file_icons: FileIconStore::new(noop_icon_resolver()),
         }
     }
 
@@ -391,10 +406,39 @@ impl TableDelegate for FileTableDelegate {
 
         match col {
             FileColumn::Type => {
-                let (icon, color) = if entry.is_dir {
-                    (IconName::Folder, dir_fg)
+                let icon_element = if entry.is_dir {
+                    div()
+                        .id(("file-row-icon-folder", row_ix))
+                        .size_4()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .test_support()
+                        .child(ui_icon(IconName::Folder, Size::Medium).text_color(dir_fg))
+                        .into_any_element()
                 } else {
-                    (IconName::File, muted_fg)
+                    let entry_path = entry.path.clone();
+                    if let Some(native_icon) = self.file_icons.icon_for_file(&entry_path, cx) {
+                        div()
+                            .id(("file-row-icon-native", row_ix))
+                            .size_4()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .test_support()
+                            .child(img(native_icon).size_4().object_fit(ObjectFit::Contain))
+                            .into_any_element()
+                    } else {
+                        div()
+                            .id(("file-row-icon-fallback", row_ix))
+                            .size_4()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .test_support()
+                            .child(ui_icon(IconName::File, Size::Medium).text_color(muted_fg))
+                            .into_any_element()
+                    }
                 };
                 div()
                     .w_full()
@@ -402,7 +446,7 @@ impl TableDelegate for FileTableDelegate {
                     .flex()
                     .items_center()
                     .when(is_cut, |d| d.opacity(0.5))
-                    .child(ui_icon(icon, Size::Medium).text_color(color))
+                    .child(icon_element)
                     .into_any_element()
             }
             FileColumn::Name => {
