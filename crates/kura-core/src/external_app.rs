@@ -216,23 +216,44 @@ pub fn launch_external_app(
     app: ExternalApp,
     target: &ExternalAppTarget,
 ) -> Result<(), ExternalAppError> {
+    let local_app_data = dirs::data_local_dir();
+    launch_external_app_with(app, target, local_app_data.as_deref(), |command| {
+        command.spawn().map(|_| ())
+    })
+}
+
+fn launch_external_app_with<F>(
+    app: ExternalApp,
+    target: &ExternalAppTarget,
+    local_app_data: Option<&Path>,
+    mut spawn: F,
+) -> Result<(), ExternalAppError>
+where
+    F: FnMut(&mut Command) -> io::Result<()>,
+{
     match app {
-        ExternalApp::Zed => launch_zed(target),
-        ExternalApp::Terminal => launch_terminal(target),
-        ExternalApp::Explorer => launch_explorer(target),
+        ExternalApp::Zed => launch_zed_with(target, local_app_data, &mut spawn),
+        ExternalApp::Terminal => launch_terminal_with(target, &mut spawn),
+        ExternalApp::Explorer => launch_explorer_with(target, &mut spawn),
     }
 }
 
-fn launch_zed(target: &ExternalAppTarget) -> Result<(), ExternalAppError> {
-    let local_app_data = dirs::data_local_dir();
-    for spec in zed_candidate_specs(local_app_data.as_deref()) {
+fn launch_zed_with<F>(
+    target: &ExternalAppTarget,
+    local_app_data: Option<&Path>,
+    spawn: &mut F,
+) -> Result<(), ExternalAppError>
+where
+    F: FnMut(&mut Command) -> io::Result<()>,
+{
+    for spec in zed_candidate_specs(local_app_data) {
         let mut command = Command::new(&spec.program);
         command.args(build_zed_args(spec.kind, target));
         #[cfg(windows)]
         command.creation_flags(CREATE_NO_WINDOW);
 
-        match command.spawn() {
-            Ok(_) => return Ok(()),
+        match spawn(&mut command) {
+            Ok(()) => return Ok(()),
             Err(err) if err.kind() == io::ErrorKind::NotFound => {}
             Err(err) => return Err(map_spawn_error(ExternalApp::Zed, &err)),
         }
@@ -244,7 +265,13 @@ fn launch_zed(target: &ExternalAppTarget) -> Result<(), ExternalAppError> {
     })
 }
 
-fn launch_terminal(target: &ExternalAppTarget) -> Result<(), ExternalAppError> {
+fn launch_terminal_with<F>(
+    target: &ExternalAppTarget,
+    spawn: &mut F,
+) -> Result<(), ExternalAppError>
+where
+    F: FnMut(&mut Command) -> io::Result<()>,
+{
     let working_dir = target.terminal_working_dir();
 
     for spec in terminal_candidate_specs() {
@@ -260,8 +287,8 @@ fn launch_terminal(target: &ExternalAppTarget) -> Result<(), ExternalAppError> {
             }
         }
 
-        match command.spawn() {
-            Ok(_) => return Ok(()),
+        match spawn(&mut command) {
+            Ok(()) => return Ok(()),
             Err(err) if err.kind() == io::ErrorKind::NotFound => {}
             Err(err) => return Err(map_spawn_error(ExternalApp::Terminal, &err)),
         }
@@ -273,7 +300,13 @@ fn launch_terminal(target: &ExternalAppTarget) -> Result<(), ExternalAppError> {
     })
 }
 
-fn launch_explorer(target: &ExternalAppTarget) -> Result<(), ExternalAppError> {
+fn launch_explorer_with<F>(
+    target: &ExternalAppTarget,
+    spawn: &mut F,
+) -> Result<(), ExternalAppError>
+where
+    F: FnMut(&mut Command) -> io::Result<()>,
+{
     let mut command = Command::new("explorer.exe");
     if target.is_dir {
         command.arg(&target.path);
@@ -285,10 +318,7 @@ fn launch_explorer(target: &ExternalAppTarget) -> Result<(), ExternalAppError> {
         command.arg(select_arg);
     }
 
-    command
-        .spawn()
-        .map(|_| ())
-        .map_err(|err| map_spawn_error(ExternalApp::Explorer, &err))
+    spawn(&mut command).map_err(|err| map_spawn_error(ExternalApp::Explorer, &err))
 }
 
 fn map_spawn_error(app: ExternalApp, err: &io::Error) -> ExternalAppError {
@@ -414,5 +444,132 @@ mod tests {
             build_explorer_select_raw_arg(path),
             OsString::from("/select,\"work/my folder/a,b.txt\"")
         );
+    }
+
+    #[test]
+    fn launch_zed_with_falls_back_on_not_found_and_stops_on_other_errors() {
+        let local_data = Path::new("user/local");
+        let dir_target = ExternalAppTarget::directory(PathBuf::from("workspace/project"));
+
+        let mut attempted = Vec::new();
+        let res =
+            launch_external_app_with(ExternalApp::Zed, &dir_target, Some(local_data), |cmd| {
+                let program = PathBuf::from(cmd.get_program());
+                attempted.push(program.clone());
+                if program.ends_with(Path::new("bin").join("zed.exe")) {
+                    Ok(())
+                } else {
+                    Err(io::Error::from(io::ErrorKind::NotFound))
+                }
+            });
+        assert_eq!(res, Ok(()));
+        assert_eq!(attempted.len(), 2);
+
+        let all_missing =
+            launch_external_app_with(ExternalApp::Zed, &dir_target, Some(local_data), |_| {
+                Err(io::Error::from(io::ErrorKind::NotFound))
+            });
+        let err = all_missing.expect_err("expected NotFound");
+        assert!(err.is_not_found());
+        assert!(err.to_string().contains("Zed was not found"));
+
+        let mut attempts_before_denied = 0;
+        let denied =
+            launch_external_app_with(ExternalApp::Zed, &dir_target, Some(local_data), |_| {
+                attempts_before_denied += 1;
+                Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "access denied",
+                ))
+            });
+        let err = denied.expect_err("expected SpawnFailed");
+        assert!(!err.is_not_found());
+        assert_eq!(attempts_before_denied, 1);
+        assert_eq!(err.to_string(), "Failed to launch Zed: access denied");
+    }
+
+    #[test]
+    fn launch_terminal_with_falls_back_from_wt_to_console_shell_and_reports_errors() {
+        let file_target = ExternalAppTarget::file(PathBuf::from("workspace/project/main.rs"));
+
+        let mut attempted = Vec::new();
+        let mut captured_cwd = None;
+        let res = launch_external_app_with(ExternalApp::Terminal, &file_target, None, |cmd| {
+            let prog = cmd.get_program().to_os_string();
+            attempted.push(prog.clone());
+            if prog == "pwsh.exe" {
+                captured_cwd = cmd.get_current_dir().map(Path::to_path_buf);
+                Ok(())
+            } else {
+                Err(io::Error::from(io::ErrorKind::NotFound))
+            }
+        });
+        assert_eq!(res, Ok(()));
+        assert_eq!(
+            attempted,
+            vec![OsString::from("wt.exe"), OsString::from("pwsh.exe")]
+        );
+        assert_eq!(captured_cwd, Some(PathBuf::from("workspace/project")));
+
+        let all_missing =
+            launch_external_app_with(ExternalApp::Terminal, &file_target, None, |_| {
+                Err(io::Error::from(io::ErrorKind::NotFound))
+            });
+        assert!(all_missing.expect_err("expected NotFound").is_not_found());
+
+        let denied = launch_external_app_with(ExternalApp::Terminal, &file_target, None, |_| {
+            Err(io::Error::new(io::ErrorKind::PermissionDenied, "blocked"))
+        });
+        assert_eq!(
+            denied.expect_err("expected SpawnFailed").to_string(),
+            "Failed to launch Terminal: blocked"
+        );
+    }
+
+    #[test]
+    fn launch_explorer_with_handles_directory_file_and_errors() {
+        let dir_target = ExternalAppTarget::directory(PathBuf::from("workspace/project"));
+        let file_target = ExternalAppTarget::file(PathBuf::from("workspace/project/a,b.txt"));
+
+        let mut seen_programs = Vec::new();
+        assert_eq!(
+            launch_external_app_with(ExternalApp::Explorer, &dir_target, None, |cmd| {
+                seen_programs.push(cmd.get_program().to_os_string());
+                Ok(())
+            }),
+            Ok(())
+        );
+        assert_eq!(
+            launch_external_app_with(ExternalApp::Explorer, &file_target, None, |cmd| {
+                seen_programs.push(cmd.get_program().to_os_string());
+                Ok(())
+            }),
+            Ok(())
+        );
+        assert_eq!(
+            seen_programs,
+            vec![
+                OsString::from("explorer.exe"),
+                OsString::from("explorer.exe")
+            ]
+        );
+
+        let missing = launch_external_app_with(ExternalApp::Explorer, &dir_target, None, |_| {
+            Err(io::Error::from(io::ErrorKind::NotFound))
+        });
+        let err = missing.expect_err("expected NotFound");
+        assert!(err.is_not_found());
+        assert_eq!(err.to_string(), "Explorer was not found.");
+
+        let entry = FileEntry {
+            name: "a,b.txt".to_string(),
+            path: PathBuf::from("workspace/project/a,b.txt"),
+            is_dir: false,
+            size: 12,
+            modified: None,
+        };
+        let from_entry = ExternalAppTarget::from_entry(&entry);
+        assert_eq!(from_entry.path(), Path::new("workspace/project/a,b.txt"));
+        assert!(!from_entry.is_dir());
     }
 }
