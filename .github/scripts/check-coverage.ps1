@@ -17,9 +17,57 @@ $ErrorActionPreference = 'Stop'
 
 $invariant = [System.Globalization.CultureInfo]::InvariantCulture
 
-$excludedFiles = @(
-    'crates/kura/src/main.rs'
-    'crates/kura/src/ui/test_helpers.rs'
+# Explicit exclusion list for entrypoints, test-only helpers, and thin OS / Win32 FFI adapters.
+# Keep pure logic in monitored parent modules so every excluded file stays a thin OS boundary.
+$excludedEntries = @(
+    [pscustomobject]@{
+        Path     = 'crates/kura/src/main.rs'
+        Category = 'Entrypoint'
+        Reason   = 'Application binary entrypoint'
+        Found    = $false
+        Covered  = [long]0
+        Count    = [long]0
+    }
+    [pscustomobject]@{
+        Path     = 'crates/kura/src/ui/test_helpers.rs'
+        Category = 'Test harness'
+        Reason   = 'Test-only UI fixture helpers'
+        Found    = $false
+        Covered  = [long]0
+        Count    = [long]0
+    }
+    [pscustomobject]@{
+        Path     = 'crates/kura-core/src/clipboard/win32.rs'
+        Category = 'Win32 FFI'
+        Reason   = 'Thin Win32 clipboard adapter (pure DROPFILES logic lives in clipboard.rs)'
+        Found    = $false
+        Covered  = [long]0
+        Count    = [long]0
+    }
+    [pscustomobject]@{
+        Path     = 'crates/kura-core/src/file_icon/win32.rs'
+        Category = 'Win32 FFI'
+        Reason   = 'Thin Win32 Shell/GDI icon adapter (pure pixel logic lives in file_icon.rs)'
+        Found    = $false
+        Covered  = [long]0
+        Count    = [long]0
+    }
+    [pscustomobject]@{
+        Path     = 'crates/kura-core/src/fs/recycle_bin.rs'
+        Category = 'COM/Shell'
+        Reason   = 'Thin Windows COM IFileOperation Recycle Bin adapter'
+        Found    = $false
+        Covered  = [long]0
+        Count    = [long]0
+    }
+    [pscustomobject]@{
+        Path     = 'crates/kura/src/ui/drive_watcher/win32.rs'
+        Category = 'Win32 FFI'
+        Reason   = 'Thin Win32 WM_DEVICECHANGE message-loop adapter (debounce logic lives in drive_watcher.rs)'
+        Found    = $false
+        Covered  = [long]0
+        Count    = [long]0
+    }
 )
 
 $layerRules = @(
@@ -101,20 +149,23 @@ foreach ($entry in @($report.data)) {
             continue
         }
 
-        $isExcluded = $false
-        foreach ($excluded in $excludedFiles) {
-            if ([string]::Equals($relPath, $excluded, [System.StringComparison]::OrdinalIgnoreCase)) {
-                $isExcluded = $true
-                break
-            }
-        }
-        if ($isExcluded) {
-            continue
-        }
-
         $lineSummary = $file.summary.lines
         $lineCount = [long]$lineSummary.count
         $lineCovered = [long]$lineSummary.covered
+
+        $matchedExclusion = $null
+        foreach ($excluded in $excludedEntries) {
+            if ([string]::Equals($relPath, $excluded.Path, [System.StringComparison]::OrdinalIgnoreCase)) {
+                $matchedExclusion = $excluded
+                break
+            }
+        }
+        if ($null -ne $matchedExclusion) {
+            $matchedExclusion.Found = $true
+            $matchedExclusion.Covered += $lineCovered
+            $matchedExclusion.Count += $lineCount
+            continue
+        }
 
         $totalLines += $lineCount
         $coveredLines += $lineCovered
@@ -130,7 +181,7 @@ foreach ($entry in @($report.data)) {
                 if ($filePercent -lt $rule.MinPercent) {
                     $pctStr = Format-Percent $filePercent
                     $thresholdStr = Format-Threshold $rule.MinPercent
-                    Write-Output "::warning file=$relPath,title=Coverage below layer threshold::$relPath line coverage is $pctStr% ($lineCovered/$lineCount lines), below the $($rule.Layer) threshold of $thresholdStr%."
+                    Write-Output "::warning file=$relPath,title=Coverage below layer advisory threshold::$relPath line coverage is $pctStr% ($lineCovered/$lineCount lines), below the $($rule.Layer) advisory threshold of $thresholdStr% (review spec coverage or OS/FFI boundaries; do not add padding tests)."
                     $warnings.Add([pscustomobject]@{
                         File      = $relPath
                         Layer     = $rule.Layer
@@ -161,21 +212,20 @@ $sortedWarnings = @($warnings | Sort-Object -Property Percent, File)
 
 $statusLabel = if ($overallPassed) { 'Passed' } else { 'Failed' }
 $statusIcon = if ($overallPassed) { '✅' } else { '❌' }
-$excludedDisplay = ($excludedFiles | ForEach-Object { "``$_``" }) -join ', '
 
-Write-Output "Overall line coverage (excluding $($excludedFiles -join ', ')): $overallPctStr% ($coveredLines/$totalLines lines) - $statusLabel (threshold: >= $overallMinStr%)"
-Write-Output "Layer soft checks (crates/kura-core/ >= $coreMinStr%, crates/kura/src/ui/ >= $uiMinStr%): $($sortedWarnings.Count) warning(s)"
+Write-Output "Overall line coverage (monitored files; $($excludedEntries.Count) excluded): $overallPctStr% ($coveredLines/$totalLines lines) - $statusLabel (threshold: >= $overallMinStr%)"
+Write-Output "Layer advisory checks (crates/kura-core/ >= $coreMinStr%, crates/kura/src/ui/ >= $uiMinStr%): $($sortedWarnings.Count) warning(s)"
 
 $summaryLines = [System.Collections.Generic.List[string]]::new()
 $summaryLines.Add('')
 $summaryLines.Add('### Coverage Gate & Layer Checks')
 $summaryLines.Add('')
-$summaryLines.Add("- **Overall line coverage** (excluding $excludedDisplay): **$overallPctStr%** ($coveredLines / $totalLines lines) — $statusIcon $statusLabel (threshold: >= $overallMinStr%)")
-$summaryLines.Add("- **Layer soft checks** (``crates/kura-core/`` >= $coreMinStr%, ``crates/kura/src/ui/`` >= $uiMinStr%): **$($sortedWarnings.Count) warning(s)**")
+$summaryLines.Add("- **Overall line coverage** (monitored files; $($excludedEntries.Count) excluded): **$overallPctStr%** ($coveredLines / $totalLines lines) — $statusIcon $statusLabel (threshold: >= $overallMinStr%)")
+$summaryLines.Add("- **Layer advisory checks** (``crates/kura-core/`` >= $coreMinStr%, ``crates/kura/src/ui/`` >= $uiMinStr%): **$($sortedWarnings.Count) warning(s)** — advisory signal to review specification coverage or OS/FFI boundaries (not a target for padding tests)")
 
 if ($sortedWarnings.Count -gt 0) {
     $summaryLines.Add('')
-    $summaryLines.Add('| File | Layer | Lines | Coverage | Threshold |')
+    $summaryLines.Add('| File | Layer | Lines | Coverage | Advisory Threshold |')
     $summaryLines.Add('| --- | --- | ---: | ---: | ---: |')
     foreach ($w in $sortedWarnings) {
         $wPctStr = Format-Percent $w.Percent
@@ -183,6 +233,30 @@ if ($sortedWarnings.Count -gt 0) {
         $summaryLines.Add("| ``$($w.File)`` | ``$($w.Layer)`` | $($w.Covered) / $($w.Count) | $wPctStr% | $wThresholdStr% |")
     }
 }
+
+$summaryLines.Add('')
+$summaryLines.Add('<details>')
+$summaryLines.Add("<summary>Excluded files ($($excludedEntries.Count))</summary>")
+$summaryLines.Add('')
+$summaryLines.Add('| File | Category | Lines | Coverage | Reason |')
+$summaryLines.Add('| --- | --- | ---: | ---: | --- |')
+foreach ($ex in $excludedEntries) {
+    if ($ex.Found -and $ex.Count -gt 0) {
+        $exPctStr = "$(Format-Percent (($ex.Covered / [double]$ex.Count) * 100.0))%"
+        $exLinesStr = "$($ex.Covered) / $($ex.Count)"
+    }
+    elseif ($ex.Found) {
+        $exPctStr = '-'
+        $exLinesStr = '0 / 0'
+    }
+    else {
+        $exPctStr = 'N/A'
+        $exLinesStr = '-'
+    }
+    $summaryLines.Add("| ``$($ex.Path)`` | $($ex.Category) | $exLinesStr | $exPctStr | $($ex.Reason) |")
+}
+$summaryLines.Add('')
+$summaryLines.Add('</details>')
 
 if (-not [string]::IsNullOrWhiteSpace($SummaryPath)) {
     $summaryLines | Out-File -FilePath $SummaryPath -Append -Encoding utf8
