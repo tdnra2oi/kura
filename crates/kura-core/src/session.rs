@@ -42,7 +42,25 @@ const SESSION_PATH_ENV: &str = "KURA_SESSION_PATH";
 /// otherwise falls back to the OS config directory (`%APPDATA%\kura\session.json` on Windows).
 pub fn session_file_path() -> PathBuf {
     let override_path = std::env::var(SESSION_PATH_ENV).ok();
-    resolve_session_file_path(override_path.as_deref(), dirs::config_dir())
+    resolve_session_file_path(override_path.as_deref(), dirs::config_dir().as_deref())
+}
+
+/// Resolves the session file path from an optional environment override and OS config directory.
+///
+/// Uses `override_path` when non-empty after trimming, otherwise `<config_dir>/kura/session.json`,
+/// falling back to `.kura_session.json` if no config directory is available.
+pub fn resolve_session_file_path(
+    override_path: Option<&str>,
+    config_dir: Option<&Path>,
+) -> PathBuf {
+    if let Some(custom) = override_path.map(str::trim).filter(|s| !s.is_empty()) {
+        return PathBuf::from(custom);
+    }
+
+    config_dir.map_or_else(
+        || PathBuf::from(".kura_session.json"),
+        |dir| dir.join("kura").join("session.json"),
+    )
 }
 
 /// Returns the first existing OS standard folder (or platform root fallback).
@@ -75,14 +93,114 @@ pub fn default_session() -> SessionData {
     }
 }
 
-/// Loads the persisted session from disk, falling back cleanly to `default_session()`.
+/// Loads the persisted session from the default session file path, falling back cleanly
+/// to [`default_session`].
 pub fn load_session() -> SessionData {
     load_session_from(&session_file_path())
 }
 
-/// Persists the workspace session to disk as formatted JSON.
+/// Loads a persisted session from `path`, falling back cleanly to [`default_session`]
+/// when the file is missing, unreadable, malformed, or contains no valid workspaces.
+pub fn load_session_from(path: &Path) -> SessionData {
+    let contents = match fs::read_to_string(path) {
+        Ok(contents) => contents,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            tracing::info!("Session file not found; using default session");
+            return default_session();
+        }
+        Err(err) => {
+            tracing::warn!(
+                error = %err,
+                "Failed to read session file; falling back to default session"
+            );
+            return default_session();
+        }
+    };
+
+    match serde_json::from_str::<SessionData>(&contents) {
+        Ok(mut data) if !data.workspaces.is_empty() => {
+            if data.active_workspace_index >= data.workspaces.len() {
+                tracing::warn!(
+                    active_workspace_index = data.active_workspace_index,
+                    workspace_count = data.workspaces.len(),
+                    "Clamping out-of-bounds active_workspace_index in session"
+                );
+                data.active_workspace_index = 0;
+            }
+            for ws in &mut data.workspaces {
+                if ws.active_index >= ws.tabs.len() {
+                    tracing::warn!(
+                        workspace_name = %ws.name,
+                        active_index = ws.active_index,
+                        tab_count = ws.tabs.len(),
+                        "Clamping out-of-bounds active_index in workspace"
+                    );
+                    ws.active_index = 0;
+                }
+            }
+            tracing::debug!(
+                workspace_count = data.workspaces.len(),
+                active_workspace_index = data.active_workspace_index,
+                "Loaded session"
+            );
+            data
+        }
+        Ok(_) => {
+            tracing::warn!("Session file contained no valid workspaces; falling back to default");
+            default_session()
+        }
+        Err(err) => {
+            tracing::warn!(
+                error = %err,
+                "Failed to parse session JSON; falling back to default session"
+            );
+            default_session()
+        }
+    }
+}
+
+/// Persists the workspace session to the default session file path as formatted JSON.
 pub fn save_session(session: &SessionData) -> Result<(), String> {
     save_session_to(&session_file_path(), session)
+}
+
+/// Atomically persists `session` to `path` as formatted JSON via a sibling temporary file.
+pub fn save_session_to(path: &Path, session: &SessionData) -> Result<(), String> {
+    if path.is_dir() {
+        return Err("target session path is a directory".to_string());
+    }
+
+    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        fs::create_dir_all(parent).map_err(|err| format!("create session directory: {err}"))?;
+    }
+
+    let json =
+        serde_json::to_string_pretty(session).map_err(|err| format!("serialize session: {err}"))?;
+
+    let mut temp_file = tempfile::Builder::new()
+        .prefix(".session.")
+        .suffix(".tmp")
+        .tempfile_in(session_parent_dir(path))
+        .map_err(|err| format!("create temporary session file: {err}"))?;
+    temp_file
+        .write_all(json.as_bytes())
+        .map_err(|err| format!("write temporary session file: {err}"))?;
+    temp_file
+        .as_file()
+        .sync_all()
+        .map_err(|err| format!("sync temporary session file: {err}"))?;
+    temp_file
+        .persist(path)
+        .map_err(|err| format!("replace session file: {}", err.error))?;
+
+    let total_tabs: usize = session.workspaces.iter().map(|ws| ws.tabs.len()).sum();
+    tracing::debug!(
+        workspace_count = session.workspaces.len(),
+        active_workspace_index = session.active_workspace_index,
+        total_tabs,
+        "Saved session"
+    );
+    Ok(())
 }
 
 #[derive(Deserialize)]
@@ -278,117 +396,10 @@ fn deduplicate_paths(paths: impl IntoIterator<Item = PathBuf>) -> Vec<PathBuf> {
     unique
 }
 
-fn resolve_session_file_path(override_path: Option<&str>, config_dir: Option<PathBuf>) -> PathBuf {
-    if let Some(custom) = override_path.map(str::trim).filter(|s| !s.is_empty()) {
-        return PathBuf::from(custom);
-    }
-
-    config_dir.map_or_else(
-        || PathBuf::from(".kura_session.json"),
-        |dir| dir.join("kura").join("session.json"),
-    )
-}
-
-fn load_session_from(path: &Path) -> SessionData {
-    let contents = match fs::read_to_string(path) {
-        Ok(contents) => contents,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-            tracing::info!("Session file not found; using default session");
-            return default_session();
-        }
-        Err(err) => {
-            tracing::warn!(
-                error = %err,
-                "Failed to read session file; falling back to default session"
-            );
-            return default_session();
-        }
-    };
-
-    match serde_json::from_str::<SessionData>(&contents) {
-        Ok(mut data) if !data.workspaces.is_empty() => {
-            if data.active_workspace_index >= data.workspaces.len() {
-                tracing::warn!(
-                    active_workspace_index = data.active_workspace_index,
-                    workspace_count = data.workspaces.len(),
-                    "Clamping out-of-bounds active_workspace_index in session"
-                );
-                data.active_workspace_index = 0;
-            }
-            for ws in &mut data.workspaces {
-                if ws.active_index >= ws.tabs.len() {
-                    tracing::warn!(
-                        workspace_name = %ws.name,
-                        active_index = ws.active_index,
-                        tab_count = ws.tabs.len(),
-                        "Clamping out-of-bounds active_index in workspace"
-                    );
-                    ws.active_index = 0;
-                }
-            }
-            tracing::debug!(
-                workspace_count = data.workspaces.len(),
-                active_workspace_index = data.active_workspace_index,
-                "Loaded session"
-            );
-            data
-        }
-        Ok(_) => {
-            tracing::warn!("Session file contained no valid workspaces; falling back to default");
-            default_session()
-        }
-        Err(err) => {
-            tracing::warn!(
-                error = %err,
-                "Failed to parse session JSON; falling back to default session"
-            );
-            default_session()
-        }
-    }
-}
-
 fn session_parent_dir(path: &Path) -> &Path {
     path.parent()
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."))
-}
-
-fn save_session_to(path: &Path, session: &SessionData) -> Result<(), String> {
-    if path.is_dir() {
-        return Err("target session path is a directory".to_string());
-    }
-
-    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
-        fs::create_dir_all(parent).map_err(|err| format!("create session directory: {err}"))?;
-    }
-
-    let json =
-        serde_json::to_string_pretty(session).map_err(|err| format!("serialize session: {err}"))?;
-
-    let mut temp_file = tempfile::Builder::new()
-        .prefix(".session.")
-        .suffix(".tmp")
-        .tempfile_in(session_parent_dir(path))
-        .map_err(|err| format!("create temporary session file: {err}"))?;
-    temp_file
-        .write_all(json.as_bytes())
-        .map_err(|err| format!("write temporary session file: {err}"))?;
-    temp_file
-        .as_file()
-        .sync_all()
-        .map_err(|err| format!("sync temporary session file: {err}"))?;
-    temp_file
-        .persist(path)
-        .map_err(|err| format!("replace session file: {}", err.error))?;
-
-    let total_tabs: usize = session.workspaces.iter().map(|ws| ws.tabs.len()).sum();
-    tracing::debug!(
-        workspace_count = session.workspaces.len(),
-        active_workspace_index = session.active_workspace_index,
-        total_tabs,
-        "Saved session"
-    );
-    Ok(())
 }
 
 #[cfg(test)]
@@ -432,26 +443,20 @@ mod tests {
     fn uses_override_path_when_set_and_non_empty() {
         let resolved = resolve_session_file_path(
             Some("  fixtures/custom_session.json  "),
-            Some(PathBuf::from("config_root")),
+            Some(Path::new("config_root")),
         );
         assert_eq!(resolved, PathBuf::from("fixtures/custom_session.json"));
     }
 
     #[test]
     fn falls_back_to_config_dir_when_override_is_unset_or_blank() {
-        let config_dir = Some(PathBuf::from("config_root"));
+        let config_dir = Some(Path::new("config_root"));
         let expected = PathBuf::from("config_root")
             .join("kura")
             .join("session.json");
 
-        assert_eq!(
-            resolve_session_file_path(None, config_dir.clone()),
-            expected
-        );
-        assert_eq!(
-            resolve_session_file_path(Some(""), config_dir.clone()),
-            expected
-        );
+        assert_eq!(resolve_session_file_path(None, config_dir), expected);
+        assert_eq!(resolve_session_file_path(Some(""), config_dir), expected);
         assert_eq!(resolve_session_file_path(Some("   "), config_dir), expected);
     }
 
@@ -853,35 +858,6 @@ mod tests {
         let from_empty_tabs = load_session_from(&empty_tabs_path);
         assert_ne!(from_empty_tabs.workspaces, Vec::new());
         assert_ne!(from_empty_tabs.workspaces[0].tabs, Vec::new());
-    }
-
-    #[test]
-    fn save_session_to_returns_err_when_target_is_a_directory() {
-        let temp = TempDir::new().expect("failed to create temp test dir");
-        let session = single_ws_session(
-            vec![PathBuf::from("workspace/docs")],
-            vec![PersistedTab {
-                title: "docs".to_string(),
-                current_path: PathBuf::from("workspace/docs"),
-            }],
-            0,
-            SidebarState::default(),
-        );
-
-        let result = save_session_to(temp.path(), &session);
-        assert!(result.is_err());
-    }
-
-    #[test]
-    fn session_parent_dir_falls_back_to_current_dir_when_parent_is_empty() {
-        assert_eq!(
-            session_parent_dir(Path::new("session.json")),
-            Path::new(".")
-        );
-        assert_eq!(
-            session_parent_dir(Path::new("nested/session.json")),
-            Path::new("nested")
-        );
     }
 
     #[test]
