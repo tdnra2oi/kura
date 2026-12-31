@@ -2003,3 +2003,102 @@ fn file_icons_cache_by_extension_and_path_and_invalidate_paths_on_refresh(cx: &m
         assert!(window.find(("file-row-icon-fallback", 4usize)).visible());
     });
 }
+
+#[gpui_kit::test]
+fn file_icons_discard_stale_inflight_batch_after_refresh_invalidation(cx: &mut TestAppContext) {
+    let fixture = temp_fixture_dir("icon_stale_refresh");
+    fs::write(fixture.path().join("app.exe"), b"").expect("write app.exe");
+
+    let (gate1, future1) = ManualGate::<Vec<Option<ShellIconBitmap>>>::new();
+    let (gate2, future2) = ManualGate::<Vec<Option<ShellIconBitmap>>>::new();
+    let futures: Arc<Mutex<Vec<crate::ui::file_icons::IconBatchFuture>>> =
+        Arc::new(Mutex::new(vec![Box::pin(future2), Box::pin(future1)]));
+    let futures_for_resolver = Arc::clone(&futures);
+
+    let resolver: IconBatchResolver = Arc::new(move |requests, _executor| {
+        if let Some(fut) = futures_for_resolver.lock().expect("futures lock").pop() {
+            fut
+        } else {
+            Box::pin(std::future::ready(vec![None; requests.len()]))
+        }
+    });
+
+    let (app, mut vcx) = open_test_app_with_icon_resolver(cx, &[fixture.path()], resolver);
+
+    // Batch #1 is now in flight; trigger Refresh to invalidate `app.exe` and queue Batch #2.
+    vcx.update(|window, cx| {
+        assert!(window.find(("file-row-icon-fallback", 0usize)).visible());
+        app.update(cx, |app, cx| app.refresh_active_directory(window, cx));
+    });
+    flush_async(&mut vcx);
+
+    // Batch #1 completes late with a stale `None` failure. It must be ignored rather than
+    // marking `app.exe` as Failed, allowing Batch #2 to run and deliver the fresh native icon.
+    gate1.resolve(vec![None]);
+    flush_async(&mut vcx);
+
+    vcx.update(|window, _cx| {
+        assert!(
+            window.find(("file-row-icon-fallback", 0usize)).visible(),
+            "stale batch #1 must not settle the re-queued entry before batch #2 completes"
+        );
+    });
+
+    gate2.resolve(vec![Some(test_icon_bitmap())]);
+    flush_async(&mut vcx);
+
+    vcx.update(|window, _cx| {
+        assert!(
+            window.find(("file-row-icon-native", 0usize)).visible(),
+            "fresh batch #2 should populate the native icon after stale batch #1 was discarded"
+        );
+    });
+}
+
+#[gpui_kit::test]
+fn file_icons_reuse_extension_cache_across_folder_navigation(cx: &mut TestAppContext) {
+    let dir_a = temp_fixture_dir("icon_nav_a");
+    let dir_b = temp_fixture_dir("icon_nav_b");
+    fs::write(dir_a.path().join("first.rs"), b"").expect("write first.rs");
+    fs::write(dir_b.path().join("second.rs"), b"").expect("write second.rs");
+
+    let recorded: Arc<Mutex<Vec<IconRequest>>> = Arc::new(Mutex::new(Vec::new()));
+    let recorded_for_resolver = Arc::clone(&recorded);
+    let resolver: IconBatchResolver = Arc::new(move |requests, _executor| {
+        recorded_for_resolver
+            .lock()
+            .expect("recorded lock")
+            .extend(requests.iter().cloned());
+        let len = requests.len();
+        Box::pin(std::future::ready(vec![Some(test_icon_bitmap()); len]))
+    });
+
+    let (app, mut vcx) = open_test_app_with_icon_resolver(cx, &[dir_a.path()], resolver);
+    flush_async(&mut vcx);
+
+    vcx.update(|window, _cx| {
+        assert!(window.find(("file-row-icon-native", 0usize)).visible());
+    });
+    assert_eq!(recorded.lock().expect("recorded lock").len(), 1);
+
+    // Navigate to a different folder containing another `.rs` file -> must reuse cached icon
+    // immediately with zero additional resolver calls.
+    vcx.update(|window, cx| {
+        app.update(cx, |app, cx| {
+            app.navigate_active(dir_b.path(), window, cx);
+        });
+    });
+    flush_async(&mut vcx);
+
+    vcx.update(|window, _cx| {
+        assert!(
+            window.find(("file-row-icon-native", 0usize)).visible(),
+            "cached extension icon should render immediately in the navigated folder"
+        );
+    });
+    assert_eq!(
+        recorded.lock().expect("recorded lock").len(),
+        1,
+        "navigating to another folder with .rs must not re-query the resolver"
+    );
+}

@@ -533,4 +533,60 @@ mod tests {
             "GDI handle leak detected: before={before}, after={after}"
         );
     }
+
+    #[test]
+    fn resolves_real_ico_file_and_handles_concurrent_batches_safely() {
+        // Minimal valid 1x1 32bpp ICO (ICONDIR 6B + ICONDIRENTRY 16B + BITMAPINFOHEADER 40B + 4B XOR + 4B AND).
+        #[rustfmt::skip]
+        const MINIMAL_ICO: &[u8] = &[
+            // ICONDIR: reserved=0, type=1 (icon), count=1
+            0, 0, 1, 0, 1, 0,
+            // ICONDIRENTRY: 1x1, 0 colors, reserved=0, planes=1, bpp=32, size=48, offset=22
+            1, 1, 0, 0, 1, 0, 32, 0, 48, 0, 0, 0, 22, 0, 0, 0,
+            // BITMAPINFOHEADER: size=40, w=1, h=2 (XOR+AND), planes=1, bpp=32, BI_RGB=0
+            40, 0, 0, 0, 1, 0, 0, 0, 2, 0, 0, 0, 1, 0, 32, 0,
+            0, 0, 0, 0, 8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+            0, 0, 0, 0, 0, 0, 0, 0,
+            // XOR pixel (BGRA: opaque blue) + AND mask row (4-byte padded, 0 = opaque)
+            255, 0, 0, 255, 0, 0, 0, 0,
+        ];
+
+        let temp = tempfile::tempdir().expect("tempdir");
+        let ico_path = temp.path().join("sample.ico");
+        std::fs::write(&ico_path, MINIMAL_ICO).expect("write sample.ico");
+
+        let ico_req = IconRequest::for_file(ico_path.clone());
+        assert!(matches!(ico_req.key, IconCacheKey::Path(_)));
+        let ico_result = resolve_file_icons_batch(&[ico_req]);
+        let bmp = ico_result
+            .into_iter()
+            .next()
+            .flatten()
+            .expect("expected icon for valid .ico file");
+        assert!(bmp.width() >= 16 && bmp.height() >= 16);
+
+        // Concurrent threads calling SHGetFileInfoW must all succeed via SHELL_ICON_LOCK.
+        let handles: Vec<_> = (0..4)
+            .map(|_| {
+                let ico_path = ico_path.clone();
+                std::thread::spawn(move || {
+                    let requests = vec![
+                        IconRequest::for_file(PathBuf::from("concurrent.txt")),
+                        IconRequest::for_file(ico_path),
+                    ];
+                    for _ in 0..10 {
+                        let results = resolve_file_icons_batch(&requests);
+                        assert!(
+                            results.iter().all(Option::is_some),
+                            "concurrent SHGetFileInfoW batch returned None"
+                        );
+                    }
+                })
+            })
+            .collect();
+
+        for handle in handles {
+            handle.join().expect("worker thread panicked");
+        }
+    }
 }
