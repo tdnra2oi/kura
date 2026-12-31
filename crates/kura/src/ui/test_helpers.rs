@@ -2,6 +2,7 @@ use super::app::{DriveLister, KuraApp};
 use super::dir_loader::DirectoryReader;
 use super::drive_watcher::DriveWatcherFactory;
 use super::external_apps::ExternalAppLauncher;
+use super::file_icons::IconBatchResolver;
 use super::file_ops::FileTrasher;
 use gpui_kit::base::Root;
 use gpui_kit::{
@@ -77,6 +78,29 @@ pub(super) fn open_test_app_with_reader(
     let view = app_slot.borrow_mut().take().expect("missing KuraApp view");
     let mut visual_cx = VisualTestContext::from_window(window.into(), cx);
     visual_cx.update(gpui_kit::test::TestWindowExt::render_frame);
+    (view, visual_cx)
+}
+
+pub(super) fn open_test_app_with_icon_resolver(
+    cx: &mut TestAppContext,
+    paths: &[&Path],
+    icon_resolver: IconBatchResolver,
+) -> (Entity<KuraApp>, VisualTestContext) {
+    cx.update(gpui_kit::init);
+    let workspaces = workspace_from_paths(&[], paths);
+    let app_slot: Rc<RefCell<Option<Entity<KuraApp>>>> = Rc::new(RefCell::new(None));
+    let app_slot_for_closure = Rc::clone(&app_slot);
+
+    let window = cx.open_window(size(px(1180.0), px(760.0)), move |window, cx| {
+        let view = cx.new(|cx| {
+            KuraApp::new_for_test_with_icon_resolver(workspaces, icon_resolver, window, cx)
+        });
+        *app_slot_for_closure.borrow_mut() = Some(view.clone());
+        Root::new(view, window, cx)
+    });
+    let view = app_slot.borrow_mut().take().expect("missing KuraApp view");
+    let mut visual_cx = VisualTestContext::from_window(window.into(), cx);
+    flush_async(&mut visual_cx);
     (view, visual_cx)
 }
 

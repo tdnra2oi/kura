@@ -8,6 +8,9 @@ use super::dir_watcher::{DirectoryWatcher, WatcherFactory, default_watcher_facto
 use super::drive_watcher::noop_drive_watcher_factory;
 use super::drive_watcher::{DriveWatcher, DriveWatcherFactory, default_drive_watcher_factory};
 use super::external_apps::{ExternalAppLauncher, default_external_app_launcher};
+#[cfg(test)]
+use super::file_icons::noop_icon_resolver;
+use super::file_icons::{IconBatchResolver, default_icon_resolver};
 use super::file_list::{
     DirectoryLoadStatus, FileTableDelegate, TabFileViewState, TabViewStateStore,
     apply_file_table_view_state, capture_file_table_view_state, select_and_scroll_to_path,
@@ -78,6 +81,7 @@ struct AppDependencies {
     external_app_launcher: ExternalAppLauncher,
     file_clipboard: Arc<dyn FileClipboard>,
     file_trasher: FileTrasher,
+    icon_resolver: IconBatchResolver,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -193,6 +197,7 @@ impl KuraApp {
                 external_app_launcher: default_external_app_launcher(),
                 file_clipboard: default_file_clipboard(),
                 file_trasher: default_file_trasher(),
+                icon_resolver: default_icon_resolver(),
             },
             window,
             cx,
@@ -230,6 +235,7 @@ impl KuraApp {
                 external_app_launcher,
                 file_clipboard: test_file_clipboard(),
                 file_trasher: noop_file_trasher(),
+                icon_resolver: noop_icon_resolver(),
             },
             window,
             cx,
@@ -257,6 +263,7 @@ impl KuraApp {
                 external_app_launcher: noop_external_app_launcher(),
                 file_clipboard,
                 file_trasher,
+                icon_resolver: noop_icon_resolver(),
             },
             window,
             cx,
@@ -284,6 +291,7 @@ impl KuraApp {
                 external_app_launcher: noop_external_app_launcher(),
                 file_clipboard: test_file_clipboard(),
                 file_trasher: noop_file_trasher(),
+                icon_resolver: noop_icon_resolver(),
             },
             window,
             cx,
@@ -314,6 +322,7 @@ impl KuraApp {
                 external_app_launcher: noop_external_app_launcher(),
                 file_clipboard: test_file_clipboard(),
                 file_trasher: noop_file_trasher(),
+                icon_resolver: noop_icon_resolver(),
             },
             window,
             cx,
@@ -343,6 +352,7 @@ impl KuraApp {
                 external_app_launcher: noop_external_app_launcher(),
                 file_clipboard: test_file_clipboard(),
                 file_trasher: noop_file_trasher(),
+                icon_resolver: noop_icon_resolver(),
             },
             window,
             cx,
@@ -373,6 +383,7 @@ impl KuraApp {
                 external_app_launcher: noop_external_app_launcher(),
                 file_clipboard: test_file_clipboard(),
                 file_trasher: noop_file_trasher(),
+                icon_resolver: noop_icon_resolver(),
             },
             window,
             cx,
@@ -399,6 +410,7 @@ impl KuraApp {
                 external_app_launcher: noop_external_app_launcher(),
                 file_clipboard: test_file_clipboard(),
                 file_trasher: noop_file_trasher(),
+                icon_resolver: noop_icon_resolver(),
             },
             window,
             cx,
@@ -427,6 +439,34 @@ impl KuraApp {
                 external_app_launcher: noop_external_app_launcher(),
                 file_clipboard: test_file_clipboard(),
                 file_trasher: noop_file_trasher(),
+                icon_resolver: noop_icon_resolver(),
+            },
+            window,
+            cx,
+        )
+    }
+
+    #[cfg(test)]
+    pub(super) fn new_for_test_with_icon_resolver(
+        workspaces: WorkspaceManager,
+        icon_resolver: IconBatchResolver,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        Self::init_with(
+            workspaces,
+            SidebarState::default(),
+            AppDependencies {
+                directory_reader: default_directory_reader(),
+                watcher_factory: noop_watcher_factory(),
+                drive_watcher_factory: noop_drive_watcher_factory(),
+                drive_lister: static_drive_lister(Vec::new()),
+                session_saver: Box::new(|_| Ok(())),
+                file_opener: Box::new(|_| Ok(())),
+                external_app_launcher: noop_external_app_launcher(),
+                file_clipboard: test_file_clipboard(),
+                file_trasher: noop_file_trasher(),
+                icon_resolver,
             },
             window,
             cx,
@@ -1251,6 +1291,11 @@ impl KuraApp {
                             app.inputs.clear_entry_rename_editor();
                         }
                         app.file_table.update(cx, |table, cx| {
+                            if mode.is_in_place() {
+                                table
+                                    .delegate_mut()
+                                    .invalidate_dir_path_icons(&target_path, cx);
+                            }
                             table.delegate_mut().set_loaded(entries);
                             if let Some(path) = select_path.as_deref() {
                                 select_and_scroll_to_path(table, path, cx);
@@ -1310,8 +1355,9 @@ impl KuraApp {
         });
 
         let app_weak = cx.weak_entity();
+        let icon_resolver = deps.icon_resolver;
         let file_table = cx.new(|cx| {
-            TableState::new(FileTableDelegate::new(app_weak), window, cx)
+            TableState::new(FileTableDelegate::new(app_weak, icon_resolver), window, cx)
                 .col_resizable(false)
                 .col_movable(false)
                 .col_selectable(false)

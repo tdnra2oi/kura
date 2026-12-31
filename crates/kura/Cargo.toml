@@ -9,6 +9,7 @@ description = "Single-window tabbed file explorer with a left vertical sidebar f
 async-channel.workspace = true
 dirs.workspace = true
 gpui-kit.workspace = true
+image.workspace = true
 jiff.workspace = true
 kura-core.workspace = true
 notify.workspace = true

@@ -3,22 +3,27 @@ use super::{
     FileTableDelegate, TabFileViewState, TabViewStateStore,
 };
 use crate::ui::app::KuraApp;
+use crate::ui::dir_loader::test_utils::ManualGate;
+use crate::ui::file_icons::IconBatchResolver;
 use crate::ui::test_helpers::{
-    flush_async, open_test_app, open_test_app_with_options, open_test_app_with_session,
-    open_test_app_with_session_and_size, temp_fixture_dir,
+    flush_async, open_test_app, open_test_app_with_icon_resolver, open_test_app_with_options,
+    open_test_app_with_session, open_test_app_with_session_and_size, temp_fixture_dir,
 };
 use gpui_kit::component::table::TableDelegate as _;
+use gpui_kit::component::{Theme, ThemeMode};
 use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
 use gpui_kit::{
     App, Entity, InputEvent, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
     Pixels, Point, TestAppContext, Window, px, size,
 };
+use kura_core::file_icon::{IconCacheKey, IconRequest, ShellIconBitmap};
 use kura_core::model::{FileEntry, TabId};
 use kura_core::path::{display_name_for_path, paths_equal};
 use kura_core::session::{PersistedTab, PersistedWorkspace, SessionData};
 use kura_core::sidebar::SidebarState;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 
 #[test]
 fn default_columns_have_expected_order_and_widths() {
@@ -1805,4 +1810,295 @@ fn refresh_preserves_selection_by_path_across_row_shift_and_clears_when_deleted(
         assert_eq!(app.read(cx).file_table.read(cx).selected_row(), None);
         assert!(opened_files.borrow().is_empty());
     });
+}
+
+fn test_icon_bitmap() -> ShellIconBitmap {
+    ShellIconBitmap::new(4, 4, vec![255; 4 * 4 * 4]).expect("valid 4x4 BGRA bitmap")
+}
+
+#[gpui_kit::test]
+fn file_icons_render_fallback_while_loading_and_switch_to_native_on_completion(
+    cx: &mut TestAppContext,
+) {
+    let fixture = temp_fixture_dir("icon_async");
+    fs::create_dir(fixture.path().join("alpha_dir")).expect("create alpha_dir");
+    fs::write(fixture.path().join("notes.txt"), b"hello").expect("write notes.txt");
+
+    let recorded: Arc<Mutex<Vec<IconRequest>>> = Arc::new(Mutex::new(Vec::new()));
+    let recorded_for_resolver = Arc::clone(&recorded);
+    let (gate, future) = ManualGate::<Vec<Option<ShellIconBitmap>>>::new();
+    let future_slot = Arc::new(Mutex::new(Some(future)));
+    let future_for_resolver = Arc::clone(&future_slot);
+
+    let resolver: IconBatchResolver = Arc::new(move |requests, _executor| {
+        recorded_for_resolver
+            .lock()
+            .expect("recorded lock")
+            .extend(requests.iter().cloned());
+        if let Some(fut) = future_for_resolver.lock().expect("future lock").take() {
+            Box::pin(fut)
+        } else {
+            Box::pin(std::future::ready(vec![None; requests.len()]))
+        }
+    });
+
+    let (_app, mut vcx) = open_test_app_with_icon_resolver(cx, &[fixture.path()], resolver);
+
+    // Row 0 = alpha_dir (folder vector icon), Row 1 = notes.txt (fallback while icon load is pending).
+    vcx.update(|window, _cx| {
+        assert!(
+            window.find(("file-row-icon-folder", 0usize)).visible(),
+            "folder row should keep vector folder icon"
+        );
+        assert!(
+            window.find(("file-row-icon-fallback", 1usize)).visible(),
+            "file row should show fallback icon while async resolution is pending"
+        );
+        assert!(
+            window.try_find(("file-row-icon-native", 1usize)).is_none(),
+            "native icon must not appear before background batch completes"
+        );
+    });
+
+    // Complete the background icon batch; TableState must notify and re-render native icon
+    // without requiring any external theme change or full-window refresh.
+    gate.resolve(vec![Some(test_icon_bitmap())]);
+    flush_async(&mut vcx);
+
+    vcx.update(|window, _cx| {
+        assert!(
+            window.find(("file-row-icon-native", 1usize)).visible(),
+            "file row should render native icon after async resolution completes"
+        );
+        assert!(
+            window
+                .try_find(("file-row-icon-fallback", 1usize))
+                .is_none(),
+            "fallback icon should be replaced by native icon"
+        );
+    });
+
+    // Directory must never be passed to the file icon resolver.
+    let requested = recorded.lock().expect("recorded lock");
+    assert_eq!(requested.len(), 1);
+    assert_eq!(requested[0].key, IconCacheKey::Extension("txt".to_string()));
+}
+
+#[gpui_kit::test]
+fn file_icons_cache_by_extension_and_path_and_invalidate_paths_on_refresh(cx: &mut TestAppContext) {
+    let fixture = temp_fixture_dir("icon_cache");
+    fs::write(fixture.path().join("a.rs"), b"").expect("write a.rs");
+    fs::write(fixture.path().join("b.RS"), b"").expect("write b.RS");
+    fs::write(fixture.path().join("app1.exe"), b"").expect("write app1.exe");
+    fs::write(fixture.path().join("app2.exe"), b"").expect("write app2.exe");
+    fs::write(fixture.path().join("broken.ico"), b"").expect("write broken.ico");
+
+    let recorded: Arc<Mutex<Vec<IconRequest>>> = Arc::new(Mutex::new(Vec::new()));
+    let recorded_for_resolver = Arc::clone(&recorded);
+    let resolver: IconBatchResolver = Arc::new(move |requests, _executor| {
+        recorded_for_resolver
+            .lock()
+            .expect("recorded lock")
+            .extend(requests.iter().cloned());
+        let results = requests
+            .into_iter()
+            .map(|req| {
+                if req.path.file_name().and_then(|n| n.to_str()) == Some("broken.ico") {
+                    None
+                } else {
+                    Some(test_icon_bitmap())
+                }
+            })
+            .collect();
+        Box::pin(std::future::ready(results))
+    });
+
+    let (app, mut vcx) = open_test_app_with_icon_resolver(cx, &[fixture.path()], resolver);
+    // One extra flush ensures the coalesced icon batch settles and repaints.
+    flush_async(&mut vcx);
+
+    // Entries sort alphabetically: a.rs (0), app1.exe (1), app2.exe (2), b.RS (3), broken.ico (4).
+    vcx.update(|window, _cx| {
+        for row in [0usize, 1, 2, 3] {
+            assert!(
+                window.find(("file-row-icon-native", row)).visible(),
+                "expected native icon on row {row}"
+            );
+        }
+        assert!(
+            window.find(("file-row-icon-fallback", 4usize)).visible(),
+            "failed icon lookup should stay on fallback vector icon"
+        );
+    });
+
+    // Verify exact initial resolver call counts:
+    // - a.rs + b.RS share 1 Extension("rs") lookup
+    // - app1.exe, app2.exe, broken.ico each get 1 Path lookup
+    {
+        let requested = recorded.lock().expect("recorded lock");
+        let ext_calls = requested
+            .iter()
+            .filter(|req| req.key == IconCacheKey::Extension("rs".to_string()))
+            .count();
+        let path_calls = requested
+            .iter()
+            .filter(|req| matches!(req.key, IconCacheKey::Path(_)))
+            .count();
+        assert_eq!(ext_calls, 1, "shared .rs/.RS extension must resolve once");
+        assert_eq!(
+            path_calls, 3,
+            "each .exe/.ico file must resolve individually by path"
+        );
+    }
+
+    // Re-rendering without refresh must not re-query even the failed icon.
+    let count_before_rerender = recorded.lock().expect("recorded lock").len();
+    vcx.update(|window, cx| {
+        window.render_frame(cx);
+    });
+    flush_async(&mut vcx);
+    assert_eq!(
+        recorded.lock().expect("recorded lock").len(),
+        count_before_rerender,
+        "cached native and failed icons must not be re-queried on re-render"
+    );
+
+    // Manual Refresh invalidates path-scoped icons in this folder, keeping .rs cached.
+    vcx.update(|window, cx| {
+        app.update(cx, |app, cx| app.refresh_active_directory(window, cx));
+    });
+    flush_async(&mut vcx);
+    flush_async(&mut vcx);
+
+    {
+        let requested = recorded.lock().expect("recorded lock");
+        let ext_calls = requested
+            .iter()
+            .filter(|req| req.key == IconCacheKey::Extension("rs".to_string()))
+            .count();
+        let path_calls = requested
+            .iter()
+            .filter(|req| matches!(req.key, IconCacheKey::Path(_)))
+            .count();
+        assert_eq!(
+            ext_calls, 1,
+            "extension icon should remain cached across refresh"
+        );
+        assert_eq!(
+            path_calls, 6,
+            "path-scoped icons in refreshed folder should be re-resolved on refresh"
+        );
+    }
+
+    // Light and Dark theme rendering smoke check with native + fallback icons present.
+    vcx.update(|window, cx| {
+        Theme::change(ThemeMode::Light, Some(window), cx);
+        window.render_frame(cx);
+        assert!(window.find(("file-row-icon-native", 0usize)).visible());
+        assert!(window.find(("file-row-icon-fallback", 4usize)).visible());
+
+        Theme::change(ThemeMode::Dark, Some(window), cx);
+        window.render_frame(cx);
+        assert!(window.find(("file-row-icon-native", 0usize)).visible());
+        assert!(window.find(("file-row-icon-fallback", 4usize)).visible());
+    });
+}
+
+#[gpui_kit::test]
+fn file_icons_discard_stale_inflight_batch_after_refresh_invalidation(cx: &mut TestAppContext) {
+    let fixture = temp_fixture_dir("icon_stale_refresh");
+    fs::write(fixture.path().join("app.exe"), b"").expect("write app.exe");
+
+    let (gate1, future1) = ManualGate::<Vec<Option<ShellIconBitmap>>>::new();
+    let (gate2, future2) = ManualGate::<Vec<Option<ShellIconBitmap>>>::new();
+    let futures: Arc<Mutex<Vec<crate::ui::file_icons::IconBatchFuture>>> =
+        Arc::new(Mutex::new(vec![Box::pin(future2), Box::pin(future1)]));
+    let futures_for_resolver = Arc::clone(&futures);
+
+    let resolver: IconBatchResolver = Arc::new(move |requests, _executor| {
+        if let Some(fut) = futures_for_resolver.lock().expect("futures lock").pop() {
+            fut
+        } else {
+            Box::pin(std::future::ready(vec![None; requests.len()]))
+        }
+    });
+
+    let (app, mut vcx) = open_test_app_with_icon_resolver(cx, &[fixture.path()], resolver);
+
+    // Batch #1 is now in flight; trigger Refresh to invalidate `app.exe` and queue Batch #2.
+    vcx.update(|window, cx| {
+        assert!(window.find(("file-row-icon-fallback", 0usize)).visible());
+        app.update(cx, |app, cx| app.refresh_active_directory(window, cx));
+    });
+    flush_async(&mut vcx);
+
+    // Batch #1 completes late with a stale `None` failure. It must be ignored rather than
+    // marking `app.exe` as Failed, allowing Batch #2 to run and deliver the fresh native icon.
+    gate1.resolve(vec![None]);
+    flush_async(&mut vcx);
+
+    vcx.update(|window, _cx| {
+        assert!(
+            window.find(("file-row-icon-fallback", 0usize)).visible(),
+            "stale batch #1 must not settle the re-queued entry before batch #2 completes"
+        );
+    });
+
+    gate2.resolve(vec![Some(test_icon_bitmap())]);
+    flush_async(&mut vcx);
+
+    vcx.update(|window, _cx| {
+        assert!(
+            window.find(("file-row-icon-native", 0usize)).visible(),
+            "fresh batch #2 should populate the native icon after stale batch #1 was discarded"
+        );
+    });
+}
+
+#[gpui_kit::test]
+fn file_icons_reuse_extension_cache_across_folder_navigation(cx: &mut TestAppContext) {
+    let dir_a = temp_fixture_dir("icon_nav_a");
+    let dir_b = temp_fixture_dir("icon_nav_b");
+    fs::write(dir_a.path().join("first.rs"), b"").expect("write first.rs");
+    fs::write(dir_b.path().join("second.rs"), b"").expect("write second.rs");
+
+    let recorded: Arc<Mutex<Vec<IconRequest>>> = Arc::new(Mutex::new(Vec::new()));
+    let recorded_for_resolver = Arc::clone(&recorded);
+    let resolver: IconBatchResolver = Arc::new(move |requests, _executor| {
+        recorded_for_resolver
+            .lock()
+            .expect("recorded lock")
+            .extend(requests.iter().cloned());
+        let len = requests.len();
+        Box::pin(std::future::ready(vec![Some(test_icon_bitmap()); len]))
+    });
+
+    let (app, mut vcx) = open_test_app_with_icon_resolver(cx, &[dir_a.path()], resolver);
+    flush_async(&mut vcx);
+
+    vcx.update(|window, _cx| {
+        assert!(window.find(("file-row-icon-native", 0usize)).visible());
+    });
+    assert_eq!(recorded.lock().expect("recorded lock").len(), 1);
+
+    // Navigate to a different folder containing another `.rs` file -> must reuse cached icon
+    // immediately with zero additional resolver calls.
+    vcx.update(|window, cx| {
+        app.update(cx, |app, cx| {
+            app.navigate_active(dir_b.path(), window, cx);
+        });
+    });
+    flush_async(&mut vcx);
+
+    vcx.update(|window, _cx| {
+        assert!(
+            window.find(("file-row-icon-native", 0usize)).visible(),
+            "cached extension icon should render immediately in the navigated folder"
+        );
+    });
+    assert_eq!(
+        recorded.lock().expect("recorded lock").len(),
+        1,
+        "navigating to another folder with .rs must not re-query the resolver"
+    );
 }

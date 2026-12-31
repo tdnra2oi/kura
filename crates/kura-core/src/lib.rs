@@ -1,5 +1,6 @@
 pub mod clipboard;
 pub mod external_app;
+pub mod file_icon;
 pub mod filter;
 pub mod folder_tree;
 pub mod format;
