@@ -111,38 +111,62 @@ impl fmt::Display for ExternalAppError {
 
 impl std::error::Error for ExternalAppError {}
 
-/// Classification of a terminal executable for argument/window-flag selection.
+/// Launches `app` for `target` without blocking on the spawned process.
+pub fn launch_external_app(
+    app: ExternalApp,
+    target: &ExternalAppTarget,
+) -> Result<(), ExternalAppError> {
+    let local_app_data = dirs::data_local_dir();
+    launch_external_app_with(app, target, local_app_data.as_deref(), |command| {
+        command.spawn().map(|_| ())
+    })
+}
+
+/// Launches `app` for `target` using caller-supplied `local_app_data` and `spawn` hooks.
+///
+/// Builds platform-appropriate command candidates and arguments, falling back on
+/// `ErrorKind::NotFound` and stopping immediately on any other spawn failure.
+pub fn launch_external_app_with<F>(
+    app: ExternalApp,
+    target: &ExternalAppTarget,
+    local_app_data: Option<&Path>,
+    mut spawn: F,
+) -> Result<(), ExternalAppError>
+where
+    F: FnMut(&mut Command) -> io::Result<()>,
+{
+    match app {
+        ExternalApp::Zed => launch_zed_with(target, local_app_data, &mut spawn),
+        ExternalApp::Terminal => launch_terminal_with(target, &mut spawn),
+        ExternalApp::Explorer => launch_explorer_with(target, &mut spawn),
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum TerminalKind {
+enum TerminalKind {
     WindowsTerminal,
     ConsoleShell,
 }
 
-/// Terminal binary and launch mode in preference order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct TerminalLaunchSpec {
-    pub program: &'static str,
-    pub kind: TerminalKind,
+struct TerminalLaunchSpec {
+    program: &'static str,
+    kind: TerminalKind,
 }
 
-/// Classification of a Zed executable for CLI flag support.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ZedBinaryKind {
+enum ZedBinaryKind {
     Cli,
     Gui,
 }
 
-/// Zed binary and CLI capability in launch preference order.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ZedLaunchSpec {
-    pub program: PathBuf,
-    pub kind: ZedBinaryKind,
+struct ZedLaunchSpec {
+    program: PathBuf,
+    kind: ZedBinaryKind,
 }
 
-/// Returns Zed executable candidates in launch preference order:
-/// `zed.exe` via OS `PATH` first, then standard Windows installer locations
-/// (CLI shims before the GUI binary so folder opens can pass `-n`).
-pub fn zed_candidate_specs(local_app_data: Option<&Path>) -> Vec<ZedLaunchSpec> {
+fn zed_candidate_specs(local_app_data: Option<&Path>) -> Vec<ZedLaunchSpec> {
     let mut candidates = vec![ZedLaunchSpec {
         program: PathBuf::from("zed.exe"),
         kind: ZedBinaryKind::Cli,
@@ -165,11 +189,7 @@ pub fn zed_candidate_specs(local_app_data: Option<&Path>) -> Vec<ZedLaunchSpec> 
     candidates
 }
 
-/// Builds command-line arguments for launching Zed.
-///
-/// Folders pass `-n` (`--new`) to CLI binaries so opening a folder while Zed is already
-/// running creates a new workspace window, while files open in the existing Zed window.
-pub fn build_zed_args(kind: ZedBinaryKind, target: &ExternalAppTarget) -> Vec<OsString> {
+fn build_zed_args(kind: ZedBinaryKind, target: &ExternalAppTarget) -> Vec<OsString> {
     if kind == ZedBinaryKind::Cli && target.is_dir {
         vec![OsString::from("-n"), target.path.as_os_str().to_os_string()]
     } else {
@@ -177,9 +197,7 @@ pub fn build_zed_args(kind: ZedBinaryKind, target: &ExternalAppTarget) -> Vec<Os
     }
 }
 
-/// Returns terminal executables in launch preference order (`wt.exe` → `pwsh.exe` →
-/// `powershell.exe` → `cmd.exe`).
-pub fn terminal_candidate_specs() -> &'static [TerminalLaunchSpec] {
+fn terminal_candidate_specs() -> &'static [TerminalLaunchSpec] {
     &[
         TerminalLaunchSpec {
             program: "wt.exe",
@@ -200,42 +218,11 @@ pub fn terminal_candidate_specs() -> &'static [TerminalLaunchSpec] {
     ]
 }
 
-/// Builds the raw `/select,"<path>"` argument passed to `explorer.exe` when revealing a file.
-///
-/// Quoting only the path segment after `/select,` ensures Windows Explorer handles both
-/// spaces and commas (`,`) inside filenames reliably.
-pub fn build_explorer_select_raw_arg(path: &Path) -> OsString {
+fn build_explorer_select_raw_arg(path: &Path) -> OsString {
     let mut arg = OsString::from("/select,\"");
     arg.push(path);
     arg.push("\"");
     arg
-}
-
-/// Launches `app` for `target` without blocking on the spawned process.
-pub fn launch_external_app(
-    app: ExternalApp,
-    target: &ExternalAppTarget,
-) -> Result<(), ExternalAppError> {
-    let local_app_data = dirs::data_local_dir();
-    launch_external_app_with(app, target, local_app_data.as_deref(), |command| {
-        command.spawn().map(|_| ())
-    })
-}
-
-fn launch_external_app_with<F>(
-    app: ExternalApp,
-    target: &ExternalAppTarget,
-    local_app_data: Option<&Path>,
-    mut spawn: F,
-) -> Result<(), ExternalAppError>
-where
-    F: FnMut(&mut Command) -> io::Result<()>,
-{
-    match app {
-        ExternalApp::Zed => launch_zed_with(target, local_app_data, &mut spawn),
-        ExternalApp::Terminal => launch_terminal_with(target, &mut spawn),
-        ExternalApp::Explorer => launch_explorer_with(target, &mut spawn),
-    }
 }
 
 fn launch_zed_with<F>(
@@ -339,15 +326,37 @@ fn map_spawn_error(app: ExternalApp, err: &io::Error) -> ExternalAppError {
 mod tests {
     use super::*;
 
+    fn command_args(cmd: &Command) -> Vec<OsString> {
+        cmd.get_args().map(ToOwned::to_owned).collect()
+    }
+
     #[test]
-    fn terminal_working_dir_uses_directory_directly_and_parent_for_files() {
-        let dir_target = ExternalAppTarget::directory(PathBuf::from("workspace/project"));
+    fn target_from_entry_and_terminal_working_dir_distinguish_directories_and_files() {
+        let dir_entry = FileEntry {
+            name: "project".to_string(),
+            path: PathBuf::from("workspace/project"),
+            is_dir: true,
+            size: 0,
+            modified: None,
+        };
+        let dir_target = ExternalAppTarget::from_entry(&dir_entry);
+        assert_eq!(dir_target.path(), Path::new("workspace/project"));
+        assert!(dir_target.is_dir());
         assert_eq!(
             dir_target.terminal_working_dir(),
             PathBuf::from("workspace/project")
         );
 
-        let file_target = ExternalAppTarget::file(PathBuf::from("workspace/project/main.rs"));
+        let file_entry = FileEntry {
+            name: "main.rs".to_string(),
+            path: PathBuf::from("workspace/project/main.rs"),
+            is_dir: false,
+            size: 12,
+            modified: None,
+        };
+        let file_target = ExternalAppTarget::from_entry(&file_entry);
+        assert_eq!(file_target.path(), Path::new("workspace/project/main.rs"));
+        assert!(!file_target.is_dir());
         assert_eq!(
             file_target.terminal_working_dir(),
             PathBuf::from("workspace/project")
@@ -355,102 +364,60 @@ mod tests {
     }
 
     #[test]
-    fn zed_candidates_try_path_first_then_local_app_data_locations() {
+    fn launch_zed_with_tries_candidates_in_order_and_passes_new_window_flag_only_for_cli_dirs() {
         let local_data = Path::new("user/local");
-        let candidates = zed_candidate_specs(Some(local_data));
-        assert_eq!(
-            candidates,
-            vec![
-                ZedLaunchSpec {
-                    program: PathBuf::from("zed.exe"),
-                    kind: ZedBinaryKind::Cli,
-                },
-                ZedLaunchSpec {
-                    program: local_data
-                        .join("Programs")
-                        .join("Zed")
-                        .join("bin")
-                        .join("zed.exe"),
-                    kind: ZedBinaryKind::Cli,
-                },
-                ZedLaunchSpec {
-                    program: local_data.join("Programs").join("Zed").join("cli.exe"),
-                    kind: ZedBinaryKind::Cli,
-                },
-                ZedLaunchSpec {
-                    program: local_data.join("Programs").join("Zed").join("Zed.exe"),
-                    kind: ZedBinaryKind::Gui,
-                },
-            ]
-        );
-
-        assert_eq!(
-            zed_candidate_specs(None),
-            vec![ZedLaunchSpec {
-                program: PathBuf::from("zed.exe"),
-                kind: ZedBinaryKind::Cli,
-            }]
-        );
-    }
-
-    #[test]
-    fn build_zed_args_passes_new_window_flag_only_for_cli_directories() {
         let dir_target = ExternalAppTarget::directory(PathBuf::from("workspace/project"));
         let file_target = ExternalAppTarget::file(PathBuf::from("workspace/project/main.rs"));
 
+        // Directory target: CLI binaries pass `-n <path>`, GUI fallback passes `<path>` only.
+        let mut dir_attempts = Vec::new();
+        let all_missing =
+            launch_external_app_with(ExternalApp::Zed, &dir_target, Some(local_data), |cmd| {
+                dir_attempts.push((PathBuf::from(cmd.get_program()), command_args(cmd)));
+                Err(io::Error::from(io::ErrorKind::NotFound))
+            });
+        let err = all_missing.expect_err("expected NotFound");
+        assert!(err.is_not_found());
+        assert!(err.to_string().contains("Zed was not found"));
+        let zed_dir = local_data.join("Programs").join("Zed");
         assert_eq!(
-            build_zed_args(ZedBinaryKind::Cli, &dir_target),
-            vec![OsString::from("-n"), OsString::from("workspace/project")]
-        );
-        assert_eq!(
-            build_zed_args(ZedBinaryKind::Cli, &file_target),
-            vec![OsString::from("workspace/project/main.rs")]
-        );
-        assert_eq!(
-            build_zed_args(ZedBinaryKind::Gui, &dir_target),
-            vec![OsString::from("workspace/project")]
-        );
-    }
-
-    #[test]
-    fn terminal_candidates_order_windows_terminal_before_console_shells() {
-        assert_eq!(
-            terminal_candidate_specs(),
-            &[
-                TerminalLaunchSpec {
-                    program: "wt.exe",
-                    kind: TerminalKind::WindowsTerminal,
-                },
-                TerminalLaunchSpec {
-                    program: "pwsh.exe",
-                    kind: TerminalKind::ConsoleShell,
-                },
-                TerminalLaunchSpec {
-                    program: "powershell.exe",
-                    kind: TerminalKind::ConsoleShell,
-                },
-                TerminalLaunchSpec {
-                    program: "cmd.exe",
-                    kind: TerminalKind::ConsoleShell,
-                },
+            dir_attempts,
+            vec![
+                (
+                    PathBuf::from("zed.exe"),
+                    vec![OsString::from("-n"), OsString::from("workspace/project")],
+                ),
+                (
+                    zed_dir.join("bin").join("zed.exe"),
+                    vec![OsString::from("-n"), OsString::from("workspace/project")],
+                ),
+                (
+                    zed_dir.join("cli.exe"),
+                    vec![OsString::from("-n"), OsString::from("workspace/project")],
+                ),
+                (
+                    zed_dir.join("Zed.exe"),
+                    vec![OsString::from("workspace/project")],
+                ),
             ]
         );
-    }
 
-    #[test]
-    fn build_explorer_select_raw_arg_quotes_path_for_spaces_and_commas() {
-        let path = Path::new("work/my folder/a,b.txt");
+        // File target: omits `-n` even for CLI binaries; without local_app_data only PATH is tried.
+        let mut file_attempts = Vec::new();
+        let file_missing = launch_external_app_with(ExternalApp::Zed, &file_target, None, |cmd| {
+            file_attempts.push((PathBuf::from(cmd.get_program()), command_args(cmd)));
+            Err(io::Error::from(io::ErrorKind::NotFound))
+        });
+        assert!(file_missing.expect_err("expected NotFound").is_not_found());
         assert_eq!(
-            build_explorer_select_raw_arg(path),
-            OsString::from("/select,\"work/my folder/a,b.txt\"")
+            file_attempts,
+            vec![(
+                PathBuf::from("zed.exe"),
+                vec![OsString::from("workspace/project/main.rs")],
+            )]
         );
-    }
 
-    #[test]
-    fn launch_zed_with_falls_back_on_not_found_and_stops_on_other_errors() {
-        let local_data = Path::new("user/local");
-        let dir_target = ExternalAppTarget::directory(PathBuf::from("workspace/project"));
-
+        // Succeeding on a fallback candidate stops further attempts.
         let mut attempted = Vec::new();
         let res =
             launch_external_app_with(ExternalApp::Zed, &dir_target, Some(local_data), |cmd| {
@@ -465,14 +432,7 @@ mod tests {
         assert_eq!(res, Ok(()));
         assert_eq!(attempted.len(), 2);
 
-        let all_missing =
-            launch_external_app_with(ExternalApp::Zed, &dir_target, Some(local_data), |_| {
-                Err(io::Error::from(io::ErrorKind::NotFound))
-            });
-        let err = all_missing.expect_err("expected NotFound");
-        assert!(err.is_not_found());
-        assert!(err.to_string().contains("Zed was not found"));
-
+        // Non-NotFound spawn error stops immediately without falling back.
         let mut attempts_before_denied = 0;
         let denied =
             launch_external_app_with(ExternalApp::Zed, &dir_target, Some(local_data), |_| {
@@ -489,16 +449,50 @@ mod tests {
     }
 
     #[test]
-    fn launch_terminal_with_falls_back_from_wt_to_console_shell_and_reports_errors() {
+    fn launch_terminal_with_tries_wt_before_console_shells_and_reports_errors() {
         let file_target = ExternalAppTarget::file(PathBuf::from("workspace/project/main.rs"));
+        let expected_dir = PathBuf::from("workspace/project");
 
+        // Exhausting all candidates verifies exact launch order, `-d` for wt.exe, and cwd for shells.
+        let mut all_attempts = Vec::new();
+        let all_missing =
+            launch_external_app_with(ExternalApp::Terminal, &file_target, None, |cmd| {
+                all_attempts.push((
+                    cmd.get_program().to_os_string(),
+                    command_args(cmd),
+                    cmd.get_current_dir().map(Path::to_path_buf),
+                ));
+                Err(io::Error::from(io::ErrorKind::NotFound))
+            });
+        assert!(all_missing.expect_err("expected NotFound").is_not_found());
+        assert_eq!(
+            all_attempts,
+            vec![
+                (
+                    OsString::from("wt.exe"),
+                    vec![OsString::from("-d"), OsString::from("workspace/project")],
+                    None,
+                ),
+                (
+                    OsString::from("pwsh.exe"),
+                    Vec::new(),
+                    Some(expected_dir.clone()),
+                ),
+                (
+                    OsString::from("powershell.exe"),
+                    Vec::new(),
+                    Some(expected_dir.clone()),
+                ),
+                (OsString::from("cmd.exe"), Vec::new(), Some(expected_dir)),
+            ]
+        );
+
+        // Fallback stops on the first terminal that spawns successfully.
         let mut attempted = Vec::new();
-        let mut captured_cwd = None;
         let res = launch_external_app_with(ExternalApp::Terminal, &file_target, None, |cmd| {
             let prog = cmd.get_program().to_os_string();
             attempted.push(prog.clone());
             if prog == "pwsh.exe" {
-                captured_cwd = cmd.get_current_dir().map(Path::to_path_buf);
                 Ok(())
             } else {
                 Err(io::Error::from(io::ErrorKind::NotFound))
@@ -509,13 +503,6 @@ mod tests {
             attempted,
             vec![OsString::from("wt.exe"), OsString::from("pwsh.exe")]
         );
-        assert_eq!(captured_cwd, Some(PathBuf::from("workspace/project")));
-
-        let all_missing =
-            launch_external_app_with(ExternalApp::Terminal, &file_target, None, |_| {
-                Err(io::Error::from(io::ErrorKind::NotFound))
-            });
-        assert!(all_missing.expect_err("expected NotFound").is_not_found());
 
         let denied = launch_external_app_with(ExternalApp::Terminal, &file_target, None, |_| {
             Err(io::Error::new(io::ErrorKind::PermissionDenied, "blocked"))
@@ -527,30 +514,36 @@ mod tests {
     }
 
     #[test]
-    fn launch_explorer_with_handles_directory_file_and_errors() {
+    fn launch_explorer_with_passes_directory_or_select_arg_and_maps_errors() {
         let dir_target = ExternalAppTarget::directory(PathBuf::from("workspace/project"));
-        let file_target = ExternalAppTarget::file(PathBuf::from("workspace/project/a,b.txt"));
+        let file_target = ExternalAppTarget::file(PathBuf::from("work/my folder/a,b.txt"));
 
-        let mut seen_programs = Vec::new();
+        let mut seen = Vec::new();
         assert_eq!(
             launch_external_app_with(ExternalApp::Explorer, &dir_target, None, |cmd| {
-                seen_programs.push(cmd.get_program().to_os_string());
+                seen.push((cmd.get_program().to_os_string(), command_args(cmd)));
                 Ok(())
             }),
             Ok(())
         );
         assert_eq!(
             launch_external_app_with(ExternalApp::Explorer, &file_target, None, |cmd| {
-                seen_programs.push(cmd.get_program().to_os_string());
+                seen.push((cmd.get_program().to_os_string(), command_args(cmd)));
                 Ok(())
             }),
             Ok(())
         );
         assert_eq!(
-            seen_programs,
+            seen,
             vec![
-                OsString::from("explorer.exe"),
-                OsString::from("explorer.exe")
+                (
+                    OsString::from("explorer.exe"),
+                    vec![OsString::from("workspace/project")],
+                ),
+                (
+                    OsString::from("explorer.exe"),
+                    vec![OsString::from("/select,\"work/my folder/a,b.txt\"")],
+                ),
             ]
         );
 
@@ -561,15 +554,11 @@ mod tests {
         assert!(err.is_not_found());
         assert_eq!(err.to_string(), "Explorer was not found.");
 
-        let entry = FileEntry {
-            name: "a,b.txt".to_string(),
-            path: PathBuf::from("workspace/project/a,b.txt"),
-            is_dir: false,
-            size: 12,
-            modified: None,
-        };
-        let from_entry = ExternalAppTarget::from_entry(&entry);
-        assert_eq!(from_entry.path(), Path::new("workspace/project/a,b.txt"));
-        assert!(!from_entry.is_dir());
+        let denied = launch_external_app_with(ExternalApp::Explorer, &dir_target, None, |_| {
+            Err(io::Error::new(io::ErrorKind::PermissionDenied, "blocked"))
+        });
+        let err = denied.expect_err("expected SpawnFailed");
+        assert!(!err.is_not_found());
+        assert_eq!(err.to_string(), "Failed to launch Explorer: blocked");
     }
 }

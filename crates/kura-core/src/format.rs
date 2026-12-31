@@ -24,10 +24,17 @@ pub fn format_size(bytes: u64) -> String {
 ///
 /// Returns `"-"` when `time` is `None` or outside `jiff::Timestamp`'s representable range.
 pub fn format_modified(time: Option<SystemTime>) -> String {
+    format_modified_in_tz(time, &TimeZone::system())
+}
+
+/// Formats an optional modification timestamp in the specified time zone as `YYYY-MM-DD HH:MM`.
+///
+/// Returns `"-"` when `time` is `None` or outside `jiff::Timestamp`'s representable range.
+pub fn format_modified_in_tz(time: Option<SystemTime>, tz: &TimeZone) -> String {
     time.and_then(|t| Timestamp::try_from(t).ok()).map_or_else(
         || "-".to_string(),
         |ts| {
-            ts.to_zoned_datetime(TimeZone::system())
+            ts.to_zoned_datetime(tz.clone())
                 .strftime("%Y-%m-%d %H:%M")
                 .to_string()
         },
@@ -37,6 +44,7 @@ pub fn format_modified(time: Option<SystemTime>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use jiff::tz::Offset;
     use std::time::Duration;
 
     #[test]
@@ -51,31 +59,33 @@ mod tests {
     }
 
     #[test]
-    fn format_modified_handles_none_and_timestamps() {
+    fn format_modified_in_tz_formats_utc_positive_and_negative_offsets() {
+        let utc = TimeZone::UTC;
+        let jst = TimeZone::fixed(Offset::constant(9));
+        let est = TimeZone::fixed(Offset::constant(-5));
+
         assert_eq!(format_modified(None), "-");
+        assert_eq!(format_modified_in_tz(None, &utc), "-");
 
         let epoch = SystemTime::UNIX_EPOCH;
-        let expected_epoch = Timestamp::UNIX_EPOCH
-            .to_zoned_datetime(TimeZone::system())
-            .strftime("%Y-%m-%d %H:%M")
-            .to_string();
-        assert_eq!(format_modified(Some(epoch)), expected_epoch);
+        assert_eq!(format_modified_in_tz(Some(epoch), &utc), "1970-01-01 00:00");
+        assert_eq!(format_modified_in_tz(Some(epoch), &jst), "1970-01-01 09:00");
+        assert_eq!(format_modified_in_tz(Some(epoch), &est), "1969-12-31 19:00");
 
-        // 2026-12-12T07:30:00Z
-        let known_secs = 1_797_060_600_u64;
-        let known_time = SystemTime::UNIX_EPOCH + Duration::from_secs(known_secs);
-        let expected_known = Timestamp::from_second(known_secs as i64)
-            .expect("known timestamp should be in range")
-            .to_zoned_datetime(TimeZone::system())
-            .strftime("%Y-%m-%d %H:%M")
-            .to_string();
-        let formatted = format_modified(Some(known_time));
-        assert_eq!(formatted, expected_known);
-        assert_eq!(formatted.len(), 16);
-        assert_eq!(&formatted[4..5], "-");
-        assert_eq!(&formatted[7..8], "-");
-        assert_eq!(&formatted[10..11], " ");
-        assert_eq!(&formatted[13..14], ":");
+        // 2026-12-12T07:30:45Z (seconds are truncated in YYYY-MM-DD HH:MM output)
+        let known_time = SystemTime::UNIX_EPOCH + Duration::from_secs(1_797_060_645);
+        assert_eq!(
+            format_modified_in_tz(Some(known_time), &utc),
+            "2026-12-12 07:30"
+        );
+        assert_eq!(
+            format_modified_in_tz(Some(known_time), &jst),
+            "2026-12-12 16:30"
+        );
+        assert_eq!(
+            format_modified_in_tz(Some(known_time), &est),
+            "2026-12-12 02:30"
+        );
     }
 
     #[test]
@@ -83,6 +93,9 @@ mod tests {
         let out_of_range = SystemTime::UNIX_EPOCH
             .checked_add(Duration::from_mins(5_000_000_000))
             .expect("year ~11476 should fit in platform SystemTime");
-        assert_eq!(format_modified(Some(out_of_range)), "-");
+        assert_eq!(
+            format_modified_in_tz(Some(out_of_range), &TimeZone::UTC),
+            "-"
+        );
     }
 }

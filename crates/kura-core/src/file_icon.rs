@@ -293,6 +293,11 @@ mod tests {
         let b = IconCacheKey::for_file(Path::new("apps/tool.exe"));
         assert_eq!(a, b);
         assert_ne!(a, IconCacheKey::for_file(Path::new("apps/other.exe")));
+
+        let raw_path = PathBuf::from("apps/sub/../tool.exe");
+        let req = IconRequest::for_file(raw_path.clone());
+        assert_eq!(req.path, raw_path);
+        assert_eq!(req.key, b);
     }
 
     #[cfg(windows)]
@@ -316,14 +321,6 @@ mod tests {
         assert_eq!(bmp.bgra().len(), 16);
         let (w, h, bytes) = bmp.into_parts();
         assert_eq!((w, h, bytes.len()), (2, 2, 16));
-    }
-
-    #[test]
-    fn icon_request_preserves_original_path() {
-        let path = PathBuf::from("folder/app.exe");
-        let req = IconRequest::for_file(path.clone());
-        assert_eq!(req.path, path);
-        assert!(matches!(req.key, IconCacheKey::Path(_)));
     }
 
     #[test]

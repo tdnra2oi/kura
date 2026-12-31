@@ -313,7 +313,7 @@ pub struct SidebarState {
     #[serde(flatten)]
     visibility: SidebarVisibility,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    restore_snapshot: Option<SidebarVisibility>,
+    restore_snapshot: Option<NonEmptySidebarVisibility>,
     #[serde(default, skip_serializing_if = "SidebarSectionRatios::is_default")]
     section_ratios: SidebarSectionRatios,
 }
@@ -398,15 +398,29 @@ impl SidebarState {
     /// sections safely.
     pub fn toggle_all(&mut self) {
         if self.is_any_visible() {
-            self.restore_snapshot = Some(self.visibility);
+            self.restore_snapshot = NonEmptySidebarVisibility::try_new(self.visibility);
             self.visibility = SidebarVisibility::all_hidden();
         } else {
-            self.visibility = self
-                .restore_snapshot
-                .take()
-                .filter(SidebarVisibility::is_any_visible)
-                .unwrap_or_default();
+            self.visibility = self.restore_snapshot.take().map_or_else(
+                SidebarVisibility::default,
+                NonEmptySidebarVisibility::into_visibility,
+            );
         }
+    }
+}
+
+/// Non-empty visibility configuration guaranteed to have at least one visible section.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(transparent)]
+struct NonEmptySidebarVisibility(SidebarVisibility);
+
+impl NonEmptySidebarVisibility {
+    fn try_new(visibility: SidebarVisibility) -> Option<Self> {
+        visibility.is_any_visible().then_some(Self(visibility))
+    }
+
+    const fn into_visibility(self) -> SidebarVisibility {
+        self.0
     }
 }
 
@@ -426,7 +440,7 @@ impl From<RawSidebarState> for SidebarState {
             None
         } else {
             raw.restore_snapshot
-                .filter(SidebarVisibility::is_any_visible)
+                .and_then(NonEmptySidebarVisibility::try_new)
         };
         Self {
             visibility: raw.visibility,
@@ -579,10 +593,9 @@ mod tests {
         let mut state: SidebarState =
             serde_json::from_str(json).expect("hand-edited sidebar json should deserialize");
         assert!(!state.is_any_visible());
-        assert_eq!(state.restore_snapshot, None);
+        let reserialized = serde_json::to_string(&state).expect("reserialize sidebar state");
+        assert!(!reserialized.contains("restore_snapshot"));
 
-        // Also test defense-in-depth directly inside toggle_all
-        state.restore_snapshot = Some(SidebarVisibility::all_hidden());
         state.toggle_all();
         assert_eq!(state.visibility(), SidebarVisibility::default());
     }

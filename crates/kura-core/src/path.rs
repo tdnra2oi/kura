@@ -137,7 +137,12 @@ pub fn parse_address_input(raw: &str, base_dir: &Path) -> Option<PathBuf> {
     })
 }
 
-fn parse_address_input_with<FHome, FEnv>(
+/// Parses a user-entered address bar string using caller-supplied home directory
+/// and environment variable resolvers.
+///
+/// Mirrors [`parse_address_input`] without reading process-global environment variables
+/// or OS user directories.
+pub fn parse_address_input_with<FHome, FEnv>(
     raw: &str,
     base_dir: &Path,
     home_dir: FHome,
