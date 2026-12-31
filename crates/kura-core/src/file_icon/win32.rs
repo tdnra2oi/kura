@@ -250,27 +250,32 @@ fn extract_color_icon(dc: HDC, hbm_color: HBITMAP, hbm_mask: HBITMAP) -> Option<
     // (0x00 = opaque, 0xFF = transparent) for transparency.
     let has_alpha = bgra.as_chunks::<4>().0.iter().any(|px| px[3] != 0);
     if !has_alpha && !hbm_mask.is_null() {
-        if let Some(mask_bgra) = read_top_down_bgra(dc, hbm_mask, width, height) {
-            for (color_px, mask_px) in bgra
-                .as_chunks_mut::<4>()
-                .0
-                .iter_mut()
-                .zip(mask_bgra.as_chunks::<4>().0.iter())
-            {
-                if mask_px[0] == 0 {
-                    color_px[3] = 255;
-                } else {
-                    *color_px = [0, 0, 0, 0];
-                }
-            }
-        } else {
-            for color_px in bgra.as_chunks_mut::<4>().0 {
-                color_px[3] = 255;
-            }
-        }
+        let mask_bgra = read_top_down_bgra(dc, hbm_mask, width, height);
+        apply_legacy_mask(&mut bgra, mask_bgra.as_deref());
     }
 
     ShellIconBitmap::new(width, height, bgra)
+}
+
+fn apply_legacy_mask(bgra: &mut [u8], mask_bgra: Option<&[u8]>) {
+    if let Some(mask_bgra) = mask_bgra {
+        for (color_px, mask_px) in bgra
+            .as_chunks_mut::<4>()
+            .0
+            .iter_mut()
+            .zip(mask_bgra.as_chunks::<4>().0.iter())
+        {
+            if mask_px[0] == 0 {
+                color_px[3] = 255;
+            } else {
+                *color_px = [0, 0, 0, 0];
+            }
+        }
+    } else {
+        for color_px in bgra.as_chunks_mut::<4>().0 {
+            color_px[3] = 255;
+        }
+    }
 }
 
 fn extract_monochrome_icon(dc: HDC, hbm_mask: HBITMAP) -> Option<ShellIconBitmap> {
@@ -281,6 +286,10 @@ fn extract_monochrome_icon(dc: HDC, hbm_mask: HBITMAP) -> Option<ShellIconBitmap
     }
 
     let mask_bgra = read_top_down_bgra(dc, hbm_mask, width, full_height)?;
+    decode_monochrome_mask(&mask_bgra, width, height)
+}
+
+fn decode_monochrome_mask(mask_bgra: &[u8], width: u32, height: u32) -> Option<ShellIconBitmap> {
     let pixel_count = usize::try_from(width)
         .ok()?
         .checked_mul(usize::try_from(height).ok()?)?;
@@ -400,7 +409,7 @@ fn to_wide_null(os: &OsStr) -> Vec<u16> {
 
 #[cfg(test)]
 mod tests {
-    use super::resolve_file_icons_batch;
+    use super::{apply_legacy_mask, decode_monochrome_mask, resolve_file_icons_batch};
     use crate::file_icon::{IconCacheKey, IconRequest};
     use std::path::PathBuf;
     use windows_sys::Win32::System::Threading::{
@@ -415,6 +424,46 @@ mod tests {
         unsafe {
             GetGuiResources(GetCurrentProcess(), GR_GDIOBJECTS)
         }
+    }
+
+    #[test]
+    fn empty_batch_returns_empty_without_shell_calls() {
+        assert_eq!(resolve_file_icons_batch(&[]), Vec::new());
+    }
+
+    #[test]
+    fn apply_legacy_mask_sets_opaque_and_clears_transparent_pixels() {
+        let mut color = vec![10, 20, 30, 0, 40, 50, 60, 0];
+        let mask = vec![0, 0, 0, 0, 255, 255, 255, 0];
+        apply_legacy_mask(&mut color, Some(&mask));
+        assert_eq!(color, vec![10, 20, 30, 255, 0, 0, 0, 0]);
+
+        let mut fallback = vec![1, 2, 3, 0, 4, 5, 6, 0];
+        apply_legacy_mask(&mut fallback, None);
+        assert_eq!(fallback, vec![1, 2, 3, 255, 4, 5, 6, 255]);
+    }
+
+    #[test]
+    fn decode_monochrome_mask_handles_all_and_xor_combinations_and_short_buffers() {
+        // 2x2 icon -> 4 pixels in AND half + 4 pixels in XOR half (32 bytes total).
+        let mask = vec![
+            // AND half: opaque, opaque, transparent, transparent
+            0, 0, 0, 0, 0, 0, 0, 0, 255, 255, 255, 0, 255, 255, 255, 0,
+            // XOR half: 0, 255, 0, 255
+            0, 0, 0, 0, 255, 255, 255, 0, 0, 0, 0, 0, 255, 255, 255, 0,
+        ];
+        let bmp = decode_monochrome_mask(&mask, 2, 2).expect("valid 2x2 monochrome bitmap");
+        assert_eq!(
+            bmp.bgra(),
+            &[
+                0, 0, 0, 255, // opaque black
+                255, 255, 255, 255, // opaque white
+                0, 0, 0, 0, // transparent
+                255, 255, 255, 255, // inverted -> white
+            ]
+        );
+
+        assert!(decode_monochrome_mask(&mask[..16], 2, 2).is_none());
     }
 
     #[test]
